@@ -19196,6 +19196,16 @@ function showDmSongPicker(onSelect) {
     const preview = event.target.closest('.dm-song-preview');
     if (preview) {
       if (!preview.dataset.previewUrl) return;
+      // YouTube kaynaklı şarkı: <audio> çalamaz, global oynatıcıyla önizle.
+      const pvYt = parseYouTubeIdFromUrl(preview.dataset.previewUrl);
+      if (pvYt) {
+        stopPreview();
+        const opt = preview.closest('.dm-song-option');
+        const song = (results._songs || []).find(s => String(s.id) === String(opt?.dataset.songId))
+          || { audio_url: preview.dataset.previewUrl, source: 'youtube', youtube_id: pvYt };
+        openMiniPlayer(preview.dataset.previewUrl, song.slug || '', { ...song, source: 'youtube', youtube_id: pvYt }, undefined, undefined, { countPlay: false });
+        return;
+      }
       if (previewAudio?.src === preview.dataset.previewUrl && !previewAudio.paused) {
         stopPreview();
         preview.innerHTML = '<i class="fas fa-play"></i>';
@@ -19328,6 +19338,16 @@ function showDmSongClipPicker(song, onSelect) {
 }
 
 function playSharedMessageSong(button) {
+  // YouTube kaynaklı şarkılar <audio> ile çalmaz; global oynatıcıya (YouTube adaptörü) yönlendir.
+  const sharedAudioUrl = button.dataset.audioUrl || '';
+  const sharedYtId = parseYouTubeIdFromUrl(sharedAudioUrl);
+  if (sharedYtId) {
+    const slug = button.dataset.songSlug || '';
+    const start = Math.max(0, Number(button.dataset.startSeconds) || 0);
+    const song = { slug, audio_url: sharedAudioUrl, source: 'youtube', youtube_id: sharedYtId, title: '', artist_name: '' };
+    openMiniPlayer(sharedAudioUrl, slug, song, [song], 0, { startAt: start });
+    return;
+  }
   let audio = window.__dmSharedSongAudio;
   if (audio && window.__dmSharedSongButton === button) {
     if (audio.paused) {
@@ -22154,7 +22174,7 @@ function ensureYtShared() {
           const adapter = __ytShared.active;
           if (!adapter) return;
           const State = YT.PlayerState;
-          if (event.data === State.PLAYING) { adapter._paused = false; adapter.ended = false; adapter._fireMeta(); adapter._emit('play'); adapter._startPoll(); }
+          if (event.data === State.PLAYING) { adapter._paused = false; adapter.ended = false; adapter._everStarted = true; adapter._fireMeta(); adapter._emit('play'); adapter._startPoll(); }
           else if (event.data === State.PAUSED) { adapter._paused = true; adapter._emit('pause'); }
           else if (event.data === State.BUFFERING) { adapter._fireMeta(); }
           else if (event.data === State.ENDED) { adapter._paused = true; adapter.ended = true; adapter._stopPoll(); adapter._emit('timeupdate'); adapter._emit('ended'); }
@@ -22166,6 +22186,21 @@ function ensureYtShared() {
       }
     });
   });
+  // Güvenlik ağı: tarayıcı otomatik oynatmayı bloklarsa, kullanıcının bir sonraki
+  // dokunuşunda (herhangi bir yere) çalması gereken YouTube şarkısı başlasın.
+  if (!__ytShared._unlockBound) {
+    __ytShared._unlockBound = true;
+    const resumeIfBlocked = () => {
+      const a = __ytShared.active;
+      if (!a || !a._wantPlay || !a._paused || a.ended || !__ytShared.ready || !__ytShared.player) return;
+      try {
+        if (a._everStarted) __ytShared.player.playVideo();
+        else { __ytShared.player.loadVideoById(a.youtubeId); a._everStarted = true; }
+      } catch {}
+    };
+    document.addEventListener('pointerdown', resumeIfBlocked, true);
+    document.addEventListener('touchend', resumeIfBlocked, true);
+  }
   return __ytShared;
 }
 
@@ -22175,7 +22210,7 @@ function createYouTubeAudio(youtubeId) {
     youtubeId,
     src: 'https://www.youtube.com/watch?v=' + youtubeId,
     _paused: true, ended: false, _vol: getMediaVolume(), _metaFired: false,
-    _wantPlay: false, _listeners: {}, dataset: {},
+    _wantPlay: false, _everStarted: false, _listeners: {}, dataset: {},
     _isActive() { return shared.active === this; },
     _emit(ev) { (this._listeners[ev] || []).forEach(fn => { try { fn({ type: ev, target: this }); } catch {} }); },
     addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
@@ -22184,11 +22219,19 @@ function createYouTubeAudio(youtubeId) {
     _startPoll() { this._stopPoll(); shared.poll = setInterval(() => { if (!this._isActive()) { this._stopPoll(); return; } this._fireMeta(); this._emit('timeupdate'); }, 250); },
     _stopPoll() { if (shared.poll) { clearInterval(shared.poll); shared.poll = null; } },
     _onReady() {
-      try { shared.player.cueVideoById(this.youtubeId); } catch {}
       try { shared.player.setVolume(Math.round(this._vol * 100)); } catch {}
-      if (this._wantPlay) { try { shared.player.playVideo(); } catch {} }
+      // İlk oynatmada loadVideoById kullan: cue+play'e göre otomatik oynatmayı çok daha güvenilir başlatır.
+      if (this._wantPlay) { try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; } catch {} }
+      else { try { shared.player.cueVideoById(this.youtubeId); } catch {} }
     },
-    play() { this._wantPlay = true; if (shared.ready && shared.player && this._isActive()) { try { shared.player.playVideo(); } catch {} } return Promise.resolve(); },
+    play() {
+      this._wantPlay = true;
+      if (!(shared.ready && shared.player && this._isActive())) return Promise.resolve();
+      try { shared.player.setVolume(Math.round(this._vol * 100)); } catch {}
+      if (!this._everStarted) { try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; } catch {} }
+      else { try { shared.player.playVideo(); } catch {} }
+      return Promise.resolve();
+    },
     pause() { this._wantPlay = false; if (shared.ready && shared.player && this._isActive()) { try { shared.player.pauseVideo(); } catch {} } },
     get paused() { return this._paused; },
     get duration() { try { return (this._isActive() && shared.player?.getDuration) ? (shared.player.getDuration() || 0) : 0; } catch { return 0; } },
