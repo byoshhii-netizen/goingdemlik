@@ -4651,12 +4651,12 @@ async function renderHome(app) {
           ${currentUser ? '<div style="width:36px"></div>' : ''}
         </div>
         ${songs.map((s, i) => `
-          <div class="music-row" data-slug="${escHtml(s.slug)}" data-id="${s.id}">
+          <div class="music-row" data-slug="${escHtml(s.slug||'')}" data-id="${s.id||''}" data-idx="${i}">
             <div class="music-num">${i+1}</div>
             <div class="music-info">
               <div class="music-cover-wrap">
                 ${s.cover_url ? `<img src="${escHtml(s.cover_url)}" class="music-cover" />` : `<div class="music-cover music-cover-ph"><i class="fas fa-music"></i></div>`}
-                <button class="music-play-mini" data-slug="${escHtml(s.slug)}" data-audio="${escHtml(s.audio_url)}" data-idx="${i}"><i class="fas fa-play"></i></button>
+                <button class="music-play-mini" data-slug="${escHtml(s.slug||'')}" data-audio="${escHtml(s.audio_url)}" data-idx="${i}"><i class="fas fa-play"></i></button>
               </div>
               <div>
                 <div class="music-title">${escHtml(s.title)}</div>
@@ -4664,9 +4664,9 @@ async function renderHome(app) {
               </div>
             </div>
             <div class="music-dist col-dist">${escHtml(s.distributor||'-')}</div>
-            <div class="music-date">${timeAgo(s.published_at)}</div>
+            <div class="music-date">${s._yt ? 'YouTube' : timeAgo(s.published_at)}</div>
             <div class="music-plays" style="text-align:right;font-size:12px;color:var(--text-muted)">${s.play_count} <i class="fas fa-headphones" style="font-size:10px"></i></div>
-            ${currentUser ? `<div style="width:36px;text-align:right"><button class="btn-pl-add" data-song-id="${s.id}" title="Playliste ekle"><i class="fas fa-plus"></i></button></div>` : ''}
+            ${currentUser ? `<div style="width:36px;text-align:right"><button class="btn-pl-add" data-idx="${i}" data-song-id="${s.id||''}" title="Playliste ekle"><i class="fas fa-plus"></i></button></div>` : ''}
           </div>`).join('')}
       </div>`;
 
@@ -21114,18 +21114,6 @@ async function renderMusicList(app) {
         <input type="text" id="music-search" placeholder="Şarkı adı, sanatçı, tür, dağıtıcı, şarkı sözü ara..." style="width:100%" />
       </div>
     </div>
-    ${currentUser ? `<div class="yt-add-bar" style="margin:-6px 0 18px">
-      <button type="button" id="yt-add-toggle" class="btn btn-outline" style="width:100%;justify-content:center;gap:8px">
-        <i class="fab fa-youtube" style="color:#ff0033"></i> YouTube'dan şarkı ekle
-      </button>
-      <div id="yt-add-panel" style="display:none;margin-top:12px">
-        <div class="search-bar" style="margin:0 0 12px">
-          <i class="fas fa-search"></i>
-          <input type="text" id="yt-search-input" placeholder="YouTube'da şarkı veya sanatçı ara..." style="width:100%" />
-        </div>
-        <div id="yt-results"></div>
-      </div>
-    </div>` : ''}
     <div id="music-list"></div>
   </div>`;
 
@@ -21239,6 +21227,22 @@ async function renderMusicList(app) {
         }
         songs = songs.map(({ _weeklyRank, _rankJitter, ...song }) => song);
       }
+      // Arama yapıldığında YouTube sonuçlarını da AYNI listeye kat — ayrı bir yer yok, fark yok.
+      if (q && q.length >= 2) {
+        try {
+          const ytItems = await api('/youtube/search?q=' + encodeURIComponent(q));
+          const existingYt = new Set(songs.map(s => s.youtube_id).filter(Boolean));
+          const extra = (ytItems || [])
+            .filter(it => it.youtube_id && !existingYt.has(it.youtube_id))
+            .map(it => ({
+              id: undefined, slug: '', _yt: true, source: 'youtube', youtube_id: it.youtube_id,
+              title: it.title, artist_name: it.artist_name, cover_url: it.cover_url,
+              audio_url: 'https://www.youtube.com/watch?v=' + it.youtube_id,
+              distributor: 'YouTube', published_at: null, play_count: 0
+            }));
+          songs = songs.concat(extra);
+        } catch (ytErr) { /* YouTube kapalı/kota dolu olsa bile yerel sonuçlar görünür */ }
+      }
       if (!hasAttemptedResumeRestore) {
         hasAttemptedResumeRestore = true;
         restoreSavedMusicPlayback(songs);
@@ -21254,12 +21258,12 @@ async function renderMusicList(app) {
           ${currentUser ? '<div style="width:36px"></div>' : ''}
         </div>
         ${songs.map((s, i) => `
-          <div class="music-row" data-slug="${escHtml(s.slug)}" data-id="${s.id}">
+          <div class="music-row" data-slug="${escHtml(s.slug||'')}" data-id="${s.id||''}" data-idx="${i}">
             <div class="music-num">${i+1}</div>
             <div class="music-info">
               <div class="music-cover-wrap">
                 ${s.cover_url ? `<img src="${escHtml(s.cover_url)}" class="music-cover" />` : `<div class="music-cover music-cover-ph"><i class="fas fa-music"></i></div>`}
-                <button class="music-play-mini" data-slug="${escHtml(s.slug)}" data-audio="${escHtml(s.audio_url)}" data-idx="${i}"><i class="fas fa-play"></i></button>
+                <button class="music-play-mini" data-slug="${escHtml(s.slug||'')}" data-audio="${escHtml(s.audio_url)}" data-idx="${i}"><i class="fas fa-play"></i></button>
               </div>
               <div>
                 <div class="music-title">${escHtml(s.title)}</div>
@@ -21267,27 +21271,45 @@ async function renderMusicList(app) {
               </div>
             </div>
             <div class="music-dist col-dist">${escHtml(s.distributor||'-')}</div>
-            <div class="music-date">${timeAgo(s.published_at)}</div>
+            <div class="music-date">${s._yt ? 'YouTube' : timeAgo(s.published_at)}</div>
             <div class="music-plays" style="text-align:right;font-size:12px;color:var(--text-muted)">${s.play_count} <i class="fas fa-headphones" style="font-size:10px"></i></div>
-            ${currentUser ? `<div style="width:36px;text-align:right"><button class="btn-pl-add" data-song-id="${s.id}" title="Playliste ekle"><i class="fas fa-plus"></i></button></div>` : ''}
+            ${currentUser ? `<div style="width:36px;text-align:right"><button class="btn-pl-add" data-idx="${i}" data-song-id="${s.id||''}" title="Playliste ekle"><i class="fas fa-plus"></i></button></div>` : ''}
           </div>`).join('')}
       </div>`;
+      // YouTube sonucu ilk kez kullanılınca katalogta gerçek şarkıya dönüşür (sonra normal şarkıyla birebir aynı).
+      const ensurePersisted = async (song) => {
+        if (!song || !song._yt || song.slug) return song;
+        const result = await api('/songs/youtube', { method: 'POST', body: JSON.stringify({ youtube_id: song.youtube_id, title: song.title, artist_name: song.artist_name, cover_url: song.cover_url }) });
+        song.id = result.id; song.slug = result.slug; song.source = 'youtube'; song._yt = false;
+        return song;
+      };
       el.querySelectorAll('.music-row').forEach(row => {
-        row.addEventListener('click', e => {
-          if (!e.target.closest('.music-play-mini') && !e.target.closest('.btn-pl-add')) navigate('/muzik/' + row.dataset.slug);
+        row.addEventListener('click', async e => {
+          if (e.target.closest('.music-play-mini') || e.target.closest('.btn-pl-add')) return;
+          const song = songs[parseInt(row.dataset.idx)];
+          if (song?._yt) { try { await ensurePersisted(song); } catch (err) { return toast(err.message || 'Eklenemedi', 'error'); } }
+          navigate('/muzik/' + (song?.slug || row.dataset.slug));
         });
       });
       el.querySelectorAll('.music-play-mini').forEach(btn => {
-        btn.addEventListener('click', e => {
+        btn.addEventListener('click', async e => {
           e.stopPropagation();
           const idx = parseInt(btn.dataset.idx);
-          openMiniPlayer(btn.dataset.audio, btn.dataset.slug, songs[idx], songs, idx);
+          const song = songs[idx];
+          if (song?._yt) {
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+            try { await ensurePersisted(song); } catch (err) { btn.innerHTML = '<i class="fas fa-play"></i>'; return toast(err.message || 'Eklenemedi', 'error'); }
+            btn.innerHTML = '<i class="fas fa-play"></i>';
+          }
+          openMiniPlayer(song.audio_url, song.slug, song, songs, idx);
         });
       });
       el.querySelectorAll('.btn-pl-add').forEach(btn => {
-        btn.addEventListener('click', e => {
+        btn.addEventListener('click', async e => {
           e.stopPropagation();
-          showAddToPlaylistMenu(btn.dataset.songId);
+          const song = songs[parseInt(btn.dataset.idx)];
+          if (song?._yt) { try { await ensurePersisted(song); } catch (err) { return toast(err.message || 'Eklenemedi', 'error'); } }
+          showAddToPlaylistMenu(song?.id || btn.dataset.songId);
         });
       });
     } catch(err) {
@@ -21299,62 +21321,11 @@ async function renderMusicList(app) {
     }
   };
 
+  ensureYtShared(); // YouTube oynatıcısını önceden ısıt (ilk çalmada gecikme olmasın)
   loadSongs();
   let t; document.getElementById('music-search')?.addEventListener('input', e => {
     clearTimeout(t); t = setTimeout(() => loadSongs(e.target.value.trim()), 400);
   });
-
-  // ===== YouTube'dan şarkı ekle =====
-  const ytToggle = document.getElementById('yt-add-toggle');
-  if (ytToggle) {
-    const ytPanel = document.getElementById('yt-add-panel');
-    const ytInput = document.getElementById('yt-search-input');
-    const ytResults = document.getElementById('yt-results');
-    ensureYtShared(); // oynatıcıyı önceden ısıt (ilk çalmada gecikme olmasın)
-    ytToggle.addEventListener('click', () => {
-      const opening = ytPanel.style.display === 'none';
-      ytPanel.style.display = opening ? 'block' : 'none';
-      if (opening) setTimeout(() => ytInput.focus(), 50);
-    });
-    const runYtSearch = async (q) => {
-      if (!q) { ytResults.innerHTML = ''; return; }
-      ytResults.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
-      try {
-        const items = await api('/youtube/search?q=' + encodeURIComponent(q));
-        if (!items.length) { ytResults.innerHTML = '<div class="empty-state"><p>Sonuç bulunamadı.</p></div>'; return; }
-        ytResults.innerHTML = items.map(it => `
-          <div class="music-row yt-result" data-yt="${escHtml(it.youtube_id)}" style="cursor:default">
-            <div class="music-info">
-              <div class="music-cover-wrap">${it.cover_url ? `<img src="${escHtml(it.cover_url)}" class="music-cover" loading="lazy" />` : '<div class="music-cover music-cover-ph"><i class="fas fa-music"></i></div>'}</div>
-              <div><div class="music-title">${escHtml(it.title)}</div><div class="music-artist">${escHtml(it.artist_name)}</div></div>
-            </div>
-            <div style="margin-left:auto"><button type="button" class="btn btn-primary yt-add-btn" style="white-space:nowrap"><i class="fas fa-plus"></i> Ekle ve çal</button></div>
-          </div>`).join('');
-        ytResults.querySelectorAll('.yt-result').forEach(row => {
-          const it = items.find(x => x.youtube_id === row.dataset.yt);
-          row.querySelector('.yt-add-btn')?.addEventListener('click', async e => {
-            e.stopPropagation();
-            const btn = e.currentTarget; btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
-            try {
-              const result = await api('/songs/youtube', { method: 'POST', body: JSON.stringify(it) });
-              toast(result.existed ? 'Zaten eklenmiş, çalınıyor.' : 'Şarkı eklendi ✓');
-              const song = { slug: result.slug, title: it.title, artist_name: it.artist_name, cover_url: it.cover_url, audio_url: 'https://www.youtube.com/watch?v=' + it.youtube_id, source: 'youtube', youtube_id: it.youtube_id };
-              openMiniPlayer(song.audio_url, song.slug, song, [song], 0);
-              loadSongs(); // katalogu yenile: artık normal şarkı gibi listede
-            } catch (err) {
-              toast(err.message || 'Eklenemedi', 'error');
-              btn.disabled = false; btn.innerHTML = '<i class="fas fa-plus"></i> Ekle ve çal';
-            }
-          });
-        });
-      } catch (err) {
-        ytResults.innerHTML = `<div class="empty-state"><p>${escHtml(err.message || 'Arama hatası')}</p></div>`;
-      }
-    };
-    let ytTimer;
-    ytInput.addEventListener('input', e => { clearTimeout(ytTimer); ytTimer = setTimeout(() => runYtSearch(e.target.value.trim()), 500); });
-    ytInput.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(ytTimer); runYtSearch(ytInput.value.trim()); } });
-  }
 }
 
 // ===== MÜZİK DETAY =====
