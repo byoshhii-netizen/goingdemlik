@@ -436,6 +436,8 @@ body {
   body, a, button, [role="button"] {
     -webkit-user-select: none;
     user-select: none;
+  }
+  a, button, [role="button"] {
     touch-action: manipulation;
   }
   input, textarea, select, [contenteditable="true"], .book-text,
