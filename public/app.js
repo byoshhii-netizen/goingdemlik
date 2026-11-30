@@ -8868,8 +8868,10 @@ async function renderPageReader(app, bookSlug, pageSlug) {
   let allPages = [];
   try { const bd = await api('/book/' + bookSlug); allPages = bd.pages || []; } catch {}
 
-  // Font boyutu localStorage'dan al
-  let fontSize = parseInt(localStorage.getItem('ebook-font-size') || '17');
+  // Font boyutu localStorage'dan al (rahat okuma için varsayılan biraz daha büyük)
+  let fontSize = parseInt(localStorage.getItem('ebook-font-size') || '19');
+  if (!Number.isFinite(fontSize)) fontSize = 19;
+  fontSize = Math.min(40, Math.max(14, fontSize));
 
   const tocHTML = allPages.map(p => `
     <a href="/kitap/${escHtml(bookSlug)}/sayfa/${escHtml(p.slug)}" data-link
@@ -8954,11 +8956,18 @@ async function renderPageReader(app, bookSlug, pageSlug) {
 
   // Font boyutu kontrolleri
   const contentEl = $('#ebook-content');
+  const applyReaderFontSize = () => {
+    contentEl.style.setProperty('font-size', fontSize + 'px', 'important');
+    const label = $('#font-size-label');
+    if (label) label.textContent = fontSize + 'px';
+    localStorage.setItem('ebook-font-size', fontSize);
+  };
+  applyReaderFontSize();
   $('#font-dec').addEventListener('click', () => {
-    if (fontSize > 12) { fontSize--; contentEl.style.fontSize = fontSize + 'px'; $('#font-size-label').textContent = fontSize + 'px'; localStorage.setItem('ebook-font-size', fontSize); }
+    if (fontSize > 14) { fontSize -= 2; applyReaderFontSize(); }
   });
   $('#font-inc').addEventListener('click', () => {
-    if (fontSize < 26) { fontSize++; contentEl.style.fontSize = fontSize + 'px'; $('#font-size-label').textContent = fontSize + 'px'; localStorage.setItem('ebook-font-size', fontSize); }
+    if (fontSize < 40) { fontSize += 2; applyReaderFontSize(); }
   });
 
   // İçindekiler toggle
