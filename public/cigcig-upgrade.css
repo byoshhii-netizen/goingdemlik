@@ -1133,18 +1133,26 @@ img[src*=".gif"] {
 
 /* =======================================================================
  * Mobil kaydırma güvenlik ağı
- * Normal sayfalarda gövdenin her zaman dikey kayabilmesini garanti eder;
- * yanlışlıkla kilitlenen bir yükseklik/overflow kuralı olsa bile ezer.
+ * Normal sayfalarda tek dikey kaydırma alanını html kökünde tutar;
+ * gövdenin ikinci bir kaydırma alanı oluşturmasını önler.
  * Tam ekran rotalar (reals, dm sohbet, story, giriş) hariç tutulur.
  * ===================================================================== */
 @media (max-width: 768px) {
-  html,
-  body:not(.reals-page):not(.dm-chat-route):not(.story-page):not(.auth-route) {
+  html {
     height: auto !important;
     min-height: 100dvh;
     max-height: none !important;
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch;
+    touch-action: auto !important;
+  }
+  body:not(.reals-page):not(.dm-chat-route):not(.story-page):not(.auth-route) {
+    height: auto !important;
+    min-height: 100dvh;
+    max-height: none !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
+    touch-action: auto !important;
   }
   body:not(.reals-page):not(.dm-chat-route):not(.story-page):not(.auth-route) #app {
     height: auto !important;
