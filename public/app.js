@@ -22160,14 +22160,16 @@ function ensureYtShared() {
   if (!document.getElementById('yt-audio-host')) {
     const host = document.createElement('div');
     host.id = 'yt-audio-host';
-    host.style.cssText = 'position:fixed;width:1px;height:1px;left:-9999px;top:-9999px;opacity:0;pointer-events:none;overflow:hidden';
+    // Ekran dışı ama makul boyutta: 1x1 iframe'de oynatıcı bazen düzgün başlamaz (onReady gelmez).
+    host.style.cssText = 'position:fixed;width:320px;height:180px;left:-10000px;top:0;opacity:0;pointer-events:none;overflow:hidden;z-index:-1';
     host.innerHTML = '<div id="yt-audio-player"></div>';
     document.body.appendChild(host);
   }
   ensureYouTubeApi().then(YT => {
     __ytShared.player = new YT.Player('yt-audio-player', {
-      height: '1', width: '1',
-      playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0 },
+      height: '180', width: '320',
+      host: 'https://www.youtube.com',
+      playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0, enablejsapi: 1, mute: 1, origin: location.origin },
       events: {
         onReady: () => { __ytShared.ready = true; if (__ytShared.active) __ytShared.active._onReady(); },
         onStateChange: event => {
@@ -22176,12 +22178,11 @@ function ensureYtShared() {
           const State = YT.PlayerState;
           if (event.data === State.PLAYING) {
             adapter._paused = false; adapter.ended = false; adapter._everStarted = true;
-            // Sessiz başlatıldıysa, oynamaya başlayınca sesi geri aç (artık çalan medyayı açmak autoplay politikasına takılmaz).
-            if (adapter._needsUnmute) {
-              adapter._needsUnmute = false;
-              try { __ytShared.player.unMute(); } catch {}
-              try { __ytShared.player.setVolume(Math.round(adapter._vol * 100)); } catch {}
-            }
+            // Oynatıcı sessiz (muted) başlar; çalmaya başlayınca sesi kullanıcı seviyesine getir.
+            // Çalan medyayı açmak autoplay politikasına takılmaz.
+            adapter._needsUnmute = false;
+            try { __ytShared.player.unMute(); } catch {}
+            try { __ytShared.player.setVolume(Math.round(adapter._vol * 100)); } catch {}
             adapter._fireMeta(); adapter._emit('play'); adapter._startPoll();
           }
           else if (event.data === State.PAUSED) { adapter._paused = true; adapter._emit('pause'); }
