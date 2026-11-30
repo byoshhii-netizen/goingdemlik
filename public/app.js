@@ -22174,7 +22174,16 @@ function ensureYtShared() {
           const adapter = __ytShared.active;
           if (!adapter) return;
           const State = YT.PlayerState;
-          if (event.data === State.PLAYING) { adapter._paused = false; adapter.ended = false; adapter._everStarted = true; adapter._fireMeta(); adapter._emit('play'); adapter._startPoll(); }
+          if (event.data === State.PLAYING) {
+            adapter._paused = false; adapter.ended = false; adapter._everStarted = true;
+            // Sessiz başlatıldıysa, oynamaya başlayınca sesi geri aç (artık çalan medyayı açmak autoplay politikasına takılmaz).
+            if (adapter._needsUnmute) {
+              adapter._needsUnmute = false;
+              try { __ytShared.player.unMute(); } catch {}
+              try { __ytShared.player.setVolume(Math.round(adapter._vol * 100)); } catch {}
+            }
+            adapter._fireMeta(); adapter._emit('play'); adapter._startPoll();
+          }
           else if (event.data === State.PAUSED) { adapter._paused = true; adapter._emit('pause'); }
           else if (event.data === State.BUFFERING) { adapter._fireMeta(); }
           else if (event.data === State.ENDED) { adapter._paused = true; adapter.ended = true; adapter._stopPoll(); adapter._emit('timeupdate'); adapter._emit('ended'); }
@@ -22195,7 +22204,7 @@ function ensureYtShared() {
       if (!a || !a._wantPlay || !a._paused || a.ended || !__ytShared.ready || !__ytShared.player) return;
       try {
         if (a._everStarted) __ytShared.player.playVideo();
-        else { __ytShared.player.loadVideoById(a.youtubeId); a._everStarted = true; }
+        else { a._startAutoplay(); }
       } catch {}
     };
     document.addEventListener('pointerdown', resumeIfBlocked, true);
@@ -22210,8 +22219,14 @@ function createYouTubeAudio(youtubeId) {
     youtubeId,
     src: 'https://www.youtube.com/watch?v=' + youtubeId,
     _paused: true, ended: false, _vol: getMediaVolume(), _metaFired: false,
-    _wantPlay: false, _everStarted: false, _listeners: {}, dataset: {},
+    _wantPlay: false, _everStarted: false, _needsUnmute: false, _listeners: {}, dataset: {},
     _isActive() { return shared.active === this; },
+    // Sessiz başlat: tarayıcılar "muted autoplay"e kullanıcı hareketi olmadan da izin verir.
+    // Oynamaya başlayınca (PLAYING) sesi geri açıyoruz — ses kesintisi anlıktır.
+    _startAutoplay() {
+      try { shared.player.mute(); } catch {}
+      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = true; } catch {}
+    },
     _emit(ev) { (this._listeners[ev] || []).forEach(fn => { try { fn({ type: ev, target: this }); } catch {} }); },
     addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
     removeEventListener(ev, fn) { this._listeners[ev] = (this._listeners[ev] || []).filter(f => f !== fn); },
@@ -22219,16 +22234,13 @@ function createYouTubeAudio(youtubeId) {
     _startPoll() { this._stopPoll(); shared.poll = setInterval(() => { if (!this._isActive()) { this._stopPoll(); return; } this._fireMeta(); this._emit('timeupdate'); }, 250); },
     _stopPoll() { if (shared.poll) { clearInterval(shared.poll); shared.poll = null; } },
     _onReady() {
-      try { shared.player.setVolume(Math.round(this._vol * 100)); } catch {}
-      // İlk oynatmada loadVideoById kullan: cue+play'e göre otomatik oynatmayı çok daha güvenilir başlatır.
-      if (this._wantPlay) { try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; } catch {} }
+      if (this._wantPlay) this._startAutoplay();
       else { try { shared.player.cueVideoById(this.youtubeId); } catch {} }
     },
     play() {
       this._wantPlay = true;
       if (!(shared.ready && shared.player && this._isActive())) return Promise.resolve();
-      try { shared.player.setVolume(Math.round(this._vol * 100)); } catch {}
-      if (!this._everStarted) { try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; } catch {} }
+      if (!this._everStarted) { this._startAutoplay(); }
       else { try { shared.player.playVideo(); } catch {} }
       return Promise.resolve();
     },
@@ -26580,25 +26592,42 @@ function showAddSongsModal(plId, existingSongs, onAdded) {
     el.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
     try {
       const url = q ? `/songs?q=${encodeURIComponent(q)}` : '/songs';
-      const allSongs = await api(url);
+      let allSongs = await api(url);
+      // Arama yapıldığında YouTube sonuçlarını da ekle (ana sayfadaki gibi).
+      if (q && q.length >= 2) {
+        try {
+          const ytItems = await api('/youtube/search?q=' + encodeURIComponent(q));
+          const have = new Set(allSongs.map(s => s.youtube_id).filter(Boolean));
+          const extra = (ytItems || [])
+            .filter(it => it.youtube_id && !have.has(it.youtube_id))
+            .map(it => ({ id: '', _yt: true, youtube_id: it.youtube_id, title: it.title, artist_name: it.artist_name, cover_url: it.cover_url, audio_url: 'https://www.youtube.com/watch?v=' + it.youtube_id }));
+          allSongs = allSongs.concat(extra);
+        } catch {}
+      }
       if (!allSongs.length) { el.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-muted)">Şarkı bulunamadı</div>'; return; }
       el.innerHTML = allSongs.map(s => `
-        <div class="pl-search-row ${existingIds.has(String(s.id)) ? 'pl-search-row-added' : ''}" data-id="${s.id}">
+        <div class="pl-search-row ${existingIds.has(String(s.id)) ? 'pl-search-row-added' : ''}" data-id="${s.id || ''}">
           <div style="display:flex;align-items:center;gap:10px;flex:1">
             ${s.cover_url ? `<button type="button" class="pl-search-cover-preview" data-image-preview="${escHtml(s.cover_url)}" data-image-title="${escHtml(s.title)} kapak görseli" aria-label="${escHtml(s.title)} kapak görselini görüntüle"><img src="${escHtml(s.cover_url)}" alt="" /></button>` : `<div class="pl-search-cover-placeholder"><i class="fas fa-music"></i></div>`}
             <div>
               <div style="font-size:14px;font-weight:600">${escHtml(s.title)}</div>
-              <div style="font-size:12px;color:var(--text-muted)">${escHtml(s.artist_name)}</div>
+              <div style="font-size:12px;color:var(--text-muted)">${escHtml(s.artist_name)}${s._yt ? ' · <span style="color:#ff0033">YouTube</span>' : ''}</div>
             </div>
           </div>
           ${s.audio_url ? `<button type="button" class="btn btn-ghost btn-sm pl-search-preview" data-audio-url="${escHtml(s.audio_url)}" title="Şarkıyı önizle" aria-label="${escHtml(s.title)} şarkısını önizle"><i class="fas fa-play"></i></button>` : ''}
-          <button class="btn btn-sm ${existingIds.has(String(s.id)) ? 'btn-outline' : 'btn-primary'} pl-search-add" data-id="${s.id}" ${existingIds.has(String(s.id)) ? 'disabled' : ''}>
+          <button class="btn btn-sm ${existingIds.has(String(s.id)) ? 'btn-outline' : 'btn-primary'} pl-search-add" data-id="${s.id || ''}"${s._yt ? ` data-yt="${escHtml(s.youtube_id)}" data-title="${escHtml(s.title)}" data-artist="${escHtml(s.artist_name || '')}" data-cover="${escHtml(s.cover_url || '')}"` : ''} ${existingIds.has(String(s.id)) ? 'disabled' : ''}>
             ${existingIds.has(String(s.id)) ? '<i class="fas fa-check"></i>' : '<i class="fas fa-plus"></i>'}
           </button>
         </div>`).join('');
       el.querySelectorAll('.pl-search-preview').forEach(button => {
         button.addEventListener('click', async () => {
           const audioUrl = button.dataset.audioUrl;
+          const pvYt = parseYouTubeIdFromUrl(audioUrl);
+          if (pvYt) {
+            const song = { slug: '', audio_url: audioUrl, source: 'youtube', youtube_id: pvYt, title: '', artist_name: '' };
+            openMiniPlayer(audioUrl, '', song, undefined, undefined, { countPlay: false });
+            return;
+          }
           if (activePlaylistPreviewAudio && activePlaylistPreviewButton === button && !activePlaylistPreviewAudio.paused) {
             activePlaylistPreviewAudio.pause();
             button.innerHTML = '<i class="fas fa-play"></i>';
@@ -26637,9 +26666,14 @@ function showAddSongsModal(plId, existingSongs, onAdded) {
       });
       el.querySelectorAll('.pl-search-add:not([disabled])').forEach(btn => {
         btn.addEventListener('click', async () => {
-          const sid = btn.dataset.id;
+          let sid = btn.dataset.id;
           btn.disabled = true; btn.innerHTML = '<div class="spinner" style="width:12px;height:12px"></div>';
           try {
+            // YouTube şarkısı: önce katalogA kaydet (gerçek id al), sonra playliste ekle.
+            if (btn.dataset.yt) {
+              const created = await api('/songs/youtube', { method: 'POST', body: JSON.stringify({ youtube_id: btn.dataset.yt, title: btn.dataset.title, artist_name: btn.dataset.artist, cover_url: btn.dataset.cover || '' }) });
+              sid = String(created.id);
+            }
             await api('/playlists/' + plId + '/songs', { method: 'POST', body: JSON.stringify({ song_id: sid }) });
             existingIds.add(sid);
             btn.innerHTML = '<i class="fas fa-check"></i>';
