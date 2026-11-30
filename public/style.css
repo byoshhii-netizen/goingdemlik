@@ -4857,8 +4857,9 @@ pre, .page-reader-content { font-family: 'Inter', sans-serif; }
   .forum-card-accent { width: 100% !important; height: 3px !important; }
   .forum-card-banner { width: 100% !important; height: 160px !important; min-height: unset !important; margin: 0 !important; border-radius: 0 0 var(--radius) var(--radius) !important; }
 
-  /* Ebook mobil */
-  .ebook-page-content { padding: 20px 16px !important; font-size: 15px !important; }
+  /* Ebook mobil — not: font-size BURADA sabitlenmez; okuyucudaki A-/A+ kontrolü
+     inline font-size ile çalışır, !important onu ezip boyut ayarını bozuyordu. */
+  .ebook-page-content { padding: 22px 18px !important; }
   .ebook-layout { flex-direction: column !important; overflow: hidden !important; }
   .ebook-reader { border-radius: 8px !important; overflow: hidden !important; }
 
