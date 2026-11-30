@@ -11415,6 +11415,33 @@ app.get('/api/youtube/search', authMiddleware, async (req, res) => {
   }
 });
 
+// YouTube'da o an popüler müzikler — anasayfa önerileri için (30 dk önbellek, kota dostu: 1 birim)
+let youtubePopularCache = { at: 0, items: [] };
+app.get('/api/youtube/popular', authMiddleware, async (req, res) => {
+  const key = process.env.YOUTUBE_API_KEY || '';
+  if (!key) return res.json([]);
+  if (Date.now() - youtubePopularCache.at < 30 * 60 * 1000 && youtubePopularCache.items.length) {
+    return res.json(youtubePopularCache.items);
+  }
+  try {
+    const url = 'https://www.googleapis.com/youtube/v3/videos?part=snippet&chart=mostPopular&videoCategoryId=10'
+      + '&regionCode=TR&maxResults=40&key=' + encodeURIComponent(key);
+    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const data = await response.json();
+    if (data.error) return res.json(youtubePopularCache.items);
+    const items = (data.items || []).filter(item => item.id).map(item => ({
+      youtube_id: item.id,
+      title: decodeYouTubeEntities(item.snippet?.title).slice(0, 200),
+      artist_name: decodeYouTubeEntities(item.snippet?.channelTitle).slice(0, 200),
+      cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || ''
+    }));
+    youtubePopularCache = { at: Date.now(), items };
+    res.json(items);
+  } catch (error) {
+    res.json(youtubePopularCache.items);
+  }
+});
+
 // YouTube videosundan şarkı oluştur — katalogda normal şarkı gibi görünür ve çalınır
 app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
   if (await denyIfRestricted(req, res, 'music')) return;
@@ -11423,8 +11450,8 @@ app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
   if (!/^[\w-]{11}$/.test(id)) return res.status(400).json({ error: 'Geçersiz YouTube videosu.' });
   if (!title || !artist_name) return res.status(400).json({ error: 'Başlık ve sanatçı adı gerekli.' });
   // Aynı video zaten eklenmişse yenisini oluşturma, mevcut kaydı döndür
-  const existing = await query("SELECT slug FROM songs WHERE youtube_id=$1 AND status='active' ORDER BY id LIMIT 1", [id]);
-  if (existing.rows.length) return res.json({ ok: true, slug: existing.rows[0].slug, existed: true });
+  const existing = await query("SELECT id, slug FROM songs WHERE youtube_id=$1 AND status='active' ORDER BY id LIMIT 1", [id]);
+  if (existing.rows.length) return res.json({ ok: true, id: existing.rows[0].id, slug: existing.rows[0].slug, existed: true });
   const audio_url = 'https://www.youtube.com/watch?v=' + id;
   const { rows } = await query(
     `INSERT INTO songs (uploader_id, song_type, source, youtube_id, title, artist_name, cover_url, audio_url, slug)
@@ -11435,7 +11462,7 @@ app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
   const slug = makeSongSlug(title, newId);
   await query('UPDATE songs SET slug=$1 WHERE id=$2', [slug, newId]);
   await logAction(req.user.username, 'add_youtube_song', slug).catch(() => {});
-  res.json({ ok: true, slug });
+  res.json({ ok: true, id: newId, slug });
 });
 
 // Tüm müzikler (liste)

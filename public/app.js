@@ -2003,6 +2003,10 @@ async function confirmBookPageEditorExit() {
 }
 
 function initPullToRefresh() {
+  // Özel "aşağı çek-yenile" kapatıldı: document üzerindeki non-passive touchmove
+  // bazı Android tarayıcılarında sayfanın dokunmayla kaydırılmasını engelliyordu.
+  // Chrome/Android'in yerleşik pull-to-refresh'i zaten çalışıyor.
+  return;
   if (!('ontouchstart' in window)) return;
 
   const activationDistance = 132;
@@ -21227,6 +21231,23 @@ async function renderMusicList(app) {
         }
         songs = songs.map(({ _weeklyRank, _rankJitter, ...song }) => song);
       }
+      // Anasayfada (arama yokken): önce sitenin en çok dinlenenleri (yukarıda sıralandı),
+      // sonra YouTube'dan popüler müziklerle doldur (Spotify tarzı öneri).
+      if (!q) {
+        try {
+          const popular = await api('/youtube/popular');
+          const existingYt = new Set(songs.map(s => s.youtube_id).filter(Boolean));
+          const recs = (popular || [])
+            .filter(it => it.youtube_id && !existingYt.has(it.youtube_id))
+            .map(it => ({
+              id: undefined, slug: '', _yt: true, source: 'youtube', youtube_id: it.youtube_id,
+              title: it.title, artist_name: it.artist_name, cover_url: it.cover_url,
+              audio_url: 'https://www.youtube.com/watch?v=' + it.youtube_id,
+              distributor: 'YouTube', published_at: null, play_count: 0
+            }));
+          songs = songs.concat(recs.slice(0, 30));
+        } catch (e) { /* öneri alınamazsa yerel liste yeterli */ }
+      }
       // Arama yapıldığında YouTube sonuçlarını da AYNI listeye kat — ayrı bir yer yok, fark yok.
       if (q && q.length >= 2) {
         try {
@@ -22237,7 +22258,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     } : { slug, audio_url: audioUrl }
   };
   bindMusicPlaybackPersistence(audio);
-  if (options.countPlay !== false) fetch('/api/songs/' + slug + '/play', { method: 'POST' }).catch(() => {});
+  if (options.countPlay !== false && slug) fetch('/api/songs/' + slug + '/play', { method: 'POST' }).catch(() => {});
   let listeningSeekDragging = false;
 
   const title = song?.title || '', artist = song?.artist_name || '', cover = song?.cover_url || '';

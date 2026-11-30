@@ -1130,3 +1130,26 @@ img[src*=".gif"] {
   .comment { gap: 8px; padding: 10px 0; }
   .comment > .comment-avatar, .comment .comment-avatar { width: 34px !important; height: 34px !important; flex: 0 0 34px; }
 }
+
+/* =======================================================================
+ * Mobil kaydırma güvenlik ağı
+ * Normal sayfalarda gövdenin her zaman dikey kayabilmesini garanti eder;
+ * yanlışlıkla kilitlenen bir yükseklik/overflow kuralı olsa bile ezer.
+ * Tam ekran rotalar (reals, dm sohbet, story, giriş) hariç tutulur.
+ * ===================================================================== */
+@media (max-width: 768px) {
+  html,
+  body:not(.reals-page):not(.dm-chat-route):not(.story-page):not(.auth-route) {
+    height: auto !important;
+    min-height: 100dvh;
+    max-height: none !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  body:not(.reals-page):not(.dm-chat-route):not(.story-page):not(.auth-route) #app {
+    height: auto !important;
+    max-height: none !important;
+    overflow-x: hidden;
+    overflow-y: visible !important;
+  }
+}
