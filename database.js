@@ -1741,6 +1741,10 @@ async function initDb() {
     ALTER TABLE songs ADD COLUMN IF NOT EXISTS ban_until TIMESTAMP;
     ALTER TABLE songs ADD COLUMN IF NOT EXISTS remastered_audio_url TEXT DEFAULT '';
     ALTER TABLE songs ADD COLUMN IF NOT EXISTS lyrics_timed JSONB NOT NULL DEFAULT '[]'::jsonb;
+    -- Şarkı kaynağı: 'file' = yüklenen mp3, 'youtube' = YouTube videosu
+    ALTER TABLE songs ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'file';
+    ALTER TABLE songs ADD COLUMN IF NOT EXISTS youtube_id TEXT DEFAULT '';
+    CREATE INDEX IF NOT EXISTS idx_songs_youtube_id ON songs(youtube_id) WHERE youtube_id <> '';
 
     CREATE TABLE IF NOT EXISTS song_recommendations (
       id BIGSERIAL PRIMARY KEY,

@@ -484,13 +484,13 @@ app.use((req, res, next) => {
   }
   res.setHeader('Content-Security-Policy',
     "default-src 'self'; " +
-    "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://pagead2.googlesyndication.com https://partner.googleadservices.com https://www.googletagmanager.com https://googleads.g.doubleclick.net; " +
+    "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://pagead2.googlesyndication.com https://partner.googleadservices.com https://www.googletagmanager.com https://googleads.g.doubleclick.net https://www.youtube.com https://s.ytimg.com; " +
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; " +
     "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; " +
     "img-src 'self' data: https: blob:; " +
     "media-src 'self' https: blob:; " +
     "connect-src 'self' https://api.spotify.com https://pagead2.googlesyndication.com " + R2_CSP_ORIGINS.join(' ') + "; " +
-    "frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; " +
+    "frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://www.youtube.com https://www.youtube-nocookie.com; " +
     "object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
   );
   // Statik dosyalarda source map'leri engelle
@@ -11380,6 +11380,64 @@ app.post('/api/songs', authMiddleware, requireArtistBadge, upload.fields([
   res.json({ ok: true, slug });
 });
 
+// YouTube başlıklarındaki HTML varlıklarını çöz
+function decodeYouTubeEntities(text) {
+  return String(text || '')
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+
+// YouTube'da şarkı arama — API anahtarı yalnızca sunucuda tutulur (frontend'e sızmaz)
+app.get('/api/youtube/search', authMiddleware, async (req, res) => {
+  const key = process.env.YOUTUBE_API_KEY || '';
+  if (!key) return res.status(503).json({ error: 'YouTube arama şu an kapalı (YOUTUBE_API_KEY tanımlı değil).' });
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json([]);
+  try {
+    const url = 'https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=20&q='
+      + encodeURIComponent(q) + '&key=' + encodeURIComponent(key);
+    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const data = await response.json();
+    if (data.error) {
+      const reason = data.error?.errors?.[0]?.reason || '';
+      if (reason === 'quotaExceeded') return res.status(429).json({ error: 'Günlük YouTube arama kotası doldu. Yarın tekrar deneyin.' });
+      return res.status(502).json({ error: 'YouTube arama hatası. API anahtarını kontrol edin.' });
+    }
+    const items = (data.items || []).filter(item => item.id?.videoId).map(item => ({
+      youtube_id: item.id.videoId,
+      title: decodeYouTubeEntities(item.snippet?.title).slice(0, 200),
+      artist_name: decodeYouTubeEntities(item.snippet?.channelTitle).slice(0, 200),
+      cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || ''
+    }));
+    res.json(items);
+  } catch (error) {
+    res.status(502).json({ error: 'YouTube bağlantı hatası.' });
+  }
+});
+
+// YouTube videosundan şarkı oluştur — katalogda normal şarkı gibi görünür ve çalınır
+app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
+  if (await denyIfRestricted(req, res, 'music')) return;
+  const { youtube_id, title, artist_name, cover_url } = req.body || {};
+  const id = String(youtube_id || '').trim();
+  if (!/^[\w-]{11}$/.test(id)) return res.status(400).json({ error: 'Geçersiz YouTube videosu.' });
+  if (!title || !artist_name) return res.status(400).json({ error: 'Başlık ve sanatçı adı gerekli.' });
+  // Aynı video zaten eklenmişse yenisini oluşturma, mevcut kaydı döndür
+  const existing = await query("SELECT slug FROM songs WHERE youtube_id=$1 AND status='active' ORDER BY id LIMIT 1", [id]);
+  if (existing.rows.length) return res.json({ ok: true, slug: existing.rows[0].slug, existed: true });
+  const audio_url = 'https://www.youtube.com/watch?v=' + id;
+  const { rows } = await query(
+    `INSERT INTO songs (uploader_id, song_type, source, youtube_id, title, artist_name, cover_url, audio_url, slug)
+     VALUES ($1,'own','youtube',$2,$3,$4,$5,$6,'tmp') RETURNING id`,
+    [req.user.id, id, String(title).slice(0, 200), String(artist_name).slice(0, 200), String(cover_url || '').slice(0, 500), audio_url]
+  );
+  const newId = rows[0].id;
+  const slug = makeSongSlug(title, newId);
+  await query('UPDATE songs SET slug=$1 WHERE id=$2', [slug, newId]);
+  await logAction(req.user.username, 'add_youtube_song', slug).catch(() => {});
+  res.json({ ok: true, slug });
+});
+
 // Tüm müzikler (liste)
 app.get('/api/songs', async (req, res) => {
   const { q, genre, artist, distributor } = req.query;
@@ -11406,6 +11464,7 @@ app.get('/api/songs', async (req, res) => {
     : sort === 'popular' ? 's.play_count DESC, s.published_at DESC' : 's.published_at DESC';
   const { rows } = await query(
     `SELECT s.id, s.title, s.artist_name, s.distributor, s.genre, s.cover_url, s.audio_url,
+            s.source, s.youtube_id,
             s.remastered_audio_url, s.play_count, weekly.weekly_play_count, s.slug, s.song_type, s.published_at, s.share_reason,
             u.username as uploader, u.avatar as uploader_avatar
     FROM songs s JOIN users u ON s.uploader_id=u.id AND COALESCE(u.is_deleted,0)=0

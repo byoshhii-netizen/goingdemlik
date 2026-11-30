@@ -36,7 +36,11 @@ const DEFAULT_CONFIG = {
   log_level: 'all',
 
   // Puanlama: bir IP pencere içinde eşiği aşarsa yasaklanır
-  score_threshold: 12,
+  // NOT: Eşik artık tek kuralın puanından (sqli 14, rce 16) YÜKSEK. Böylece tek
+  // bir eşleşme en fazla 403 verir (engeller), ama tek seferde 24 saat YASAK
+  // çıkmaz. Gerçek saldırganlar kısa sürede birçok kural tetikleyip eşiği aşar;
+  // bir kerelik yanlış pozitif ise sadece o isteği engeller, kullanıcıyı yakmaz.
+  score_threshold: 24,
   score_window_seconds: 300,
 
   // Yasak süreleri
@@ -47,13 +51,16 @@ const DEFAULT_CONFIG = {
   // Hız sınırı (tüm site, IP başına)
   rate_enabled: true,
   rate_window_seconds: 10,
-  rate_max_requests: 150,
+  rate_max_requests: 300,          // NAT/operatör arkasındaki paylaşımlı IP'ler
+                                   // (ofis, mobil CGNAT) tek kullanıcı değildir;
+                                   // sınır gerçek flood'u yakalar, normali değil
   rate_score: 6,
 
   // 404 fırtınası: kısa sürede çok sayıda bulunamayan yol = tarayıcı
   notfound_enabled: true,
   notfound_window_seconds: 60,
-  notfound_max: 20,
+  notfound_max: 60,                // kırık link / eksik görsel yüzünden masum
+                                   // kullanıcı yasaklanmasın; 60+/dk ancak tarayıcı
   notfound_score: 8,
 
   // ── Ani yük (burst) ve DDoS ────────────────────────────────────────────────
@@ -63,7 +70,8 @@ const DEFAULT_CONFIG = {
   // boyunca IP başına izin verilen hız otomatik olarak sıkılaştırılır.
   ddos_enabled: true,
   burst_window_seconds: 3,
-  burst_max_requests: 60,
+  burst_max_requests: 120,         // paylaşımlı IP'de birden çok kullanıcının ani
+                                   // eşzamanlı isteklerine tolerans
   burst_score: 10,
   ddos_global_rps: 800,            // saniyedeki toplam istek bunu aşarsa saldırı altı
   ddos_under_attack_ip_rps: 15,    // saldırı altında IP başına saniye üst sınırı
@@ -79,7 +87,10 @@ const DEFAULT_CONFIG = {
   subnet_distinct_ips: 4,          // pencerede bu kadar farklı IP = blok "sıcak"
   subnet_score_threshold: 40,      // sıcak blok toplam puanı bunu aşarsa blok yasağı
   subnet_multiplier: 2,            // sıcak bloktaki her IP'nin puanı bu kat büyür
-  subnet_ban_whole: true,         // eşik aşılınca tek IP yerine tüm /24 (IPv6 /64) yasakla
+  subnet_ban_whole: false,        // GÜVENLİ: tüm /24 bloğunu (256 IP) topluca
+                                  // yasaklama KAPALI — CGNAT/operatör arkasında
+                                  // yüzlerce masum kullanıcı aynı bloğu paylaşır.
+                                  // Kötü IP'ler yine tek tek yasaklanır.
   subnet_rate_max: 600,            // blok başına penceredeki istek üst sınırı
 
   // ── Kaba kuvvet (brute force) ───────────────────────────────────────────────
@@ -213,7 +224,13 @@ const BUILTIN_RULES = [
   ['xs-sink',       'xss', 'any', /document\.(cookie|domain|write)|window\.(location|name)\s*=|eval\s*\(|atob\s*\(/i, 'Tehlikeli JS çağrısı'],
 
   // ── Komut çalıştırma ───────────────────────────────────────────────────────
-  ['rc-shell',      'rce', 'any', /[;|&`]\s*(cat|ls|id|whoami|uname|pwd|ps|curl|wget|nc|bash|sh|python|perl|ruby|powershell)\b/i, 'Kabuk komutu zinciri'],
+  // ÖNEMLİ: Ayıraç olarak tek "&" KULLANILMAZ — URL'de "&" parametre ayıracıdır,
+  // bu yüzden "?sayfa=1&id=42" veya "?kategori=1&cat=x" gibi tamamen masum linkler
+  // eskiden "komut çalıştırma" sanılıp kullanıcıyı 24 saat yasaklatıyordu. Gerçek
+  // kabuk zinciri "&&", "||", ";", "|" veya ` ile olur. Ayrıca komuttan hemen
+  // sonra "=" geliyorsa (id=, cat=, ps=, ls=) bu bir sorgu parametresidir,
+  // saldırı değil → (?!=) ile elenir.
+  ['rc-shell',      'rce', 'any', /(?:&&|\|\|?|[;`])\s*(cat|ls|id|whoami|uname|pwd|ps|curl|wget|nc|bash|sh|python|perl|ruby|powershell)\b(?!=)/i, 'Kabuk komutu zinciri'],
   ['rc-subst',      'rce', 'any', /\$\(\s*\w+|`\s*\w+\s*`|\$\{IFS\}/i, 'Komut ikamesi'],
   ['rc-bin',        'rce', 'any', /\/bin\/(ba|z|da)?sh\b|cmd\.exe|powershell\.exe|\/usr\/bin\/env/i, 'Kabuk ikili dosyası'],
   ['rc-revshell',   'rce', 'any', /nc\s+-[a-z]*e|bash\s+-i\s*>&|\/dev\/tcp\/|mkfifo\s/i, 'Ters kabuk'],
@@ -517,6 +534,20 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
       if (!Array.isArray(state.config.honeypot_paths)) state.config.honeypot_paths = DEFAULT_CONFIG.honeypot_paths;
       if (!Array.isArray(state.config.country_list)) state.config.country_list = [];
       if (!Array.isArray(state.config.skip_paths)) state.config.skip_paths = [];
+
+      // ── Yanlış pozitif güvenlik tabanları ─────────────────────────────────────
+      // Veritabanında (admin panelinde) kayıtlı ESKİ agresif değerler normal
+      // kullanıcıları yakmaya devam etmesin diye, bu birkaç kritik eşik güvenli
+      // alt/üst sınırla kıskaçlanır. Admin paneli daha GEVŞEK (daha az agresif)
+      // ayar yapabilir; daha agresif değerler bu tabanlara çekilir.
+      const cfg = state.config;
+      cfg.score_threshold   = Math.max(20,  Number(cfg.score_threshold)   || 24);
+      cfg.notfound_max      = Math.max(50,  Number(cfg.notfound_max)      || 60);
+      cfg.rate_max_requests = Math.max(250, Number(cfg.rate_max_requests) || 300);
+      cfg.burst_max_requests= Math.max(100, Number(cfg.burst_max_requests)|| 120);
+      // Tüm /24 bloğunu topluca yasaklama kalıcı olarak kapalı: CGNAT/operatör
+      // arkasındaki masum kullanıcıları korur. Kötü IP'ler yine tek tek yasaklanır.
+      cfg.subnet_ban_whole  = false;
     } catch (error) {
       console.error('[firewall] Ayarlar okunamadı:', error.message);
     }
