@@ -11882,7 +11882,7 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
       return;
     }
     stopProfileNoteAudio();
-    const audio = trackMediaAudio(new Audio(audioUrl));
+    const audio = trackMediaAudio(createSongMedia(audioUrl, note));
     audio.preload = 'metadata';
     window.__profileNoteAudio = audio;
     let segmentStart = Math.max(0, Number(note.song_start_seconds) || 0);
@@ -11909,6 +11909,7 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
     });
     audio.addEventListener('error', () => { status.textContent = 'Müzik yüklenemedi. Daha sonra tekrar deneyebilirsin.'; });
     if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) playSegment();
+    else if (audio.youtubeId) audio.play().catch(() => {}); // YouTube adaptörü: metadata için oynatmayı başlat
   };
   startAudio();
 }
@@ -22203,6 +22204,9 @@ function ensureYtShared() {
     const resumeIfBlocked = () => {
       const a = __ytShared.active;
       if (!a || !a._wantPlay || !a._paused || a.ended || !__ytShared.ready || !__ytShared.player) return;
+      // Yalnızca kullanıcı az önce (oynat niyetiyle) tetiklediyse kurtar; rastgele tıklamada
+      // beklemedeki şarkıyı BAŞLATMA. Böylece "ekrana tıklayınca çalmaya başlıyor" sorunu biter.
+      if (!a._playIntentAt || Date.now() - a._playIntentAt > 8000) return;
       try {
         if (a._everStarted) __ytShared.player.playVideo();
         else { a._startAutoplay(); }
@@ -22220,7 +22224,7 @@ function createYouTubeAudio(youtubeId) {
     youtubeId,
     src: 'https://www.youtube.com/watch?v=' + youtubeId,
     _paused: true, ended: false, _vol: getMediaVolume(), _metaFired: false,
-    _wantPlay: false, _everStarted: false, _needsUnmute: false, _listeners: {}, dataset: {},
+    _wantPlay: false, _everStarted: false, _needsUnmute: false, _playIntentAt: 0, _listeners: {}, dataset: {},
     _isActive() { return shared.active === this; },
     // Sessiz başlat: tarayıcılar "muted autoplay"e kullanıcı hareketi olmadan da izin verir.
     // Oynamaya başlayınca (PLAYING) sesi geri açıyoruz — ses kesintisi anlıktır.
@@ -22240,6 +22244,7 @@ function createYouTubeAudio(youtubeId) {
     },
     play() {
       this._wantPlay = true;
+      this._playIntentAt = Date.now();
       if (!(shared.ready && shared.player && this._isActive())) return Promise.resolve();
       if (!this._everStarted) { this._startAutoplay(); }
       else { try { shared.player.playVideo(); } catch {} }
@@ -22260,6 +22265,17 @@ function createYouTubeAudio(youtubeId) {
   return adapter;
 }
 
+// Bir URL/şarkı için uygun medya nesnesi döndürür: YouTube kaynaklıysa YouTube
+// adaptörünü, değilse normal <audio> elemanını. Notlar, önizlemeler vb. her yerde
+// YouTube müzikleri de çalabilsin diye kullanılır (bir <audio> YouTube URL'si çalamaz).
+function createSongMedia(url, song) {
+  let ytId = '';
+  try {
+    ytId = (song && (song.youtube_id || (song.source === 'youtube' ? parseYouTubeIdFromUrl(url) : ''))) || parseYouTubeIdFromUrl(url);
+  } catch { ytId = ''; }
+  return ytId ? createYouTubeAudio(ytId) : new Audio(url);
+}
+
 function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   if (listeningRoom && !listeningInternalOpen) {
     if (listeningRoom.isOwner) {
@@ -22271,7 +22287,8 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   }
   if (!options.restore) localStorage.removeItem(MUSIC_RESUME_DISMISSED_KEY);
   // Zorunlu reklam önce kontrol edilir; yenileme veya şarkı değiştirme reklamı atlatmaz.
-  if (!options.skipPendingAd && currentUser && !listeningRoomAdsDisabled() && !musicAdBypass && !song?.is_music_ad) {
+  const __isYouTubeSong = !!(song?.youtube_id || song?.source === 'youtube' || parseYouTubeIdFromUrl(audioUrl));
+  if (!options.skipPendingAd && currentUser && !listeningRoomAdsDisabled() && !musicAdBypass && !song?.is_music_ad && !__isYouTubeSong) {
     const previousAudio = currentAudio;
     api('/music-ads/pending').then(result => {
       if (result?.ad) return playQueuedMusicAds(result.ad, () => {
@@ -24486,10 +24503,11 @@ async function renderPhotos(app) {
         return [];
       })
     ]);
-    const media = shuffleArray([
+    // Keşfet gibi: her sayfa yenilemesinde farklı sıralanır, route değişince sabit kalır.
+    const media = seededShuffle([
       ...photos.map(photo => ({ type: 'photo', content: photo })),
       ...reals.map(real => ({ type: 'reals', content: real }))
-    ]);
+    ], MEDIA_EXPLORE_SEED);
     const cards = [];
     media.forEach((item, index) => {
       cards.push(item.type === 'reals' ? realsMediaCardHTML(item.content) : photoCardHTML(item.content));
