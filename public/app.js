@@ -22209,6 +22209,7 @@ function ensureYtShared() {
       // beklemedeki şarkıyı BAŞLATMA. Böylece "ekrana tıklayınca çalmaya başlıyor" sorunu biter.
       if (!a._playIntentAt || Date.now() - a._playIntentAt > 8000) return;
       try {
+        __ytShared.player.unMute(); __ytShared.player.setVolume(Math.round(a._vol * 100));
         if (a._everStarted) __ytShared.player.playVideo();
         else { a._startAutoplay(); }
       } catch {}
@@ -22230,16 +22231,12 @@ function createYouTubeAudio(youtubeId) {
     // Sessiz başlat: tarayıcılar "muted autoplay"e kullanıcı hareketi olmadan da izin verir.
     // Oynamaya başlayınca (PLAYING) sesi geri açıyoruz — ses kesintisi anlıktır.
     _startAutoplay() {
-      // Kullanıcı hareketi (tıklama) varsa doğrudan SESLİ başlat — bu anda tarayıcı sese izin verir.
-      // Hareket yoksa (otomatik geçiş vb.) sessiz başla; PLAYING'de güvenlik ağı sesi açmayı dener.
-      let hasGesture = true;
-      try { if (navigator.userActivation) hasGesture = navigator.userActivation.isActive; } catch {}
-      try {
-        if (hasGesture) { shared.player.unMute(); shared.player.setVolume(Math.round(this._vol * 100)); }
-        else { shared.player.mute(); }
-      } catch {}
-      const host = document.getElementById('yt-audio-host'); if (host) host.dataset.muted = String(!hasGesture);
-      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = !hasGesture; } catch {}
+      // Her zaman SESLİ başlatmayı dene. Oynat tıklamasıyla ses gelir; hareket yoksa tarayıcı
+      // oynatmayı engeller ve bir sonraki dokunuşta güvenlik ağı sesli başlatır. Böylece
+      // "çalıyor ama sessiz" (ekrana tıklayınca açılan) durumu hiç oluşmaz.
+      try { shared.player.unMute(); shared.player.setVolume(Math.round(this._vol * 100)); } catch {}
+      const host = document.getElementById('yt-audio-host'); if (host) host.dataset.muted = 'false';
+      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = false; } catch {}
     },
     _emit(ev) { (this._listeners[ev] || []).forEach(fn => { try { fn({ type: ev, target: this }); } catch {} }); },
     addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
@@ -22286,6 +22283,60 @@ function createSongMedia(url, song) {
     ytId = (song && (song.youtube_id || (song.source === 'youtube' ? parseYouTubeIdFromUrl(url) : ''))) || parseYouTubeIdFromUrl(url);
   } catch { ytId = ''; }
   return ytId ? createYouTubeAudio(ytId) : new Audio(url);
+}
+
+async function openSongPlaylistPicker(songId) {
+  if (!currentUser) { toast('Playliste eklemek için önce giriş yap.', 'error'); return; }
+  if (!songId) { toast('Bu şarkı playliste eklenemiyor.', 'error'); return; }
+  let playlists = [];
+  try { playlists = await api('/playlists'); } catch { toast('Playlistler yüklenemedi.', 'error'); return; }
+  const editablePlaylists = (playlists || []).filter(pl => !pl.source_playlist_id);
+  if (!editablePlaylists.length) {
+    showModal('Playlist oluştur', `
+      <div class="playlist-picker-empty">
+        <span class="playlist-picker-empty-icon"><i class="fas fa-record-vinyl" aria-hidden="true"></i></span>
+        <strong>Henüz playlistin yok</strong>
+        <p>Bu şarkıyı ekleyebilmek için önce kendi playlistini oluştur.</p>
+        <a class="btn btn-primary" href="/playlistlerim" data-link id="playlist-picker-create"><i class="fas fa-plus"></i> Playlist oluştur</a>
+      </div>`, 'playlist-picker-modal', { pauseMedia: false });
+    document.getElementById('playlist-picker-create')?.addEventListener('click', hideModal);
+    return;
+  }
+  const renderPlaylists = (query = '') => {
+    const playlistList = document.getElementById('playlist-picker-list');
+    if (!playlistList) return;
+    const q = query.trim().toLocaleLowerCase('tr-TR');
+    const filtered = editablePlaylists.filter(pl =>
+      String(pl.name || '').toLocaleLowerCase('tr-TR').includes(q)
+      || String(pl.description || '').toLocaleLowerCase('tr-TR').includes(q));
+    playlistList.innerHTML = filtered.length
+      ? filtered.map(pl => `
+        <button type="button" class="playlist-picker-card" data-playlist-id="${escHtml(pl.id)}" aria-label="${escHtml(pl.name)} playlistine ekle">
+          <span class="playlist-picker-cover">${pl.cover_url ? `<img src="${escHtml(pl.cover_url)}" alt="" loading="lazy" />` : '<span class="pl-cover-placeholder"><i class="fas fa-music" aria-hidden="true"></i></span>'}</span>
+          <span class="playlist-picker-copy"><strong>${escHtml(pl.name)}</strong><small>${Number(pl.song_count) || 0} şarkı · ${Number(pl.is_public) === 1 ? 'Herkese açık' : 'Gizli'}</small></span>
+          <span class="playlist-picker-add-icon"><i class="fas fa-plus" aria-hidden="true"></i></span>
+        </button>`).join('')
+      : '<div class="playlist-picker-no-results"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span>Bu aramayla eşleşen playlist yok.</span></div>';
+    playlistList.querySelectorAll('.playlist-picker-card').forEach(card => {
+      card.addEventListener('click', async () => {
+        if (card.disabled) return;
+        card.disabled = true; card.classList.add('is-adding');
+        try {
+          await api(`/playlists/${encodeURIComponent(card.dataset.playlistId)}/songs`, { method: 'POST', body: JSON.stringify({ song_id: songId }) });
+          hideModal(); toast('Şarkı playlist’e eklendi!');
+        } catch (error) {
+          card.disabled = false; card.classList.remove('is-adding');
+          toast(error.message || 'Şarkı playliste eklenemedi.', 'error');
+        }
+      });
+    });
+  };
+  showModal('Şarkıyı playliste ekle', `
+    <div class="playlist-picker-intro"><i class="fas fa-record-vinyl" aria-hidden="true"></i><span>Eklemek istediğin playlisti seç</span></div>
+    <label class="playlist-picker-search"><i class="fas fa-search" aria-hidden="true"></i><input id="playlist-picker-search" type="search" placeholder="Playlistlerinde ara..." autocomplete="off" /></label>
+    <div class="playlist-picker-list" id="playlist-picker-list"></div>`, 'playlist-picker-modal', { pauseMedia: false });
+  renderPlaylists();
+  document.getElementById('playlist-picker-search')?.addEventListener('input', e => renderPlaylists(e.currentTarget.value));
 }
 
 function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
@@ -22397,6 +22448,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
         <button class="gplayer-vol-btn" id="gp-vol-btn" type="button" title="Ses düzeyini kapat veya aç"><i class="fas fa-volume-up"></i></button>
         <input type="range" class="gplayer-vol-slider" id="gp-vol" min="0" max="100" value="80" step="1" title="Ses seviyesi" />
       </div>
+      ${currentUser && song?.id ? '<button class="gplayer-btn gplayer-add-playlist" id="gp-add-playlist" type="button" title="Playliste ekle" aria-label="Şarkıyı playliste ekle"><i class="fas fa-plus"></i></button>' : ''}
       <button class="gplayer-btn gplayer-lyrics-toggle" id="gp-lyrics-toggle" type="button" title="Şarkı sözlerini aç" aria-label="Şarkı sözlerini aç" disabled><i class="fas fa-align-left"></i></button>
       ${inListeningRoom ? '' : '<button class="gplayer-close" id="gp-close" type="button" title="Oynatıcıyı kapat" aria-label="Oynatıcıyı kapat"><i class="fas fa-times"></i></button>'}
     </div>
@@ -22407,6 +22459,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   player.style.display = 'block';
   player.querySelector('.gplayer-info')?.addEventListener('click', () => window.CigCigNowPlaying?.open());
   document.getElementById('gp-listen-together')?.addEventListener('click', () => createListeningRoomFromSong(song));
+  document.getElementById('gp-add-playlist')?.addEventListener('click', () => openSongPlaylistPicker(song?.id));
   const lyricsButton = document.getElementById('gp-lyrics-toggle');
   const lyricsPanel = document.getElementById('gp-lyrics-panel');
   const renderMiniLyrics = () => {
