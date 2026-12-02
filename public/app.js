@@ -22184,6 +22184,7 @@ function ensureYtShared() {
             adapter._needsUnmute = false;
             try { __ytShared.player.unMute(); } catch {}
             try { __ytShared.player.setVolume(Math.round(adapter._vol * 100)); } catch {}
+            try { const h = document.getElementById('yt-audio-host'); if (h) h.dataset.muted = String(!!__ytShared.player.isMuted && __ytShared.player.isMuted()); } catch {}
             adapter._fireMeta(); adapter._emit('play'); adapter._startPoll();
           }
           else if (event.data === State.PAUSED) { adapter._paused = true; adapter._emit('pause'); }
@@ -22229,8 +22230,16 @@ function createYouTubeAudio(youtubeId) {
     // Sessiz başlat: tarayıcılar "muted autoplay"e kullanıcı hareketi olmadan da izin verir.
     // Oynamaya başlayınca (PLAYING) sesi geri açıyoruz — ses kesintisi anlıktır.
     _startAutoplay() {
-      try { shared.player.mute(); } catch {}
-      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = true; } catch {}
+      // Kullanıcı hareketi (tıklama) varsa doğrudan SESLİ başlat — bu anda tarayıcı sese izin verir.
+      // Hareket yoksa (otomatik geçiş vb.) sessiz başla; PLAYING'de güvenlik ağı sesi açmayı dener.
+      let hasGesture = true;
+      try { if (navigator.userActivation) hasGesture = navigator.userActivation.isActive; } catch {}
+      try {
+        if (hasGesture) { shared.player.unMute(); shared.player.setVolume(Math.round(this._vol * 100)); }
+        else { shared.player.mute(); }
+      } catch {}
+      const host = document.getElementById('yt-audio-host'); if (host) host.dataset.muted = String(!hasGesture);
+      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = !hasGesture; } catch {}
     },
     _emit(ev) { (this._listeners[ev] || []).forEach(fn => { try { fn({ type: ev, target: this }); } catch {} }); },
     addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
