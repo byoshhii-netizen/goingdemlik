@@ -22323,7 +22323,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   player.classList.remove('music-ad-player');
   if (currentAudio) { stopMusicAdTracking(currentAudio); currentAudio.pause(); currentAudio = null; }
   document.querySelectorAll('.music-play-mini').forEach(b => b.innerHTML = '<i class="fas fa-play"></i>');
-  const youtubeId = song?.youtube_id || ((song?.source === 'youtube') ? parseYouTubeIdFromUrl(audioUrl) : '');
+  const youtubeId = song?.youtube_id || parseYouTubeIdFromUrl(audioUrl) || '';
   const audio = youtubeId
     ? trackMediaAudio(createYouTubeAudio(youtubeId))
     : trackMediaAudio(new Audio(audioUrl));
@@ -22759,7 +22759,7 @@ async function renderMusicDetail(app, slug) {
     </div>
   `;
 
-  const detailYoutubeId = song?.youtube_id || (song?.source === 'youtube' ? parseYouTubeIdFromUrl(song.audio_url) : '');
+  const detailYoutubeId = song?.youtube_id || parseYouTubeIdFromUrl(song.audio_url) || '';
   const detailAudioPlaceholder = document.getElementById('detail-audio');
   const resumedAudio = currentAudio?.musicResume?.type === 'song' && currentAudio.musicResume.slug === song.slug
     ? currentAudio
