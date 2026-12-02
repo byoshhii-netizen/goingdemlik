@@ -22258,7 +22258,10 @@ function createYouTubeAudio(youtubeId) {
     get volume() { return this._vol; },
     set volume(value) { this._vol = Math.min(1, Math.max(0, Number(value) || 0)); try { if (shared.ready && shared.player && this._isActive()) shared.player.setVolume(Math.round(this._vol * 100)); } catch {} },
     get muted() { return this._vol === 0; },
-    set muted(flag) { try { if (shared.player && this._isActive()) flag ? shared.player.mute() : shared.player.unMute(); } catch {} }
+    set muted(flag) { try { if (shared.player && this._isActive()) flag ? shared.player.mute() : shared.player.unMute(); } catch {} },
+    load() {},
+    get currentSrc() { return this.src; },
+    get readyState() { return (this._isActive() && shared.ready && this.duration > 0) ? 4 : 0; }
   };
   shared.active = adapter;
   if (shared.ready && shared.player) adapter._onReady();
@@ -22756,19 +22759,24 @@ async function renderMusicDetail(app, slug) {
     </div>
   `;
 
+  const detailYoutubeId = song?.youtube_id || (song?.source === 'youtube' ? parseYouTubeIdFromUrl(song.audio_url) : '');
   const detailAudioPlaceholder = document.getElementById('detail-audio');
   const resumedAudio = currentAudio?.musicResume?.type === 'song' && currentAudio.musicResume.slug === song.slug
     ? currentAudio
     : null;
   if (resumedAudio) {
-    detailAudioPlaceholder.replaceWith(resumedAudio);
-    resumedAudio.id = 'detail-audio';
-    resumedAudio.style.display = 'none';
+    // YouTube adaptörü bir DOM düğümü değildir; replaceWith yalnızca gerçek <audio> içindir.
+    if (resumedAudio instanceof Node && detailAudioPlaceholder?.replaceWith) {
+      detailAudioPlaceholder.replaceWith(resumedAudio);
+      resumedAudio.id = 'detail-audio';
+      resumedAudio.style.display = 'none';
+    }
   } else if (currentAudio && currentAudio !== detailAudioPlaceholder) {
     stopMusicAdTracking(currentAudio);
     currentAudio.pause();
   }
-  const audio = trackMediaAudio(resumedAudio || detailAudioPlaceholder);
+  // YouTube şarkısı: <audio> elemanı YouTube URL'sini çalamaz; YouTube adaptörünü kullan.
+  const audio = trackMediaAudio(resumedAudio || (detailYoutubeId ? createYouTubeAudio(detailYoutubeId) : detailAudioPlaceholder));
   currentAudio = audio;
   currentSlug = song.slug;
   const savedVol = getMediaVolume();
@@ -22901,7 +22909,7 @@ async function renderMusicDetail(app, slug) {
       return;
     }
     if (audio.paused) {
-      if (currentUser) {
+      if (currentUser && !detailYoutubeId) {
         const pending = await api('/music-ads/pending').catch(() => null);
         if (!listeningRoomAdsDisabled() && pending?.ad) return playQueuedMusicAds(pending.ad, () => {
           currentAudio = audio;
