@@ -889,6 +889,12 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
     const reqPath = req.path || '/';
     const enforcing = config.mode === 'block';
 
+    // Statik/herkese açık dosyalar (js, css, görsel, font, medya) yasaklı IP için de
+    // engellenmez. Bunlar herkese açık ve zararsızdır; ama engellenirse yasaklı
+    // yöneticinin admin paneli (admin.js/admin-pro.css) yüklenemez ve yönetici
+    // kendi yasağını panelden kaldıramaz. Bu yüzden yasak kontrolünden önce geçer.
+    if (config.skip_static && STATIC_EXT.test(reqPath)) return next();
+
     // 1) Zaten yasaklı mı?
     const ban = activeBan(ip, now);
     if (ban) {
@@ -1233,6 +1239,15 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
 
   let timers = [];
   async function start() {
+    // Acil kurtarma: FIREWALL_RESET_BANS=1 ile başlatılınca açılışta tüm geçici
+    // (kalıcı olmayan) yasaklar silinir. Yanlış pozitif kilitlenmede kullanılır;
+    // kullandıktan sonra ortam değişkenini kaldırın.
+    if (String(process.env.FIREWALL_RESET_BANS || '') === '1') {
+      try {
+        await query('UPDATE firewall_bans SET active=FALSE, released_at=NOW() WHERE active=TRUE AND permanent=FALSE');
+        console.log('[firewall] FIREWALL_RESET_BANS: tüm geçici yasaklar temizlendi.');
+      } catch (e) { console.error('[firewall] Yasak sıfırlama hatası:', e.message); }
+    }
     await reload();
     timers.push(setInterval(() => { refreshBans().catch(() => {}); }, 30000));
     timers.push(setInterval(() => { prune().catch(() => {}); }, 10 * 60000));

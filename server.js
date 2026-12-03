@@ -443,6 +443,10 @@ const firewall = createFirewall({
     || isAdminPanelRequestPath(req.path)
     || req.path === '/vmb-panel'
     || req.path === '/vmb-panel.html'
+    // Admin panelinin varlıkları (kök yolda servis edilir): yasaklı yönetici de
+    // paneli açıp kendi yasağını kaldırabilsin diye duvarın dışında tutulur.
+    || req.path === '/admin.js' || req.path === '/admin-pro.css'
+    || req.path === '/dialogs.js' || req.path === '/dialogs.css'
 });
 app.use((req, res, next) => firewall.middleware(req, res, next));
 
