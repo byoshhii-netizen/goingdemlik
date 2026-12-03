@@ -22170,7 +22170,7 @@ function ensureYtShared() {
     __ytShared.player = new YT.Player('yt-audio-player', {
       height: '180', width: '320',
       host: 'https://www.youtube.com',
-      playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0, enablejsapi: 1, mute: 1, origin: location.origin },
+      playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0, enablejsapi: 1, mute: 0, origin: location.origin },
       events: {
         onReady: () => { __ytShared.ready = true; if (__ytShared.active) __ytShared.active._onReady(); },
         onStateChange: event => {
