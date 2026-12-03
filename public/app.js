@@ -21343,16 +21343,23 @@ async function renderMusicList(app) {
         });
       });
       el.querySelectorAll('.music-play-mini').forEach(btn => {
-        btn.addEventListener('click', async e => {
+        btn.addEventListener('click', e => {
           e.stopPropagation();
           const idx = parseInt(btn.dataset.idx);
           const song = songs[idx];
+          // Oynatmayı kullanıcı tıklamasıyla AYNI anda başlat (autoplay ses politikası gereği).
+          // YouTube arama sonucunu kataloğa ekleme (ensurePersisted) arka planda yapılır; önce
+          // beklersek tarayıcı sesi engelliyor ve "ekrana tıklamadan başlamıyor" sorunu oluşuyordu.
+          const playUrl = song?._yt
+            ? (song.audio_url || ('https://www.youtube.com/watch?v=' + song.youtube_id))
+            : song.audio_url;
+          openMiniPlayer(playUrl, song.slug, song, songs, idx);
           if (song?._yt) {
-            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
-            try { await ensurePersisted(song); } catch (err) { btn.innerHTML = '<i class="fas fa-play"></i>'; return toast(err.message || 'Eklenemedi', 'error'); }
-            btn.innerHTML = '<i class="fas fa-play"></i>';
+            ensurePersisted(song).then(() => {
+              const pb = document.getElementById('gp-add-playlist');
+              if (pb && song.id) pb.style.display = '';
+            }).catch(err => toast(err.message || 'Kataloğa eklenemedi', 'error'));
           }
-          openMiniPlayer(song.audio_url, song.slug, song, songs, idx);
         });
       });
       el.querySelectorAll('.btn-pl-add').forEach(btn => {
