@@ -1161,3 +1161,84 @@ img[src*=".gif"] {
     overflow-y: visible !important;
   }
 }
+
+/* ===== Müzik kaynağı tercihi (YouTube şalteri) =====
+   Müzikler sayfasındaki kişisel ayar: YouTube müzikleri listeye dahil olsun mu? */
+.music-source-pref {
+  margin: -6px 0 18px;
+}
+.music-source-pref-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  border: 1px solid rgba(var(--accent-rgb), .20);
+  border-radius: 16px;
+  background:
+    radial-gradient(ellipse at 2% 0%, rgba(var(--accent-rgb), .14), transparent 55%),
+    linear-gradient(115deg, var(--bg-card2), var(--bg-card) 72%);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .10);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.music-source-pref-row:hover {
+  border-color: rgba(var(--accent-rgb), .36);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .14);
+}
+.music-source-pref-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  font-size: 18px;
+  color: #ff0033;
+  background: rgba(255, 0, 51, .12);
+}
+.music-source-pref-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.music-source-pref-copy strong {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.music-source-pref-copy small {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.music-source-pref-state {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: var(--text-muted);
+  background: var(--bg-card2);
+  border: 1px solid var(--border);
+}
+body.music-youtube-off .music-source-pref-icon {
+  color: var(--text-muted);
+  background: var(--bg-card2);
+}
+@media (max-width: 560px) {
+  .music-source-pref-row { gap: 10px; padding: 10px 11px; border-radius: 14px; }
+  .music-source-pref-icon { width: 32px; height: 32px; font-size: 16px; border-radius: 10px; }
+  .music-source-pref-copy strong { font-size: 13px; }
+  .music-source-pref-copy small { font-size: 11px; }
+  .music-source-pref-state { display: none; }
+  .music-source-pref-row .switch-control { width: 46px; height: 27px; }
+  .music-source-pref-row .switch-control i::after { width: 19px; height: 19px; }
+  .music-source-pref-row .switch-control input:checked + i::after { transform: translateX(19px); }
+}
+/* Kapalı durumdaki şalter rayı kart üstünde kaybolmasın */
+.music-source-pref-row .switch-control i { background: rgba(255, 255, 255, .22); }
+.music-source-pref-row .switch-control input:checked + i { background: var(--accent-red); }

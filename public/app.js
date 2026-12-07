@@ -4642,7 +4642,7 @@ async function renderHome(app) {
     const container = $('#home-sections'); container.insertAdjacentHTML('beforeend', html);
     const el = $('#home-songs');
     try {
-      const songs = await api('/songs?limit=10&sort=popular');
+      const songs = filterSongsByMusicSourcePref(await api('/songs?limit=10&sort=popular'));
       if (!songs.length) { el.innerHTML = '<div class="empty-state"><i class="fas fa-music"></i><p>Henüz müzik yok.</p></div>'; return; }
       songs.sort((a, b) => (b.play_count || 0) - (a.play_count || 0));
       el.innerHTML = `<div class="music-table">
@@ -21125,6 +21125,49 @@ function showAdSubmissionModal() {
   const type=$('#ad-submit-type'); type.onchange=()=>{const music=type.value==='music',reals=type.value==='reals';$('#ad-media-label').textContent=music?'Ses dosyası':reals?'Reals reklam videosu':'Reklam fotoğrafı';$('#ad-submit-media').accept=music?'audio/*':reals?'video/*':'image/*';$('#ad-cover-group').hidden=!music&&!reals;};
   $('#ad-submit-save').onclick=async()=>{const media=$('#ad-submit-media').files[0];if(!media)return $('#ad-submit-error').textContent='Reklam dosyasını seçin.';const fd=new FormData();fd.append('type',type.value);fd.append('title',$('#ad-submit-title').value.trim());fd.append('description',$('#ad-submit-description').value.trim());fd.append('site_url',$('#ad-submit-site').value.trim());fd.append('media',media);if($('#ad-submit-cover').files[0])fd.append('cover',$('#ad-submit-cover').files[0]);fd.append('show_likes',$('#ad-submit-likes').checked);fd.append('allow_comments',$('#ad-submit-comments').checked);fd.append('allow_shares',$('#ad-submit-shares').checked);try{const r=await apiForm('/ad-submissions',fd);hideModal();toast('Reklam onaya gönderildi. Panel kodunuz: '+r.portal_code);}catch(e){$('#ad-submit-error').textContent=e.message;}};
 }
+/* ===== MÜZİK KAYNAK TERCİHİ (kişiye özel şalter) =====
+   Şalter AÇIK  -> YouTube müzikleri de listeye dahil edilir (varsayılan, eski davranış).
+   Şalter KAPALI -> yalnızca sitenin kendi müzikleri listelenir; YouTube hiç çıkmaz.
+   Tercih tarayıcıda, kullanıcı bazında saklanır. */
+const MUSIC_YOUTUBE_ENABLED_KEY = 'cigcig_music_youtube_enabled';
+function musicYouTubePrefKey() {
+  return MUSIC_YOUTUBE_ENABLED_KEY + ':' + ((typeof currentUser !== 'undefined' && currentUser?.id) || 'guest');
+}
+function isMusicYouTubeEnabled() {
+  try {
+    const saved = localStorage.getItem(musicYouTubePrefKey());
+    if (saved === null) return true; // varsayılan: açık
+    return saved === '1';
+  } catch { return true; }
+}
+function setMusicYouTubeEnabled(enabled) {
+  try { localStorage.setItem(musicYouTubePrefKey(), enabled ? '1' : '0'); } catch { /* depolama kapalıysa yoksay */ }
+  try { document.body.classList.toggle('music-youtube-off', !enabled); } catch {}
+  try { window.dispatchEvent(new CustomEvent('cigcig:music-youtube-pref', { detail: { enabled: !!enabled } })); } catch {}
+}
+// Şalter kapalıyken YouTube kaynaklı her şeyi (öneri, arama sonucu ve katalogdaki
+// YouTube şarkıları) listeden ayıklar.
+function filterSongsByMusicSourcePref(list) {
+  const items = Array.isArray(list) ? list : [];
+  if (isMusicYouTubeEnabled()) return items;
+  return items.filter(song => !(song?._yt || song?.source === 'youtube' || song?.youtube_id));
+}
+// Müzik sayfasındaki şalterin HTML'i.
+function musicSourcePrefHTML() {
+  const on = isMusicYouTubeEnabled();
+  return `<div class="music-source-pref" id="music-source-pref">
+      <label class="music-source-pref-row" for="music-youtube-switch">
+        <span class="music-source-pref-icon"><i class="fab fa-youtube" aria-hidden="true"></i></span>
+        <span class="music-source-pref-copy">
+          <strong>YouTube müzikleri</strong>
+          <small>Açıkken YouTube müzikleri de listeye katılır. Kapatırsan yalnızca ${escHtml(siteName)} müzikleri listelenir.</small>
+        </span>
+        <span class="music-source-pref-state" id="music-source-pref-state">${on ? 'Açık' : 'Kapalı'}</span>
+        <span class="switch-control"><input type="checkbox" id="music-youtube-switch" role="switch" aria-label="YouTube müziklerini listeye dahil et" ${on ? 'checked' : ''} /><i></i></span>
+      </label>
+    </div>`;
+}
+
 async function renderMusicList(app) {
   document.title = 'Müzikler – ' + siteName;
   let musicPageTagline = 'Fevkalade gönenç ezgiler.';
@@ -21148,6 +21191,7 @@ async function renderMusicList(app) {
         <input type="text" id="music-search" placeholder="Şarkı adı, sanatçı, tür, dağıtıcı, şarkı sözü ara..." style="width:100%" />
       </div>
     </div>
+    ${musicSourcePrefHTML()}
     <div id="music-list"></div>
   </div>`;
 
@@ -21229,7 +21273,8 @@ async function renderMusicList(app) {
     el.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
     try {
       const url = q ? `/songs?q=${encodeURIComponent(q)}` : '/songs?sort=weekly';
-      songs = await api(url);
+      const youtubeAllowed = isMusicYouTubeEnabled();
+      songs = filterSongsByMusicSourcePref(await api(url));
       if (!q) {
         songs = songs
           .map(song => ({
@@ -21263,7 +21308,7 @@ async function renderMusicList(app) {
       }
       // Anasayfada (arama yokken): önce sitenin en çok dinlenenleri (yukarıda sıralandı),
       // sonra YouTube'dan popüler müziklerle doldur (Spotify tarzı öneri).
-      if (!q) {
+      if (!q && youtubeAllowed) {
         try {
           const popular = await api('/youtube/popular');
           const existingYt = new Set(songs.map(s => s.youtube_id).filter(Boolean));
@@ -21279,7 +21324,7 @@ async function renderMusicList(app) {
         } catch (e) { /* öneri alınamazsa yerel liste yeterli */ }
       }
       // Arama yapıldığında YouTube sonuçlarını da AYNI listeye kat — ayrı bir yer yok, fark yok.
-      if (q && q.length >= 2) {
+      if (q && q.length >= 2 && youtubeAllowed) {
         try {
           const ytItems = await api('/youtube/search?q=' + encodeURIComponent(q));
           const existingYt = new Set(songs.map(s => s.youtube_id).filter(Boolean));
@@ -21298,7 +21343,12 @@ async function renderMusicList(app) {
         hasAttemptedResumeRestore = true;
         restoreSavedMusicPlayback(songs);
       }
-      if (!songs.length) { el.innerHTML = '<div class="empty-state"><i class="fas fa-music"></i><p>Henüz şarkı yok.</p></div>'; return; }
+      if (!songs.length) {
+        el.innerHTML = youtubeAllowed
+          ? '<div class="empty-state"><i class="fas fa-music"></i><p>Henüz şarkı yok.</p></div>'
+          : '<div class="empty-state"><i class="fas fa-music"></i><p>Yalnızca sitenin müzikleri gösteriliyor ve uygun sonuç yok. YouTube müziklerini görmek için üstteki şalteri açabilirsin.</p></div>';
+        return;
+      }
       el.innerHTML = `<div class="music-table">
         <div class="music-table-header">
           <div style="width:40px">#</div>
@@ -21374,6 +21424,20 @@ async function renderMusicList(app) {
 
   ensureYtShared(); // YouTube oynatıcısını önceden ısıt (ilk çalmada gecikme olmasın)
   loadSongs();
+  // Kişisel şalter: YouTube müzikleri listeye dahil olsun / olmasın.
+  const youtubeSwitch = document.getElementById('music-youtube-switch');
+  if (youtubeSwitch) {
+    youtubeSwitch.checked = isMusicYouTubeEnabled();
+    document.body.classList.toggle('music-youtube-off', !youtubeSwitch.checked);
+    youtubeSwitch.addEventListener('change', () => {
+      const enabled = youtubeSwitch.checked;
+      setMusicYouTubeEnabled(enabled);
+      const stateEl = document.getElementById('music-source-pref-state');
+      if (stateEl) stateEl.textContent = enabled ? 'Açık' : 'Kapalı';
+      try { toast(enabled ? 'YouTube müzikleri listeye dahil edilecek.' : 'Artık yalnızca sitenin müzikleri listelenecek.'); } catch {}
+      loadSongs(document.getElementById('music-search')?.value.trim() || '');
+    });
+  }
   let t; document.getElementById('music-search')?.addEventListener('input', e => {
     clearTimeout(t); t = setTimeout(() => loadSongs(e.target.value.trim()), 400);
   });
@@ -26611,9 +26675,10 @@ function showAddSongsModal(plId, existingSongs, onAdded) {
     el.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
     try {
       const url = q ? `/songs?q=${encodeURIComponent(q)}` : '/songs';
-      let allSongs = await api(url);
+      let allSongs = filterSongsByMusicSourcePref(await api(url));
       // Arama yapıldığında YouTube sonuçlarını da ekle (ana sayfadaki gibi).
-      if (q && q.length >= 2) {
+      // Kullanıcı şalteri kapattıysa YouTube hiç sorgulanmaz.
+      if (q && q.length >= 2 && isMusicYouTubeEnabled()) {
         try {
           const ytItems = await api('/youtube/search?q=' + encodeURIComponent(q));
           const have = new Set(allSongs.map(s => s.youtube_id).filter(Boolean));
