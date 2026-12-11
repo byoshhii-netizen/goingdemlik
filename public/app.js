@@ -18,6 +18,102 @@ let dmInboxRefreshAt = 0;
 const dmConversationPrefetch = new Map(); // username -> { at, headersKey, promise }
 const DM_PREFETCH_TTL = 10000;
 
+// ---------- Otomatik oynatma kilidi (autoplay unlock) ----------
+// Tarayicilar kullanici hareketi olmadan ses/video baslatmayi engeller. Sayfadaki ilk
+// gercek dokunus/tus "kilidi acar"; o ana kadar engellenen oynatmalar burada beklemeye
+// alinir ve kilit acildigi anda tek seferde yeniden denenir.
+let __mediaAutoplayUnlocked = false;
+const __mediaAutoplayWaiters = new Set();
+
+function mediaAutoplayUnlocked() { return __mediaAutoplayUnlocked; }
+
+// Kilit acilinca (ya da zaten aciksa hemen) fn cagrilir. Iptal etmek icin donen
+// fonksiyon cagrilabilir.
+function onMediaAutoplayUnlock(fn) {
+  if (typeof fn !== 'function') return () => {};
+  if (__mediaAutoplayUnlocked) { try { fn(); } catch { /* yoksay */ } return () => {}; }
+  __mediaAutoplayWaiters.add(fn);
+  return () => __mediaAutoplayWaiters.delete(fn);
+}
+
+function __flushMediaAutoplayWaiters() {
+  __mediaAutoplayUnlocked = true;
+  if (!__mediaAutoplayWaiters.size) return;
+  const waiters = [...__mediaAutoplayWaiters];
+  __mediaAutoplayWaiters.clear();
+  waiters.forEach(fn => { try { fn(); } catch { /* yoksay */ } });
+}
+
+try {
+  ['pointerdown', 'touchend', 'keydown', 'click'].forEach(type => {
+    document.addEventListener(type, __flushMediaAutoplayWaiters, { capture: true, passive: true });
+  });
+} catch { /* yoksay */ }
+
+// ---------- Gorsel kucultme (yukleme oncesi) ----------
+// Telefon fotograflari 4-12 MB olabiliyor; oldugu gibi yuklemek hikaye/foto
+// paylasimini cok yavaslatiyor. Paylasim oncesi uzun kenari IMAGE_UPLOAD_MAX_EDGE'e
+// indirip JPEG'e cevirince yukleme boyutu tipik olarak 10-30 kat kuculuyor.
+const IMAGE_UPLOAD_MAX_EDGE = 1440;
+const IMAGE_UPLOAD_SKIP_BELOW = 400 * 1024; // bu boyutun altindakilere dokunma
+const IMAGE_UPLOAD_QUALITY = 0.86;
+
+function canDownscaleImageFile(file) {
+  if (!file || !file.type || !file.type.startsWith('image/')) return false;
+  // GIF animasyonu ve SVG vektoru canvas'tan gecince bozulur; dokunmuyoruz.
+  if (/gif|svg/i.test(file.type)) return false;
+  return file.size > IMAGE_UPLOAD_SKIP_BELOW;
+}
+
+async function __decodeImageForUpload(file) {
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(file); } catch { /* asagidaki yonteme dus */ }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Gorsel okunamadi'));
+      image.src = url;
+    });
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+}
+
+// Basarisiz olursa orijinal dosyayi aynen dondurur: paylasim asla bu yuzden kirilmaz.
+async function downscaleImageFile(file, maxEdge = IMAGE_UPLOAD_MAX_EDGE) {
+  if (!canDownscaleImageFile(file)) return file;
+  try {
+    const source = await __decodeImageForUpload(file);
+    const width = source.width || source.naturalWidth || 0;
+    const height = source.height || source.naturalHeight || 0;
+    if (!width || !height) return file;
+    const scale = Math.min(1, maxEdge / Math.max(width, height));
+    const targetWidth = Math.max(1, Math.round(width * scale));
+    const targetHeight = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    const context = canvas.getContext('2d');
+    if (!context) return file;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(source, 0, 0, targetWidth, targetHeight);
+    try { source.close?.(); } catch { /* yoksay */ }
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', IMAGE_UPLOAD_QUALITY));
+    canvas.width = canvas.height = 0;
+    // Kucultme kazanc saglamadiysa (orn. zaten optimize edilmis kucuk gorsel) orijinali kullan.
+    if (!blob || blob.size >= file.size) return file;
+    const name = String(file.name || 'gorsel').replace(/\.[^.]+$/, '') + '.jpg';
+    return new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() });
+  } catch (error) {
+    console.warn('[gorsel] kucultme atlandi:', error?.message || error);
+    return file;
+  }
+}
+
 // Liste ile sohbetin yan yana durdugu genis ekranlarda secili satir vurgusu anlamli.
 function dmPrefersPointerSelection() {
   try {
@@ -419,6 +515,9 @@ function getRecommendedSongs(songs) {
 }
 
 function songPickerMarkup(songs, selectedSong) {
+  // Secici gorundugu anda YouTube oynaticisini hazirla: "oynat" tusuna basildiginda
+  // tarayici engellemeden hemen baslasin.
+  try { prewarmYouTubePlayer(); } catch { /* yoksay */ }
   const recommendations = getRecommendedSongs(songs);
   const recommendedIds = new Set(recommendations.map(song => String(song.id)));
   const rest = songs.filter(song => !recommendedIds.has(String(song.id)));
@@ -3003,6 +3102,12 @@ async function renderRealsFeed(app, initialId = null) {
     if (!el || !video || !root.isConnected) return;
     applyMuteToVideo(el);
     clearTimeout(loadingTimer);
+    // preload="none" ile bazi tarayicilar play() cagrisinda indirmeye hic baslamiyor:
+    // kaynak bagliysa ama hic veri yoksa yuklemeyi acikca tetikle.
+    if (video.dataset.srcAttached === '1' && video.readyState === 0 && video.networkState === 0) {
+      video.preload = 'auto';
+      try { video.load(); } catch { /* yoksay */ }
+    }
     if (video.readyState < 3) loadingTimer = setTimeout(() => { if (video.readyState < 3 && el.classList.contains('is-active')) el.classList.add('is-loading'); }, 350);
     const attempt = video.play();
     if (attempt?.catch) {
@@ -3019,7 +3124,16 @@ async function renderRealsFeed(app, initialId = null) {
           video.play().catch(() => el.classList.add('is-paused'));
           return;
         }
-        if (error?.name === 'NotAllowedError') { el.classList.add('is-paused'); return; }
+        if (error?.name === 'NotAllowedError') {
+          // Bazi cihazlarda (ios dusuk guc modu, veri tasarrufu, katı autoplay politikasi)
+          // sessiz video bile kullanici hareketi olmadan baslamiyor. Durakladi olarak
+          // isaretle ve ilk dokunusta otomatik olarak devam ettir.
+          el.classList.add('is-paused');
+          onMediaAutoplayUnlock(() => {
+            if (el.classList.contains('is-active') && el.classList.contains('is-paused')) playActive();
+          });
+          return;
+        }
         if (!tryNextSource(el)) el.querySelector('.ig-reel-error')?.removeAttribute('hidden');
       });
     }
@@ -3138,13 +3252,20 @@ async function renderRealsFeed(app, initialId = null) {
   }
 
   // ---------- Görünürlük ----------
+  // Bazi cihazlarda reel yuksekligi kaydirma alanindan buyuk oldugu icin gorunurluk
+  // orani hic 0.6'ya cikmiyor ve hicbir video aktif olmuyordu. Daha dusuk bir esik
+  // ekliyoruz: henuz aktif video yoksa en cok gorunen reel'i baslat.
   const observer = new IntersectionObserver(entries => {
     let best = null;
     entries.forEach(entry => {
-      if (entry.isIntersecting && entry.intersectionRatio >= 0.6 && (!best || entry.intersectionRatio > best.intersectionRatio)) best = entry;
+      if (!entry.isIntersecting) return;
+      if (!best || entry.intersectionRatio > best.intersectionRatio) best = entry;
     });
-    if (best) activate(elements.indexOf(best.target));
-  }, { root: feed, threshold: [0.6, 0.85] });
+    if (!best) return;
+    const minRatio = activeIndex < 0 ? 0.2 : 0.6;
+    if (best.intersectionRatio < minRatio) return;
+    activate(elements.indexOf(best.target));
+  }, { root: feed, threshold: [0.2, 0.6, 0.85] });
 
   function scrollToIndex(index, behavior = 'smooth') {
     const target = elements[Math.max(0, Math.min(elements.length - 1, index))];
@@ -3488,10 +3609,18 @@ async function renderRealsFeed(app, initialId = null) {
       const counter = el?.querySelector('.ig-comment .ig-reel-action-count');
       if (counter) counter.textContent = igReelsCount(video.comment_count);
     };
+    const viewerOwnsVideo = () => !isAd && Number(currentUser?.id) === Number(video.user_id);
+    const commentHTMLFor = comment => renderVideoComment(comment, viewerOwnsVideo(), !isAd);
     const renderComments = values => {
       list.innerHTML = values.length
-        ? values.map(comment => renderVideoComment(comment, !isAd && Number(currentUser?.id) === Number(video.user_id), !isAd)).join('')
+        ? values.map(commentHTMLFor).join('')
         : '<div class="ig-comments-empty"><i class="far fa-comments"></i><strong>Henüz yorum yok</strong><span>Sohbeti başlat.</span></div>';
+    };
+    // Yeni yorumu listenin tamamini yeniden cizmeden, dogru yere ekler.
+    const appendComment = comment => {
+      list.querySelector('.ig-comments-empty')?.remove();
+      list.querySelector('.ig-comments-loading')?.remove();
+      list.insertAdjacentHTML('beforeend', commentHTMLFor(comment));
     };
     try {
       comments = await api(commentBase + '/comments');
@@ -3552,9 +3681,18 @@ async function renderRealsFeed(app, initialId = null) {
       if (submit) submit.disabled = true;
       try {
         const result = await api(commentBase + '/comments', { method: 'POST', body: JSON.stringify({ content }) });
-        comments = await api(commentBase + '/comments');
-        renderComments(comments);
-        updateCount(result.comment_count);
+        if (!document.body.contains(sheet)) return;
+        // Eskiden tum yorum listesi tekrar cekilip bastan ciziliyordu: yorum
+        // gorunene kadar bekleme, liste titremesi ve kayma oluyordu. Artik sadece
+        // yeni yorum ekleniyor.
+        if (result?.id && !comments.some(comment => String(comment.id) === String(result.id))) {
+          comments.push(result);
+          appendComment(result);
+        } else {
+          comments = await api(commentBase + '/comments');
+          renderComments(comments);
+        }
+        updateCount(result.comment_count ?? comments.length);
         if (input) { input.value = ''; input.style.height = 'auto'; }
         list.scrollTop = list.scrollHeight;
       } catch (error) { toast(error.message, 'error'); if (submit) submit.disabled = false; throw error; }
@@ -3572,6 +3710,13 @@ async function renderRealsFeed(app, initialId = null) {
   elements.forEach(bindItem);
   elements.forEach(el => observer.observe(el));
   syncMuteUi();
+
+  // Son guvenlik agi: IntersectionObserver hicbir sey bildirmezse (bazi tarayicilarda
+  // yerlesim/scroll-snap ile olabiliyor) ilk reel'i elle baslat.
+  const kickoffTimer = setTimeout(() => {
+    if (root.isConnected && activeIndex < 0 && elements.length) activate(0);
+  }, 500);
+  signal.addEventListener('abort', () => clearTimeout(kickoffTimer), { once: true });
 
   root.querySelector('.ig-reels-back')?.addEventListener('click', () => navigate(cameFromPath || '/'));
   root.querySelector('.ig-reels-mute')?.addEventListener('click', () => {
@@ -11569,7 +11714,10 @@ async function renderVideoDetail(app, slug) {
     if (!content) return;
     try {
       const comment = await api('/video/' + slug + '/comments', { method: 'POST', body: JSON.stringify({ content }) });
-      $('#video-comments-list').insertAdjacentHTML('beforeend', renderVideoComment(comment, isOwner));
+      const commentsList = $('#video-comments-list');
+      commentsList.querySelector('.comments-empty')?.remove();
+      commentsList.insertAdjacentHTML('beforeend', renderVideoComment(comment, isOwner));
+      commentsList.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       $('#video-comment-input').value = '';
       $('.comments-title').innerHTML = `<i class="fas fa-comments"></i> Yorumlar (${$('#video-comments-list').children.length})`;
     } catch (e) { toast(e.message,'error'); }
@@ -21274,6 +21422,10 @@ async function renderMusicList(app) {
     try {
       const url = q ? `/songs?q=${encodeURIComponent(q)}` : '/songs?sort=weekly';
       const youtubeAllowed = isMusicYouTubeEnabled();
+      // Oynatici iframe'ini sarki secilmeden once hazirla. Boylece "oynat"a basildigi
+      // anda baslatma komutu dogrudan kullanici hareketi icinde calisir ve tarayici
+      // engellemez; onceden ilk secimde ses ancak ekrana dokununca basliyordu.
+      if (youtubeAllowed) prewarmYouTubePlayer();
       songs = filterSongsByMusicSourcePref(await api(url));
       if (!q) {
         songs = songs
@@ -22236,7 +22388,12 @@ function ensureYtShared() {
       host: 'https://www.youtube.com',
       playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0, enablejsapi: 1, mute: 1, origin: location.origin },
       events: {
-        onReady: () => { __ytShared.ready = true; if (__ytShared.active) __ytShared.active._onReady(); },
+        onReady: () => {
+          __ytShared.ready = true;
+          if (__ytShared.active) __ytShared.active._onReady();
+          // Kullanıcı oynat'a bastı ama iframe o an hazır değildiyse, hazır olur olmaz başlat.
+          setTimeout(() => { try { __ytShared._resumeIfBlocked?.(); } catch {} }, 0);
+        },
         onStateChange: event => {
           const adapter = __ytShared.active;
           if (!adapter) return;
@@ -22268,9 +22425,10 @@ function ensureYtShared() {
     const resumeIfBlocked = () => {
       const a = __ytShared.active;
       if (!a || !a._wantPlay || !a._paused || a.ended || !__ytShared.ready || !__ytShared.player) return;
-      // Yalnızca kullanıcı az önce (oynat niyetiyle) tetiklediyse kurtar; rastgele tıklamada
-      // beklemedeki şarkıyı BAŞLATMA. Böylece "ekrana tıklayınca çalmaya başlıyor" sorunu biter.
-      if (!a._playIntentAt || Date.now() - a._playIntentAt > 8000) return;
+      // Yalnızca kullanıcı oynat niyetiyle tetiklediyse kurtar; rastgele tıklamada
+      // beklemedeki şarkıyı BAŞLATMA. Oynatıcı iframe'i hazır olana kadar birkaç saniye
+      // geçebildiği için pencere 8 sn yerine 45 sn: "tıklayınca başlıyor" sorunu böyle bitiyor.
+      if (!a._playIntentAt || Date.now() - a._playIntentAt > 45000) return;
       try {
         if (a._everStarted) __ytShared.player.playVideo();
         else { a._startAutoplay(); }
@@ -22278,11 +22436,25 @@ function ensureYtShared() {
     };
     document.addEventListener('pointerdown', resumeIfBlocked, true);
     document.addEventListener('touchend', resumeIfBlocked, true);
+    document.addEventListener('click', resumeIfBlocked, true);
+    document.addEventListener('keydown', resumeIfBlocked, true);
+    // Oynatıcı hazır olduğunda bekleyen "oynat" isteği varsa hemen başlat.
+    __ytShared._resumeIfBlocked = resumeIfBlocked;
   }
   return __ytShared;
 }
 
+// Oynatıcıyı kullanıcının ilk hareketinde önceden kurar. Iframe bir kullanıcı
+// hareketi sırasında oluşturulduğunda oynatma izni de birlikte gelir; böylece
+// "şarkıyı seçince başlamıyor, ekrana tıklayınca başlıyor" durumu ortadan kalkar.
+let __ytPrewarmed = false;
+function prewarmYouTubePlayer() {
+  if (__ytPrewarmed) return;
+  __ytPrewarmed = true;
+  try { ensureYtShared(); } catch { /* yoksay */ }
+}
 function createYouTubeAudio(youtubeId) {
+  __ytPrewarmed = true;
   const shared = ensureYtShared();
   const adapter = {
     youtubeId,
@@ -22309,7 +22481,12 @@ function createYouTubeAudio(youtubeId) {
     play() {
       this._wantPlay = true;
       this._playIntentAt = Date.now();
-      if (!(shared.ready && shared.player && this._isActive())) return Promise.resolve();
+      if (!(shared.ready && shared.player && this._isActive())) {
+        // Oynatıcı henüz kurulmadı: hazır olunca (onReady) ya da ilk kullanıcı
+        // hareketinde kaldığı yerden devam eder.
+        onMediaAutoplayUnlock(() => { try { shared._resumeIfBlocked?.(); } catch {} });
+        return Promise.resolve();
+      }
       if (!this._everStarted) { this._startAutoplay(); }
       else { try { shared.player.playVideo(); } catch {} }
       return Promise.resolve();
@@ -24221,8 +24398,12 @@ function showStoryUploadModal() {
           postedCount = 1;
         } else {
           for (const [index, imageFile] of files.entries()) {
+            // Buyuk telefon fotograflarini oldugu gibi yuklemek hikaye paylasimini
+            // cok yavaslatiyordu; once uzun kenari 1440px'e indiriyoruz.
+            setProgress(null, files.length > 1 ? `Fotoğraf ${index + 1}/${files.length} hazırlanıyor` : 'Fotoğraf hazırlanıyor');
+            const preparedFile = await downscaleImageFile(imageFile);
             const form = new FormData();
-            form.append('media', imageFile);
+            form.append('media', preparedFile);
             form.append('caption', caption);
             form.append('duration_hours', duration);
             form.append('media_filter', selectedStoryFilters[index] || filter);

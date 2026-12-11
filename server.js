@@ -8836,7 +8836,7 @@ app.post('/api/photos/:id/comments', authMiddleware, async (req, res) => {
     const { rows } = await query(`SELECT p.allow_comments FROM photos p LEFT JOIN users u ON u.id=p.user_id WHERE p.id=$1 AND ${closeFriendsVisibilitySql('p', '$2')} AND (COALESCE(u.is_private,0)=0 OR p.user_id=$2 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=$2 AND f.following_id=p.user_id AND f.status='accepted') OR EXISTS (SELECT 1 FROM friendships fr WHERE ((fr.requester_id=$2 AND fr.addressee_id=p.user_id) OR (fr.requester_id=p.user_id AND fr.addressee_id=$2)) AND fr.status='accepted'))`, [photoId, req.user.id]);
     if (!rows.length) return res.status(404).json({ error: 'Fotoğraf bulunamadı' });
     if (Number(rows[0].allow_comments ?? photoExists[0].allow_comments ?? 1) !== 1) return res.status(403).json({ error: 'Yorumlara izin verilmemiş' });
-    await query('INSERT INTO photo_comments (photo_id,user_id,content) VALUES ($1,$2,$3)', [photoId, req.user.id, content.trim()]);
+    const insertedComment = await query('INSERT INTO photo_comments (photo_id,user_id,content) VALUES ($1,$2,$3) RETURNING id', [photoId, req.user.id, content.trim()]);
     // Yorumda @bahsetme varsa bildirim gönder
     parseMentionsAndNotify(content.trim(), req.user, 'comment_mention', '/foto/' + photoId, '')
       .catch(error => console.error('[bahsetme] foto yorumu:', error.message));
@@ -8844,8 +8844,10 @@ app.post('/api/photos/:id/comments', authMiddleware, async (req, res) => {
     if (photoOwner[0] && photoOwner[0].user_id !== req.user.id) {
       await query('INSERT INTO notifications (user_id,type,actor_username,actor_avatar,title,body,link) VALUES ($1,$2,$3,$4,$5,$6,$7)', [photoOwner[0].user_id, 'photo_comment', req.user.username, req.user.avatar || '', 'Fotoğrafına yorum geldi', `@${req.user.username} fotoğrafına yorum yaptı.`, '/foto/' + photoId]).catch(() => {});
     }
-    const c = await query('SELECT pc.id, pc.content, pc.created_at, pc.user_id, u.username, u.nickname, u.avatar, u.is_red_verified, u.red_verified_at FROM photo_comments pc JOIN users u ON u.id=pc.user_id AND COALESCE(u.is_deleted,0)=0 WHERE pc.photo_id=$1 ORDER BY pc.created_at ASC', [photoId]);
-    res.json(c.rows[c.rows.length - 1]);
+    const c = await query(`SELECT pc.id, pc.content, pc.created_at, pc.user_id, u.username, u.nickname, u.avatar, u.is_red_verified, u.red_verified_at,
+      0::int AS like_count, false AS liked
+      FROM photo_comments pc JOIN users u ON u.id=pc.user_id AND COALESCE(u.is_deleted,0)=0 WHERE pc.id=$1`, [insertedComment.rows[0].id]);
+    res.json(c.rows[0]);
   } catch (error) {
     console.error('Photo comment failed:', error);
     res.status(500).json({ error: 'Yorum gönderilemedi. Lütfen tekrar deneyin.' });
@@ -9171,7 +9173,7 @@ app.post('/api/reals-ads/:id/like', authMiddleware, async (req, res) => {
   res.json({ liked: !existing.length, like_count: rows[0].count });
 });
 app.get('/api/reals-ads/:id/comments', optionalAuth, async (req, res) => {
-  const { rows } = await query(`SELECT c.id,c.ad_id,c.content,c.created_at,u.username,u.avatar,
+  const { rows } = await query(`SELECT c.id,c.ad_id,c.content,c.created_at,c.user_id,u.username,u.nickname,u.avatar,u.is_red_verified,u.red_verified_at,
     (SELECT COUNT(*)::int FROM reals_ad_comment_likes l WHERE l.comment_id=c.id) AS like_count,
     CASE WHEN $2::bigint=0 THEN false ELSE EXISTS(SELECT 1 FROM reals_ad_comment_likes l2 WHERE l2.comment_id=c.id AND l2.user_id=$2) END AS liked
     FROM reals_ad_comments c JOIN users u ON u.id=c.user_id
@@ -9185,9 +9187,9 @@ app.post('/api/reals-ads/:id/comments', authMiddleware, async (req, res) => {
   if (ads[0].allow_comments !== 1) return res.status(403).json({ error: 'Bu reklamda yorumlar kapalı' });
   const content = String(req.body.content || '').trim();
   if (!content) return res.status(400).json({ error: 'Yorum boş olamaz' });
-  const { rows } = await query('INSERT INTO reals_ad_comments (ad_id,user_id,content) VALUES ($1,$2,$3) RETURNING id,ad_id,content,created_at', [req.params.id, req.user.id, content.slice(0, 1000)]);
+  const { rows } = await query('INSERT INTO reals_ad_comments (ad_id,user_id,content) VALUES ($1,$2,$3) RETURNING id,ad_id,content,created_at,user_id', [req.params.id, req.user.id, content.slice(0, 1000)]);
   const { rows: countRows } = await query('SELECT COUNT(*)::int AS comment_count FROM reals_ad_comments WHERE ad_id=$1', [req.params.id]);
-  res.json({ ...rows[0], username: req.user.username, avatar: req.user.avatar, like_count: 0, liked: false, comment_count: countRows[0].comment_count });
+  res.json({ ...rows[0], username: req.user.username, nickname: req.user.nickname, avatar: req.user.avatar, is_red_verified: req.user.is_red_verified, red_verified_at: req.user.red_verified_at, like_count: 0, liked: false, comment_count: countRows[0].comment_count });
 });
 app.post('/api/reals-ads/:id/comments/:commentId/like', authMiddleware, async (req, res) => {
   const { rows: comments } = await query('SELECT id FROM reals_ad_comments WHERE id=$1 AND ad_id=$2', [req.params.commentId, req.params.id]);
@@ -17176,13 +17178,18 @@ app.post('/api/video/:slug/comments', authMiddleware, async (req, res) => {
   if (video[0].is_private && video[0].user_id != req.user.id && !(await query("SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2 AND status='accepted'", [req.user.id, video[0].user_id])).rows.length) return res.status(403).json({ error: 'Bu hesap gizli.' });
   if (video[0].allow_comments !== 1) return res.status(403).json({ error: 'Yorumlar kapalı' });
   if (!content) return res.status(400).json({ error: 'Yorum boş olamaz' });
-  const { rows } = await query('INSERT INTO video_comments (video_id,user_id,content) VALUES ($1,$2,$3) RETURNING *', [video[0].id, req.user.id, content.slice(0, 1000)]);
+  const { rows: inserted } = await query('INSERT INTO video_comments (video_id,user_id,content) VALUES ($1,$2,$3) RETURNING id', [video[0].id, req.user.id, content.slice(0, 1000)]);
+  // Yorumu listedeki satirlarla birebir ayni alanlarla geri don: eksik nickname /
+  // dogrulama / begeni alanlari yuzunden yeni atilan yorum bozuk gorunuyordu.
+  const { rows } = await query(`SELECT c.*,u.username,u.nickname,u.avatar,u.avatar_removed,u.is_red_verified,u.red_verified_at,
+    0::int AS like_count, false AS liked
+    FROM video_comments c JOIN users u ON u.id=c.user_id WHERE c.id=$1`, [inserted[0].id]);
   // Yorumda @bahsetme varsa bildirim gönder (Reals ve videolar)
   parseMentionsAndNotify(content.slice(0, 1000), req.user, 'comment_mention',
     (video[0].is_reals ? '/reals/' : '/video/') + req.params.slug, video[0].title || '')
     .catch(error => console.error('[bahsetme] video yorumu:', error.message));
   const { rows: countRows } = await query('SELECT COUNT(*)::int AS comment_count FROM video_comments WHERE video_id=$1', [video[0].id]);
-  res.json({ ...rows[0], username: req.user.username, avatar: req.user.avatar, comment_count: countRows[0].comment_count });
+  res.json({ ...rows[0], comment_count: countRows[0].comment_count });
 });
 
 app.put('/api/video/:slug/comments/:commentId', authMiddleware, async (req, res) => {
