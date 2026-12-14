@@ -1879,6 +1879,25 @@ function updateAppIcon(user) {
 
 const PWA_INSTALL_KEY = 'cigcig_pwa_installed';
 const PWA_INSTALL_PROMPT_KEY = 'cigcig_pwa_install_prompt_accepted';
+// "Şimdi değil" denildiğinde teklif bir süre tekrar gösterilmez; aksi halde
+// kullanıcı her sayfa açılışında aynı pencereyle karşılaşıyordu.
+const PWA_INSTALL_DISMISSED_KEY = 'cigcig_pwa_install_prompt_dismissed_at';
+const PWA_INSTALL_SNOOZE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function isPwaInstallSnoozed() {
+  try {
+    const dismissedAt = Number(localStorage.getItem(PWA_INSTALL_DISMISSED_KEY)) || 0;
+    return dismissedAt > 0 && Date.now() - dismissedAt < PWA_INSTALL_SNOOZE_MS;
+  } catch (error) {
+    console.warn('PWA teklif tercihi okunamadı:', error.message);
+    return false;
+  }
+}
+
+function snoozePwaInstallPrompt() {
+  try { localStorage.setItem(PWA_INSTALL_DISMISSED_KEY, String(Date.now())); }
+  catch (error) { console.warn('PWA teklif tercihi kaydedilemedi:', error.message); }
+}
 let deferredPwaInstallPrompt = null;
 let pwaInstallDialogShown = false;
 
@@ -1917,7 +1936,8 @@ function showPwaInstallDialog({ force = false, automatic = false } = {}) {
   try { promptAccepted = localStorage.getItem(PWA_INSTALL_PROMPT_KEY) === '1'; } catch (error) {
     console.warn('PWA teklif durumu okunamadı:', error.message);
   }
-  if ((!force && pwaInstallDialogShown) || (automatic && promptAccepted) || isPwaAlreadyInstalled() || !isPwaInstallSupportedDevice()) return;
+  if ((!force && pwaInstallDialogShown) || (automatic && promptAccepted) || (automatic && isPwaInstallSnoozed())
+    || isPwaAlreadyInstalled() || !isPwaInstallSupportedDevice()) return;
   pwaInstallDialogShown = true;
   showModal('CigCig’i indirmek ister misiniz?', `
     <div class="pwa-install-content">
@@ -1957,7 +1977,10 @@ function showPwaInstallDialog({ force = false, automatic = false } = {}) {
       if (button) button.disabled = false;
     }
   });
-  $('#pwa-install-later')?.addEventListener('click', hideModal);
+  $('#pwa-install-later')?.addEventListener('click', () => {
+    snoozePwaInstallPrompt();
+    hideModal();
+  });
 }
 
 window.addEventListener('beforeinstallprompt', event => {
@@ -2752,7 +2775,8 @@ function igReelsCloudinaryVariant(src, kind) {
     // Akıllı kalite + cihaza uygun codec + telefon ekranına uygun çözünürlük.
     const transform = isAppleMobileBrowser() ? 'q_auto,vc_h264,w_1080,c_limit,f_mp4' : 'q_auto,vc_auto,w_1080,c_limit';
     url.pathname = url.pathname.replace('/video/upload/', `/video/upload/${transform}/`);
-    if (isAppleMobileBrowser()) url.pathname = url.pathname.replace(/\.(mov|webm|mkv|avi)$/i, '.mp4');
+    // .mov/.mkv/.avi hiçbir tarayıcıda güvenilir değil; Apple'da .webm de çalışmaz.
+    url.pathname = url.pathname.replace(isAppleMobileBrowser() ? /\.(mov|webm|mkv|avi)$/i : /\.(mov|mkv|avi)$/i, '.mp4');
     return url.href;
   } catch {
     return null;
@@ -3007,6 +3031,7 @@ async function renderRealsFeed(app, initialId = null) {
   function detachSource(el) {
     const video = videoOf(el);
     if (!video || video.dataset.srcAttached !== '1') return;
+    clearStallWatchdog();
     video.pause();
     video.removeAttribute('src');
     try { video.load(); } catch { /* yoksay */ }
@@ -3024,8 +3049,33 @@ async function renderRealsFeed(app, initialId = null) {
     video.dataset.chainIndex = String(next);
     video.src = chain[next];
     video.load();
+    el.classList.remove('has-played');
     if (el.classList.contains('is-active')) playActive();
     return true;
+  }
+
+  // Bazı cihazlarda desteklenmeyen bir codec'te video ne 'error' ne de 'canplay'
+  // yayar; ekran sonsuza kadar yükleniyor görünür ("Reals açılmıyor"). Bu bekçi
+  // takılan kaynağı bırakıp zincirdeki sonraki adrese geçer, zincir biterse
+  // tekrar denenebilir hata ekranını gösterir.
+  function clearStallWatchdog() {
+    clearTimeout(stallTimer);
+    stallTimer = 0;
+  }
+
+  function armStallWatchdog(el, video) {
+    clearStallWatchdog();
+    if (!el || !video) return;
+    stallTimer = setTimeout(() => {
+      if (!root.isConnected || !el.classList.contains('is-active')) return;
+      // Oynadıysa ya da kullanıcı bilerek duraklattıysa sorun yok.
+      if (el.classList.contains('has-played') || el.classList.contains('is-paused')) return;
+      if (video.readyState >= 3 || (!video.paused && video.currentTime > 0)) return;
+      console.warn('Reals kaynağı yanıt vermedi, sonraki adrese geçiliyor:', video.currentSrc || video.src);
+      if (tryNextSource(el)) return;
+      el.classList.remove('is-loading');
+      el.querySelector('.ig-reel-error')?.removeAttribute('hidden');
+    }, igReelsSlowNetwork() ? 14000 : 7000);
   }
 
   // Sadece tek bir şarkı sesi; videonun kendi sesi şarkı varsa susturulur.
@@ -3096,6 +3146,7 @@ async function renderRealsFeed(app, initialId = null) {
   }
 
   let loadingTimer = 0;
+  let stallTimer = 0;
   function playActive() {
     const el = elements[activeIndex];
     const video = videoOf(el);
@@ -3109,6 +3160,7 @@ async function renderRealsFeed(app, initialId = null) {
       try { video.load(); } catch { /* yoksay */ }
     }
     if (video.readyState < 3) loadingTimer = setTimeout(() => { if (video.readyState < 3 && el.classList.contains('is-active')) el.classList.add('is-loading'); }, 350);
+    armStallWatchdog(el, video);
     const attempt = video.play();
     if (attempt?.catch) {
       attempt.then(() => {
@@ -3332,13 +3384,13 @@ async function renderRealsFeed(app, initialId = null) {
       const landscape = video.videoWidth && video.videoHeight && video.videoWidth / video.videoHeight > 0.8;
       el.classList.toggle('is-landscape', Boolean(landscape));
     });
-    video.addEventListener('playing', () => { clearTimeout(loadingTimer); el.classList.remove('is-loading', 'is-paused'); el.classList.add('has-played'); });
+    video.addEventListener('playing', () => { clearTimeout(loadingTimer); clearStallWatchdog(); el.classList.remove('is-loading', 'is-paused'); el.classList.add('has-played'); });
     video.addEventListener('waiting', () => {
       if (!el.classList.contains('is-active')) return;
       clearTimeout(loadingTimer);
       loadingTimer = setTimeout(() => { if (el.classList.contains('is-active') && video.readyState < 3) el.classList.add('is-loading'); }, 350);
     });
-    video.addEventListener('canplay', () => { if (el.classList.contains('is-active')) el.classList.remove('is-loading'); });
+    video.addEventListener('canplay', () => { clearStallWatchdog(); if (el.classList.contains('is-active')) el.classList.remove('is-loading'); });
     video.addEventListener('pause', () => { if (activeRealsAudio && el.classList.contains('is-active')) activeRealsAudio.pause(); });
     video.addEventListener('play', () => { if (el.classList.contains('is-active')) syncSong(el); });
     video.addEventListener('timeupdate', () => {
@@ -24867,76 +24919,127 @@ async function renderMediaExplore(app) {
     if (!hasInitialTag && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) && mediaDateKey(`${initialDate}T12:00:00`) === initialDate) {
       search.value = initialDate;
     }
-    let photos = [];
-    let reals = [];
-    let videos = [];
+    // Sitedeki tüm medya aşağı kaydırdıkça parça parça yüklenir; hiçbir içerik atlanmaz.
+    const MEDIA_EXPLORE_PAGE_SIZE = 24;
+    const mediaSources = {
+      photo: { offset: 0, hasMore: true, path: offset => `/photos?limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` },
+      reals: { offset: 0, hasMore: true, path: offset => `/reals?source=media&limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` },
+      video: { offset: 0, hasMore: true, path: offset => `/videos?sort=latest&limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` }
+    };
+    let mediaItems = [];
     let mediaLoaded = false;
     let resultsRendered = false;
-    let mediaItems = [];
-    const loadAllMedia = async () => {
-      if (mediaLoaded) return;
-      const loadedPhotos = [];
-      let offset = 0;
-      let batch;
-      do {
-        batch = await api(`/photos?limit=100&offset=${offset}`);
-        loadedPhotos.push(...batch);
-        offset += batch.length;
-      } while (batch.length === 100);
-      const loadedReals = [];
-      let realsOffset = 0;
-      let realsBatch;
+    let loadingMediaPage = false;
+    let mediaPageIndex = 0;
+
+    const sentinel = document.createElement('div');
+    sentinel.className = 'media-explore-sentinel';
+    sentinel.innerHTML = '<div class="media-explore-sentinel-spinner spinner" aria-hidden="true"></div>'
+      + '<button type="button" class="btn btn-outline btn-sm media-explore-more">Daha fazla göster</button>';
+
+    const hasMoreMedia = () => Object.values(mediaSources).some(source => source.hasMore);
+
+    const fetchMediaSource = async type => {
+      const source = mediaSources[type];
+      if (!source.hasMore) return [];
       try {
-        do {
-          realsBatch = await api(`/reals?source=media&limit=100&offset=${realsOffset}`);
-          loadedReals.push(...realsBatch);
-          realsOffset += realsBatch.length;
-        } while (realsBatch.length === 100);
+        const batch = await api(source.path(source.offset));
+        const rows = Array.isArray(batch) ? batch : [];
+        source.offset += rows.length;
+        if (rows.length < MEDIA_EXPLORE_PAGE_SIZE) source.hasMore = false;
+        return rows.map(content => ({ type, content }));
       } catch (error) {
-        console.warn('Medya keşfette Reals içerikleri yüklenemedi:', error.message || error);
+        source.hasMore = false;
+        console.warn(`Medya keşfette ${type} içerikleri yüklenemedi:`, error.message || error);
+        return [];
       }
-      const loadedVideos = [];
-      let videosOffset = 0;
-      let videosBatch;
-      try {
-        do {
-          videosBatch = await api(`/videos?sort=latest&limit=100&offset=${videosOffset}`);
-          loadedVideos.push(...videosBatch);
-          videosOffset += videosBatch.length;
-        } while (videosBatch.length === 100);
-      } catch (error) {
-        console.warn('Medya keşfette video içerikleri yüklenemedi:', error.message || error);
-      }
-      photos = loadedPhotos;
-      reals = loadedReals;
-      videos = loadedVideos;
-      mediaItems = [
-        ...photos.map(photo => ({ type: 'photo', content: photo })),
-        ...reals.map(real => ({ type: 'reals', content: real })),
-        ...videos.map(video => ({ type: 'video', content: video }))
-      ].sort((a, b) => new Date(b.content.created_at || 0) - new Date(a.content.created_at || 0));
-      // Keşfet her sayfa yenilemesinde farklı sıralanır; sekme içinde gezinirken sabit kalır.
-      mediaItems = seededShuffle(mediaItems, MEDIA_EXPLORE_SEED);
-      mediaLoaded = true;
     };
-    if (!hasInitialTag) await loadAllMedia();
-    const renderPhotoResults = values => {
-      feed.innerHTML = values.length
-        ? values.map(item => {
-          const content = item.content;
-          const description = item.type === 'photo' ? content.caption : content.description;
-          const searchIndex = [content.title, description, content.username, content.nickname, ...mediaDateSearchTerms(content.created_at)]
-            .filter(Boolean).join(' ').toLocaleLowerCase('tr-TR');
-          const html = item.type === 'reals' ? realsMediaCardHTML(content, true) : item.type === 'video' ? mediaExploreVideoCardHTML(content) : photoCardHTML(content, true);
-          return `<div class="media-explore-result" data-search-index="${escHtml(searchIndex)}">${html}</div>`;
-        }).join('')
-        : '<div class="empty-state"><i class="fas fa-images"></i><p>Henüz herkese açık medya paylaşımı yok.</p></div>';
-      bindPhotoFeed(feed);
-      setupPhotoAudio(feed);
+
+    const mediaResultHTML = item => {
+      const content = item.content;
+      const description = item.type === 'photo' ? content.caption : content.description;
+      const searchIndex = [content.title, description, content.username, content.nickname, ...mediaDateSearchTerms(content.created_at)]
+        .filter(Boolean).join(' ').toLocaleLowerCase('tr-TR');
+      const html = item.type === 'reals' ? realsMediaCardHTML(content, true) : item.type === 'video' ? mediaExploreVideoCardHTML(content) : photoCardHTML(content, true);
+      return `<div class="media-explore-result" data-search-index="${escHtml(searchIndex)}">${html}</div>`;
+    };
+
+    const updateMediaExploreEmptyState = () => {
+      feed.querySelector('.media-explore-nothing')?.remove();
+      if (!mediaItems.length && !hasMoreMedia()) {
+        feed.insertAdjacentHTML('afterbegin',
+          '<div class="empty-state media-explore-nothing"><i class="fas fa-images"></i><p>Henüz herkese açık medya paylaşımı yok.</p></div>');
+      }
+    };
+
+    const appendMediaItems = items => {
+      if (!items.length) return;
+      mediaItems.push(...items);
+      const batch = document.createElement('div');
+      batch.className = 'media-explore-batch';
+      batch.innerHTML = items.map(mediaResultHTML).join('');
+      feed.insertBefore(batch, sentinel.isConnected ? sentinel : null);
+      // Tıklama dinleyicileri yalnızca yeni kartlara bağlanır (çift bağlanmayı önler),
+      // görünürlük izleyicileri ise akışın tamamını kapsar.
+      bindPhotoFeed(batch, feed);
+      setupPhotoAudio(batch, { observerScope: feed });
       resultsRendered = true;
     };
+
+    const loadNextMediaPage = async () => {
+      if (loadingMediaPage || !hasMoreMedia() || !feed.isConnected) return false;
+      loadingMediaPage = true;
+      sentinel.classList.add('is-loading');
+      try {
+        const batches = await Promise.all(Object.keys(mediaSources).map(fetchMediaSource));
+        const items = batches.flat()
+          .sort((a, b) => new Date(b.content.created_at || 0) - new Date(a.content.created_at || 0));
+        // Keşfet karışık görünsün diye her parti kendi içinde karıştırılır.
+        appendMediaItems(seededShuffle(items, (MEDIA_EXPLORE_SEED + mediaPageIndex++) >>> 0));
+        if (!hasMoreMedia()) mediaLoaded = true;
+        const activeQuery = search.value.trim().toLocaleLowerCase('tr-TR');
+        if (activeQuery && !activeQuery.startsWith('#')) applyMediaExploreSearch(activeQuery);
+        updateMediaExploreEmptyState();
+        return true;
+      } finally {
+        loadingMediaPage = false;
+        sentinel.classList.remove('is-loading');
+        sentinel.hidden = !hasMoreMedia();
+      }
+    };
+
+    const loadAllMedia = async () => {
+      while (hasMoreMedia()) await loadNextMediaPage();
+      mediaLoaded = true;
+    };
+
+    // Akışı sıfırdan kurar (hashtag aramasından geri dönüldüğünde kullanılır).
+    const mountMediaFeed = () => {
+      feed.innerHTML = '';
+      feed.appendChild(sentinel);
+      sentinel.hidden = !hasMoreMedia();
+      const loaded = mediaItems;
+      mediaItems = [];
+      appendMediaItems(loaded);
+      updateMediaExploreEmptyState();
+      mediaExploreObserver?.observe(sentinel);
+    };
+
+    let mediaExploreObserver = null;
+    if ('IntersectionObserver' in window) {
+      mediaExploreObserver = new IntersectionObserver(entries => {
+        if (!feed.isConnected) { mediaExploreObserver.disconnect(); return; }
+        if (entries.some(entry => entry.isIntersecting)) loadNextMediaPage();
+      }, { rootMargin: '800px 0px' });
+    }
+    const moreButton = sentinel.querySelector('.media-explore-more');
+    moreButton.addEventListener('click', () => loadNextMediaPage());
+    // Otomatik yükleme varsa düğme gizlenir; yoksa elle yüklemek için kalır.
+    if (mediaExploreObserver) moreButton.hidden = true;
     const loadHashtagResults = async tag => {
       const requestId = ++hashtagSearchRequestId;
+      // Hashtag sonuçları akışın yerini alır; arama temizlenince akış yeniden kurulur.
+      resultsRendered = false;
       feed.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
       const [tagMatches, matchingPhotos, matchingVideos, matchingRealsResult] = await Promise.all([
         api('/hashtags?q=' + encodeURIComponent(tag)),
@@ -24964,8 +25067,14 @@ async function renderMediaExplore(app) {
     if (hasInitialTag) {
       await loadHashtagResults(initialTag);
     } else {
-      renderPhotoResults(mediaItems);
-      if (initialDate) applyMediaExploreSearch(initialDate);
+      mountMediaFeed();
+      if (search.value.trim()) {
+        // Tarih filtresi tüm siteyi kapsasın diye önce her şey yüklenir.
+        await loadAllMedia();
+        applyMediaExploreSearch(search.value.trim().toLocaleLowerCase('tr-TR'));
+      } else {
+        await loadNextMediaPage();
+      }
     }
     search.addEventListener('input', async () => {
       const query = search.value.trim().toLocaleLowerCase('tr-TR');
@@ -24982,16 +25091,21 @@ async function renderMediaExplore(app) {
       }
       clearTimeout(hashtagSearchTimeout);
       const requestId = ++hashtagSearchRequestId;
+      // Hashtag sonuçlarından dönülüyorsa akış önce yeniden kurulur ki
+      // daha önce yüklenmiş içerikler kaybolmasın.
+      if (!resultsRendered) mountMediaFeed();
       if (!mediaLoaded) {
-        feed.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+        // Arama tüm siteyi kapsasın diye kalan medya da yüklenir.
         try { await loadAllMedia(); }
         catch (error) {
-          if (requestId === hashtagSearchRequestId) feed.innerHTML = `<div class="empty-state"><i class="fas fa-triangle-exclamation"></i><p>${escHtml(error.message || 'Fotoğraflar yüklenemedi.')}</p></div>`;
+          if (requestId === hashtagSearchRequestId) {
+            feed.insertAdjacentHTML('beforeend',
+              `<div class="empty-state"><i class="fas fa-triangle-exclamation"></i><p>${escHtml(error.message || 'Fotoğraflar yüklenemedi.')}</p></div>`);
+          }
           return;
         }
         if (requestId !== hashtagSearchRequestId) return;
       }
-      if (!resultsRendered) renderPhotoResults(mediaItems);
       applyMediaExploreSearch(query);
     });
     function applyMediaExploreSearch(query) {
@@ -25132,7 +25246,9 @@ function setPhotoGalleryIndex(card, index) {
   });
 }
 function photoAdCardHTML(a) { return `<article class="photo-card photo-ad-card" data-ad-id="${a.id}" style="padding:0;overflow:hidden;cursor:pointer"><div class="photo-card-head" style="padding:12px"><div style="width:34px;height:34px;border-radius:50%;background:var(--accent-red);display:grid;place-items:center;color:#fff"><i class="fas fa-bullhorn"></i></div><b>Reklam</b><small style="color:var(--text-muted)">Sponsorlu</small></div><div class="photo-media-wrap"><div class="photo-media-backdrop" style="background-image:url('${escHtml(a.image_url)}')"></div><img src="${escHtml(a.image_url)}" class="photo-native" alt="${escHtml(a.title)}"/></div><div style="padding:12px"><h3>${escHtml(a.title)}</h3>${descriptionPreviewHTML(a.description, 'photo-ad-description', 140)}</div></article>`; }
-function bindPhotoFeed(feed) {
+// feed: dinleyicilerin bağlanacağı kapsam (sonsuz kaydırmada yalnızca yeni gelen parti).
+// observerScope: görünürlük izleyicisinin kapsayacağı alan (her zaman akışın tamamı).
+function bindPhotoFeed(feed, observerScope = feed) {
   cigFitFeedMedia(arguments[0] instanceof Element ? arguments[0] : null);
   feed.querySelectorAll('.media-explore-save').forEach(button => {
     button.addEventListener('click', async event => {
@@ -25202,7 +25318,8 @@ function bindPhotoFeed(feed) {
     video.playsInline = true;
     const retryButton = card.querySelector('.reals-media-retry');
     video.addEventListener('loadeddata', () => { if (retryButton) retryButton.hidden = true; });
-    video.addEventListener('playing', () => { if (retryButton) retryButton.hidden = true; });
+    video.addEventListener('playing', () => { clearTimeout(video._stallTimer); if (retryButton) retryButton.hidden = true; });
+    video.addEventListener('canplay', () => clearTimeout(video._stallTimer));
     video.addEventListener('error', () => {
       if (!video.isConnected) return;
       const errorCode = video.error?.code;
@@ -25256,7 +25373,8 @@ function bindPhotoFeed(feed) {
       });
     });
   });
-  if (realsCards.length && 'IntersectionObserver' in window) {
+  const observedRealsCards = observerScope === feed ? realsCards : [...observerScope.querySelectorAll('.reals-media-card')];
+  if (observedRealsCards.length && 'IntersectionObserver' in window) {
     realsMediaObserver = new IntersectionObserver(entries => {
       entries.forEach(entry => {
         const video = entry.target.querySelector('.reals-media-preview');
@@ -25272,6 +25390,25 @@ function bindPhotoFeed(feed) {
             video.src = getVideoPlaybackUrl(video.dataset.videoUrl);
             video.load();
           }
+          // Takılan kaynak hiç 'error' yaymayabilir; belirli süre sonra uyumlu
+          // adrese geç, o da yoksa tekrar deneme düğmesini göster.
+          clearTimeout(video._stallTimer);
+          video._stallTimer = setTimeout(() => {
+            if (!video.isConnected || !video.classList.contains('is-visible') || video.readyState >= 3) return;
+            const compatibleUrl = getCompatibleVideoUrl(video.dataset.videoUrl || video.currentSrc);
+            if (compatibleUrl && compatibleUrl !== video.currentSrc && video.dataset.mediaCompatibilityRetry !== '1') {
+              video.dataset.mediaCompatibilityRetry = '1';
+              video.src = compatibleUrl;
+              video.load();
+              video.play().catch(() => {});
+              return;
+            }
+            const stalledRetry = entry.target.querySelector('.reals-media-retry');
+            if (stalledRetry) {
+              stalledRetry.querySelector('span').textContent = 'Video yüklenemedi · Tekrar dene';
+              stalledRetry.hidden = false;
+            }
+          }, 7000);
           video.play().then(() => {
             if (activeRealsCard === entry.target && localStorage.getItem(PHOTO_SOUND_ENABLED_KEY) === '1') {
               video.muted = false;
@@ -25287,6 +25424,7 @@ function bindPhotoFeed(feed) {
             }
           });
         } else {
+          clearTimeout(video._stallTimer);
           video.classList.remove('is-visible');
           video.pause();
           video.muted = true;
@@ -25294,7 +25432,7 @@ function bindPhotoFeed(feed) {
         }
       });
     }, { threshold: [0, 0.35, 0.6, 0.85] });
-    realsCards.forEach(card => {
+    observedRealsCards.forEach(card => {
       realsMediaObserver.observe(card);
     });
   } else {
@@ -25787,7 +25925,7 @@ async function renderPhotoDetail(app, photoId) {
   }
 }
 
-function setupPhotoAudio(feed, { disableAutoplay = false } = {}) {
+function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed } = {}) {
   // Fotoğraflar sessiz başlar. Ses yalnızca kullanıcının düğmeye
   // tıklamasıyla açılır; seçilen yerden itibaren yönetici sınırına kadar çalar.
   photoAudioObserver?.disconnect();
@@ -25800,7 +25938,7 @@ function setupPhotoAudio(feed, { disableAutoplay = false } = {}) {
 
   const syncButtons = () => {
     soundEnabled = localStorage.getItem(PHOTO_SOUND_ENABLED_KEY) === '1';
-    feed.querySelectorAll('.photo-audio-toggle:not(.reals-media-sound-toggle)').forEach(button => {
+    observerScope.querySelectorAll('.photo-audio-toggle:not(.reals-media-sound-toggle)').forEach(button => {
       button.classList.toggle('is-playing', activePhotoAudio?._photoId === button.closest('[data-photo-id]')?.dataset.photoId);
       button.title = soundEnabled ? 'Fotoğrafların sesini kapat' : 'Fotoğrafların sesini aç';
       button.setAttribute('aria-label', button.title);
@@ -25866,13 +26004,13 @@ function setupPhotoAudio(feed, { disableAutoplay = false } = {}) {
         return;
       }
       entries.forEach(entry => { entry.target._photoVisibility = entry.isIntersecting ? entry.intersectionRatio : 0; });
-      visibleCard = [...feed.querySelectorAll('[data-photo-id]')]
+      visibleCard = [...observerScope.querySelectorAll('[data-photo-id]')]
         .filter(card => card._photoVisibility >= 0.35 && card.querySelector('.photo-song'))
         .sort((a, b) => b._photoVisibility - a._photoVisibility)[0] || null;
       if (visibleCard) play(visibleCard);
       else stop();
     }, { threshold: [0, 0.35, 0.6, 0.85] });
-    feed.querySelectorAll('[data-photo-id]').forEach(card => photoAudioObserver.observe(card));
+    observerScope.querySelectorAll('[data-photo-id]').forEach(card => photoAudioObserver.observe(card));
     photoSongAvailabilityTimer = setInterval(async () => {
       if (!visibleCard || document.hidden) return;
       const modal = $('#modal-overlay');
@@ -27163,7 +27301,7 @@ async function renderStore(app) {
         <div class="store-card-type">${escHtml(p.name)}</div>
         <div class="store-card-price-row">
           ${hasSale ? `<span class="store-price-old">${parseFloat(p.original_price).toFixed(2)} ₺</span>` : ''}
-          <span class="store-price-new">${Number(p.purchase_enabled) === 1 ? `${parseFloat(p.price).toFixed(2)} ₺` : 'Satın alım kapalı'}</span>
+          <span class="store-price-new${Number(p.purchase_enabled) === 1 ? '' : ' is-status'}">${Number(p.purchase_enabled) === 1 ? `${parseFloat(p.price).toFixed(2)} ₺` : 'Satın alım kapalı'}</span>
         </div>
         <div class="store-card-duration">${p.type === 'red_tick' ? '<img class="store-red-tick-mini" src="/gobolog.png" alt="" aria-hidden="true" /> Doğrulanmış hesap rozeti' : `<i class="fas fa-clock"></i> ${p.duration_days} günlük üyelik`}</div>
       </div>

@@ -1287,3 +1287,72 @@ body.music-youtube-off .music-source-pref-icon {
 .dm-system-conversation .dm-read-status,
 .dm-system-conversation .dm-star-mark,
 .dm-system-conversation .dm-msg-reactions { display: none !important; }
+
+/* ------------------------------------------------------------------
+ * KEŞFET · SONSUZ KAYDIRMA
+ * Sitedeki tüm medya aşağı kaydırdıkça parça parça yüklenir. Yüklenen her
+ * parti bir sarmalayıcıya girer; display:contents sayesinde ızgara düzeni
+ * bozulmaz (kartlar doğrudan ızgaranın çocuğuymuş gibi davranır).
+ * ------------------------------------------------------------------ */
+.media-explore-batch { display: contents; }
+.media-explore-sentinel {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 10px 0 22px;
+}
+.media-explore-sentinel[hidden] { display: none !important; }
+.media-explore-sentinel .media-explore-sentinel-spinner { opacity: 0; transition: opacity .15s; }
+.media-explore-sentinel.is-loading .media-explore-sentinel-spinner { opacity: 1; }
+
+/* ==================================================================
+ * TELEFON BOYUTU HATA DÜZELTMELERİ
+ * ================================================================== */
+
+/* Gönderi başlığındaki avatar, uzun kullanıcı adı veya şarkı satırı yüzünden
+ * esnek kutuda sıkışıyordu: 375px'te 36px yerine 25px, 320px'te 15px çiziliyor,
+ * yani avatarın yarısından fazlası kesiliyordu. Avatar sabit 36px'lik bir
+ * tasarım öğesi olduğundan burada kesin önceliğe alınıyor. */
+.ig-post-head > .ig-post-avatar,
+.photo-card-head > .ig-post-avatar,
+.ig-post-head > .avatar-sm,
+.photo-card-head > .avatar-sm {
+  flex: 0 0 36px !important;
+  width: 36px !important;
+  min-width: 36px !important;
+  max-width: 36px !important;
+}
+.comment > .comment-avatar-link,
+.comment > .comment-avatar {
+  flex: 0 0 auto;
+}
+
+/* "Müzik kullanımda değil" gibi uzun etiketler kutuya sığmayınca kelime
+ * ortasından kesiliyordu; artık üç nokta ile kısalıyor. */
+.photo-song-unavailable,
+.photo-song-artist,
+.ig-reel-location,
+.ig-reel-sound-track {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Satın alınamayan üründe fiyat alanına düşen uzun metin 28px/800 olarak
+ * çizilip kartı eziyordu. */
+.store-price-new.is-status {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  opacity: .95;
+}
+
+/* Keşfet arama kutusunun yer tutucusu dar ekranda kelime ortasından
+ * kesiliyordu. */
+.media-explore-search input::placeholder {
+  text-overflow: ellipsis;
+}
