@@ -1630,6 +1630,7 @@ async function adminMiddleware(req, res, next) {
     const readRules = [
       [/\/(route-logs|authority-logs)/, false], [/\/firewall/, false], [/\/cc\//, false], [/\/nsfw\/config/, false], [/\/settings/, false], [/\/messages/, false], [/\/(video-ads|music-ads|shop\/settings|payments)/, false],
       [/\/notifications/, hasAdminPermission(permissions, 'can_manage_announcements')],
+      [/\/cigcig\//, hasAdminPermission(permissions, 'can_manage_announcements')],
       [/\/badges/, hasAdminPermission(permissions, 'can_assign_badges')],
       [/\/artists(?:\/|$)/, hasAdminPermission(permissions, 'can_review_artists')],
       [/\/user\/\d+\/ad-panels/, hasAdminPermission(permissions, 'can_view_users')],
@@ -1654,6 +1655,7 @@ async function adminMiddleware(req, res, next) {
       /^\/api\/admin\/group\/\d+\/(status|messages)$/, /^\/api\/admin\/group\/\d+$/,
       /^\/api\/admin\/reals-ads(?:\/\d+)?$/,
       /^\/api\/admin\/notifications(?:\/\d+)?$/,
+      /^\/api\/admin\/cigcig\/conversation\/[^/]+$/,
       /^\/api\/admin\/levels?(?:\/\d+)?$/
     ];
     if (!allowed.some(pattern => pattern.test(req.path))) return res.status(403).json({ error: 'Bu işlem ana admin yetkisi gerektirir' });
@@ -1669,6 +1671,7 @@ async function adminMiddleware(req, res, next) {
     if (/\/badge(?:s|\/|$)/.test(req.path) && !permissions.can_assign_badges) return res.status(403).json({ error: 'Rozet verme yetkisi yok' });
     if (/\/levels?(?:\/\d+)?$/.test(req.path) && !permissions.can_manage_levels) return res.status(403).json({ error: 'Seviye yönetme yetkisi yok' });
     if (/\/reals-ads(?:\/\d+)?$/.test(req.path) && !hasAdminPermission(permissions, 'can_view_reals')) return res.status(403).json({ error: 'Reals yönetme yetkisi yok' });
+    if (/^\/api\/admin\/cigcig\//.test(req.path) && !hasAdminPermission(permissions, 'can_manage_announcements')) return res.status(403).json({ error: 'CigCig mesajı gönderme yetkiniz yok' });
   }
   next();
 }
@@ -5373,15 +5376,33 @@ app.post('/api/book/:slug/pages', authMiddleware, async (req, res) => {
   if (!title || !content) return res.status(400).json({ error: 'Başlık ve içerik zorunlu' });
   const { rows: cnt } = await query('SELECT COUNT(*) as c FROM book_pages WHERE book_id=$1 AND is_published=1', [book.id]);
   const pageNum = parseInt(cnt[0].c) + 1;
+  // Sayfa sınırını aşan içerik otomatik olarak sonraki sayfalara aktarılır.
+  const contentChunks = splitBookPageContent(String(content));
   const tempSlug = slugify(title, { lower: true, strict: false, locale: 'tr' }).substring(0, 40) + '-' + Date.now();
   const { rows } = await query('INSERT INTO book_pages (book_id,chapter_id,title,content,page_num,slug,image_url) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
-    [book.id, chapter_id||null, title, content, pageNum, tempSlug, image_url||'']);
+    [book.id, chapter_id||null, title, contentChunks[0], pageNum, tempSlug, image_url||'']);
   const id = rows[0].id;
   const realSlug = makeSlug(title, id);
   await query('UPDATE book_pages SET slug=$1 WHERE id=$2', [realSlug, id]);
   await query('UPDATE books SET page_count=page_count+1, updated_at=NOW() WHERE id=$1', [book.id]);
+  let overflowCount = 0;
+  if (contentChunks.length > 1) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const created = await appendBookOverflowPages(client, book, title, chapter_id || null, pageNum, contentChunks.slice(1));
+      overflowCount = created.length;
+      await client.query('COMMIT');
+    } catch (error) {
+      try { await client.query('ROLLBACK'); }
+      catch (rollbackError) { console.error('Book page overflow rollback failed:', rollbackError); }
+      console.error('Book page overflow insert failed:', error);
+    } finally {
+      client.release();
+    }
+  }
   const { rows: pRows } = await query('SELECT * FROM book_pages WHERE id=$1', [id]);
-  res.json(pRows[0]);
+  res.json({ ...pRows[0], overflow_pages: overflowCount, page_char_limit: BOOK_PAGE_CHAR_LIMIT });
 });
 
 app.post('/api/book/:slug/pages/draft', authMiddleware, async (req, res) => {
@@ -5455,6 +5476,92 @@ app.put('/api/book/:slug/page/:pageSlug/draft', authMiddleware, async (req, res)
   res.json(rows[0]);
 });
 
+// ===== KİTAP SAYFASI KARAKTER SINIRI =====
+// Gerçek bir kitap baskısında ortalama bir sayfa, boşluklar dahil yaklaşık 1800
+// karakter (≈250-300 kelime) tutar. Bu sınırı aşan içerik kırpılmaz; sınırdan
+// sonrası otomatik olarak arkadan gelen yeni sayfalara aktarılır.
+const BOOK_PAGE_CHAR_LIMIT = 1800;
+// Basılı sayfada bir görsel yaklaşık üçte bir sayfa yer kaplar.
+const BOOK_PAGE_IMAGE_WEIGHT = 600;
+const BOOK_INLINE_IMAGE_PATTERN = /\[\[cigcig-image:[^\]]+\]\]/g;
+
+// Metnin basılı sayfada kapladığı yeri karakter cinsinden ölçer.
+function bookPageWeight(text) {
+  const value = String(text || '');
+  const images = (value.match(BOOK_INLINE_IMAGE_PATTERN) || []).length;
+  return value.replace(BOOK_INLINE_IMAGE_PATTERN, '').length + images * BOOK_PAGE_IMAGE_WEIGHT;
+}
+
+// İçeriği bölünemez parçalara ayırır: görsel token'ları tek parça kalır,
+// metin ise kelime + ardındaki boşluk olacak şekilde parçalanır.
+function bookContentPieces(text) {
+  const value = String(text || '');
+  const pieces = [];
+  let cursor = 0;
+  let match;
+  BOOK_INLINE_IMAGE_PATTERN.lastIndex = 0;
+  while ((match = BOOK_INLINE_IMAGE_PATTERN.exec(value))) {
+    if (match.index > cursor) pieces.push(...value.slice(cursor, match.index).split(/(\s+)/).filter(Boolean));
+    pieces.push(match[0]);
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < value.length) pieces.push(...value.slice(cursor).split(/(\s+)/).filter(Boolean));
+  return pieces;
+}
+
+// İçeriği sayfa sayfa böler. İlk parça mevcut sayfada kalır, kalanlar yeni sayfalara gider.
+function splitBookPageContent(content, limit = BOOK_PAGE_CHAR_LIMIT) {
+  const text = String(content || '');
+  if (bookPageWeight(text) <= limit) return [text];
+  const pages = [];
+  let current = '';
+  const flush = () => {
+    const trimmed = current.replace(/^\s+|\s+$/g, '');
+    if (trimmed) pages.push(trimmed);
+    current = '';
+  };
+  for (const piece of bookContentPieces(text)) {
+    if (current && bookPageWeight(current + piece) > limit) {
+      flush();
+      current = /^\s+$/.test(piece) ? '' : piece;
+    } else {
+      current += piece;
+    }
+    // Tek başına sayfaya sığmayan devasa bir kelime varsa sert kesilir.
+    while (bookPageWeight(current) > limit && !BOOK_INLINE_IMAGE_PATTERN.test(current)) {
+      pages.push(current.slice(0, limit));
+      current = current.slice(limit);
+    }
+    BOOK_INLINE_IMAGE_PATTERN.lastIndex = 0;
+  }
+  flush();
+  return pages.length ? pages : [text];
+}
+
+// Taşan parçaları, kaynak sayfanın hemen arkasına yeni yayınlanmış sayfalar olarak ekler.
+async function appendBookOverflowPages(client, book, baseTitle, chapterId, afterPageNum, chunks) {
+  if (!chunks.length) return [];
+  await client.query(
+    'UPDATE book_pages SET page_num=page_num+$1 WHERE book_id=$2 AND is_published=1 AND page_num>$3',
+    [chunks.length, book.id, afterPageNum]);
+  const created = [];
+  for (let index = 0; index < chunks.length; index++) {
+    const pageTitle = `${baseTitle} (devam ${index + 1})`.substring(0, 180);
+    const tempSlug = `${slugify(pageTitle, { lower: true, strict: false, locale: 'tr' }).substring(0, 40)}-${Date.now()}-${index}`;
+    const { rows } = await client.query(
+      `INSERT INTO book_pages (book_id,chapter_id,title,content,page_num,slug,image_url,is_published)
+       VALUES ($1,$2,$3,$4,$5,$6,'',1) RETURNING *`,
+      [book.id, chapterId || null, pageTitle, chunks[index], afterPageNum + index + 1, tempSlug]);
+    const realSlug = makeSlug(pageTitle, rows[0].id);
+    await client.query('UPDATE book_pages SET slug=$1 WHERE id=$2', [realSlug, rows[0].id]);
+    created.push({ ...rows[0], slug: realSlug });
+  }
+  await client.query(
+    'UPDATE books SET page_count=(SELECT COUNT(*) FROM book_pages WHERE book_id=$1 AND is_published=1), updated_at=NOW() WHERE id=$1',
+    [book.id]);
+  return created;
+}
+
 async function publishBookPage(req, res) {
   const { rows: bRows } = await query('SELECT * FROM books WHERE slug=$1', [req.params.slug]);
   if (!bRows.length) return res.status(404).json({ error: 'Kitap bulunamadı' });
@@ -5467,6 +5574,10 @@ async function publishBookPage(req, res) {
   const title = String(req.body?.title || '').trim();
   const content = String(req.body?.content || '').trim();
   if (!title || !content) return res.status(400).json({ error: 'Yayınlamak için başlık ve içerik zorunlu' });
+  // Sayfa sınırını aşan içerik otomatik olarak sonraki sayfalara aktarılır.
+  const contentChunks = splitBookPageContent(content);
+  const pageContent = contentChunks[0];
+  const overflowChunks = contentChunks.slice(1);
   if (page.is_published) {
     const client = await pool.connect();
     try {
@@ -5498,11 +5609,13 @@ async function publishBookPage(req, res) {
       }
       const { rows } = await client.query(`UPDATE book_pages SET title=$1,content=$2,chapter_id=$3,image_url=$4,page_num=$5,updated_at=NOW()
         WHERE id=$6 RETURNING *`,
-      [title, content, req.body?.chapter_id !== undefined ? req.body.chapter_id : draft.chapter_id, req.body?.image_url ?? draft.image_url, pageNum, page.id]);
+      [title, pageContent, req.body?.chapter_id !== undefined ? req.body.chapter_id : draft.chapter_id, req.body?.image_url ?? draft.image_url, pageNum, page.id]);
       await client.query('DELETE FROM book_page_drafts WHERE page_id=$1', [page.id]);
+      const overflowPages = await appendBookOverflowPages(client, book,
+        title, req.body?.chapter_id !== undefined ? req.body.chapter_id : draft.chapter_id, pageNum, overflowChunks);
       await client.query('UPDATE books SET updated_at=NOW() WHERE id=$1', [book.id]);
       await client.query('COMMIT');
-      return res.json(rows[0]);
+      return res.json({ ...rows[0], overflow_pages: overflowPages.length, page_char_limit: BOOK_PAGE_CHAR_LIMIT });
     } catch (error) {
       try { await client.query('ROLLBACK'); }
       catch (rollbackError) { console.error('Book page publish rollback failed:', rollbackError); }
@@ -5547,10 +5660,11 @@ async function publishBookPage(req, res) {
     const imageUrl = req.body?.image_url ?? page.image_url;
     const { rows } = await client.query(`UPDATE book_pages SET title=$1,content=$2,chapter_id=$3,image_url=$4,page_num=$5,
       slug=$6,is_published=1,updated_at=NOW() WHERE id=$7 RETURNING *`,
-    [title, content, chapterId, imageUrl, pageNum, realSlug, page.id]);
+    [title, pageContent, chapterId, imageUrl, pageNum, realSlug, page.id]);
     await client.query('UPDATE books SET page_count=$1,updated_at=NOW() WHERE id=$2', [maxPageNum, book.id]);
+    const overflowPages = await appendBookOverflowPages(client, book, title, chapterId, pageNum, overflowChunks);
     await client.query('COMMIT');
-    return res.json(rows[0]);
+    return res.json({ ...rows[0], overflow_pages: overflowPages.length, page_char_limit: BOOK_PAGE_CHAR_LIMIT });
   } catch (error) {
     try { await client.query('ROLLBACK'); }
     catch (rollbackError) { console.error('Book page publish rollback failed:', rollbackError); }
@@ -10713,6 +10827,130 @@ app.post('/api/warnings/:id/acknowledge', authMiddleware, async (req, res) => {
   }
 });
 
+// ===== ADMIN · CigCig BİLDİRİM MESAJLARI =====
+// Panelden bir kullanıcıya CigCig hesabından mesaj gönderilir, kullanıcının
+// yanıtları ve mesajların görülüp görülmediği yalnızca burada izlenir.
+
+// Sohbeti olan kullanıcılar + arama
+app.get('/api/admin/cigcig/users', adminMiddleware, async (req, res) => {
+  try {
+    const systemUser = await getCigCigSystemUser();
+    const search = String(req.query.q || '').trim();
+    if (search) {
+      const { rows } = await query(
+        `SELECT u.id,u.username,u.nickname,u.avatar,u.avatar_removed
+         FROM users u
+         WHERE u.id<>$1 AND (u.username ILIKE $2 OR u.nickname ILIKE $2)
+         ORDER BY (LOWER(u.username)=LOWER($3)) DESC, u.username ASC LIMIT 20`,
+        [systemUser.id, `%${search}%`, search]);
+      return res.json({ system_username: systemUser.username, results: rows });
+    }
+    const { rows } = await query(
+      `SELECT u.id,u.username,u.nickname,u.avatar,u.avatar_removed,
+         c.id AS conversation_id, c.last_message_at,
+         (SELECT COUNT(*) FROM dm_messages m WHERE m.conversation_id=c.id) AS message_count,
+         (SELECT COUNT(*) FROM dm_messages m WHERE m.conversation_id=c.id AND m.sender_id<>$1 AND m.id >
+            CASE WHEN c.user1_id=$1 THEN COALESCE(c.read_until_user1,0) ELSE COALESCE(c.read_until_user2,0) END
+         ) AS unanswered_count,
+         (SELECT m.content FROM dm_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+         (SELECT CASE WHEN m.sender_id=$1 THEN 1 ELSE 0 END FROM dm_messages m
+            WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_from_system,
+         (SELECT m.read_at FROM dm_messages m WHERE m.conversation_id=c.id AND m.sender_id=$1
+            ORDER BY m.id DESC LIMIT 1) AS last_system_read_at
+       FROM dm_conversations c
+       JOIN users u ON u.id = CASE WHEN c.user1_id=$1 THEN c.user2_id ELSE c.user1_id END
+       WHERE (c.user1_id=$1 OR c.user2_id=$1)
+       ORDER BY c.last_message_at DESC NULLS LAST LIMIT 100`,
+      [systemUser.id]);
+    res.json({ system_username: systemUser.username, conversations: rows });
+  } catch (error) {
+    console.error('[cigcig] Kullanıcı listesi alınamadı:', error.message);
+    res.status(500).json({ error: 'CigCig sohbetleri alınamadı.' });
+  }
+});
+
+// Bir kullanıcıyla olan CigCig mesajlaşmasının tamamı (okundu bilgisi dahil)
+app.get('/api/admin/cigcig/conversation/:username', adminMiddleware, async (req, res) => {
+  try {
+    const { rows: targets } = await query(
+      'SELECT id,username,nickname,avatar,avatar_removed FROM users WHERE username=$1', [req.params.username]);
+    if (!targets.length) return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    const target = targets[0];
+    const result = await getCigCigConversation(target.id);
+    if (!result) return res.status(400).json({ error: 'CigCig hesabına mesaj gönderilemez.' });
+    const { systemUser, conv } = result;
+    if (!conv) return res.json({ target, system_username: systemUser.username, conversation_id: null, messages: [] });
+    const { rows: messages } = await query(
+      `SELECT m.id,m.content,m.created_at,m.read_at,m.reply_to_id,m.sender_id,
+         (m.sender_id=$2) AS from_system,
+         r.content AS reply_content, ru.username AS reply_username
+       FROM dm_messages m
+       LEFT JOIN dm_messages r ON r.id=m.reply_to_id
+       LEFT JOIN users ru ON ru.id=r.sender_id
+       WHERE m.conversation_id=$1
+       ORDER BY m.id ASC LIMIT 500`, [conv.id, systemUser.id]);
+    res.json({
+      target,
+      system_username: systemUser.username,
+      conversation_id: conv.id,
+      last_message_at: conv.last_message_at,
+      messages
+    });
+  } catch (error) {
+    console.error('[cigcig] Sohbet alınamadı:', error.message);
+    res.status(500).json({ error: 'CigCig sohbeti alınamadı.' });
+  }
+});
+
+// Panelden CigCig adına mesaj gönder
+app.post('/api/admin/cigcig/conversation/:username', adminMiddleware, async (req, res) => {
+  try {
+    const content = String(req.body?.content || '').trim();
+    if (!content) return res.status(400).json({ error: 'Mesaj boş olamaz.' });
+    if (content.length > 5000) return res.status(400).json({ error: 'Mesaj en fazla 5000 karakter olabilir.' });
+    const { rows: targets } = await query(
+      'SELECT id,username,nickname,avatar,avatar_removed FROM users WHERE username=$1', [req.params.username]);
+    if (!targets.length) return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    const target = targets[0];
+    const result = await getCigCigConversation(target.id, { create: true });
+    if (!result || !result.conv) return res.status(400).json({ error: 'CigCig hesabına mesaj gönderilemez.' });
+    const { systemUser, conv } = result;
+
+    const { rows: inserted } = await query(
+      `INSERT INTO dm_messages (conversation_id,sender_id,content,is_system)
+       VALUES ($1,$2,$3,1) RETURNING *`, [conv.id, systemUser.id, content]);
+    const message = inserted[0];
+    await query('UPDATE dm_conversations SET last_message_at=NOW(), is_system=1 WHERE id=$1', [conv.id]);
+
+    // Kullanıcıya CigCig bildirimi düşsün
+    await query(
+      `INSERT INTO notifications (user_id,type,actor_username,actor_avatar,title,body,link)
+       VALUES ($1,'cigcig_message',$2,$3,$4,$5,$6)`,
+      [target.id, systemUser.username, systemUser.avatar || '', 'CigCig',
+        content.length > 140 ? `${content.slice(0, 140)}…` : content,
+        '/mesajlar/' + encodeURIComponent(systemUser.username)]).catch(error =>
+      console.error('[cigcig] Bildirim oluşturulamadı:', error.message));
+
+    try {
+      emitDirectMessage(conv.id, systemUser, target, {
+        ...message,
+        sender_username: systemUser.username,
+        sender_nickname: systemUser.nickname || systemUser.username,
+        sender_avatar: systemUser.avatar || '',
+        reactions: []
+      });
+    } catch (error) {
+      console.error('[cigcig] Anlık iletim başarısız:', error.message);
+    }
+
+    await logAction(req.adminUser.username, 'cigcig_message', target.username).catch(() => {});
+    res.json({ ok: true, message, conversation_id: conv.id });
+  } catch (error) {
+    console.error('[cigcig] Mesaj gönderilemedi:', error.message);
+    res.status(500).json({ error: 'CigCig mesajı gönderilemedi.' });
+  }
+});
+
 app.get('/api/admin/warnings', adminMiddleware, async (req, res) => {
   if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'İhtar yönetimi yalnızca ana admine açıktır.' });
   try {
@@ -14452,6 +14690,61 @@ app.get('/api/messages/search', authMiddleware, async (req, res) => {
   }
 });
 
+// ===== CigCig RESMİ BİLDİRİM SOHBETİ =====
+// Admin panelinden bir kullanıcıya "CigCig" hesabından mesaj gönderilir.
+// Kullanıcı bu sohbette yalnızca yanıt verebilir: mesaj silme, tepki, yıldız,
+// düzenleme kapalıdır. Okundu bilgisini yalnızca admin paneli görür.
+const CIGCIG_SYSTEM_USERNAME = 'CigCig';
+let cigcigSystemUserCache = null;
+
+async function getCigCigSystemUser() {
+  if (cigcigSystemUserCache) return cigcigSystemUserCache;
+  const { rows } = await query('SELECT * FROM users WHERE LOWER(username)=LOWER($1) LIMIT 1', [CIGCIG_SYSTEM_USERNAME]);
+  if (rows.length) {
+    if (!rows[0].is_system_account) {
+      await query('UPDATE users SET is_system_account=1 WHERE id=$1', [rows[0].id]).catch(() => {});
+      rows[0].is_system_account = 1;
+    }
+    cigcigSystemUserCache = rows[0];
+    return rows[0];
+  }
+  const { rows: created } = await query(
+    `INSERT INTO users (username,nickname,email,password_hash,email_verified,kvkk_accepted,is_private,avatar,bio,is_system_account)
+     VALUES ($1,$1,'',$2,1,1,0,'','CigCig resmi hesabı',1) RETURNING *`,
+    [CIGCIG_SYSTEM_USERNAME, hashPassword(randomUUID() + randomUUID())]);
+  cigcigSystemUserCache = created[0];
+  return created[0];
+}
+
+// Kullanıcı ile CigCig arasındaki sohbeti bulur, yoksa sistem sohbeti olarak açar.
+async function getCigCigConversation(targetUserId, { create = false } = {}) {
+  const systemUser = await getCigCigSystemUser();
+  if (String(systemUser.id) === String(targetUserId)) return null;
+  const u1 = Math.min(Number(systemUser.id), Number(targetUserId));
+  const u2 = Math.max(Number(systemUser.id), Number(targetUserId));
+  let { rows } = await query('SELECT * FROM dm_conversations WHERE user1_id=$1 AND user2_id=$2', [u1, u2]);
+  if (!rows.length) {
+    if (!create) return { systemUser, conv: null };
+    const { rows: newConv } = await query(
+      'INSERT INTO dm_conversations (user1_id,user2_id,is_system) VALUES ($1,$2,1) RETURNING *', [u1, u2]);
+    rows = newConv;
+  } else if (!rows[0].is_system) {
+    await query('UPDATE dm_conversations SET is_system=1 WHERE id=$1', [rows[0].id]);
+    rows[0].is_system = 1;
+  }
+  return { systemUser, conv: rows[0] };
+}
+
+// Mesajın kilitli (CigCig) bir sohbete ait olup olmadığını söyler.
+async function isSystemDmMessage(messageId) {
+  const { rows } = await query(
+    `SELECT COALESCE(c.is_system,0) AS is_system FROM dm_messages m
+     JOIN dm_conversations c ON c.id=m.conversation_id WHERE m.id=$1`, [messageId]);
+  return Number(rows[0]?.is_system || 0) === 1;
+}
+
+const CIGCIG_LOCKED_ERROR = 'CigCig bildirim sohbetinde bu işlem yapılamaz; yalnızca yanıt verebilirsiniz.';
+
 app.get('/api/conversation/:username', authMiddleware, async (req, res) => {
   const { rows: target } = await query(`
     SELECT u.id,u.username,u.nickname,u.avatar,u.avatar_removed,u.name_color,u.is_private,
@@ -14625,10 +14918,15 @@ app.get('/api/conversation/:username', authMiddleware, async (req, res) => {
   const dmTheme = await getDmThemeForUser(conv, uid);
   conv.theme_key = dmTheme.theme_key;
   conv.theme_shared = dmTheme.shared;
+  // CigCig bildirim sohbetinde okundu bilgisi kullanıcıya gösterilmez;
+  // yalnızca admin paneli görebilir. Veritabanındaki kayıt korunur.
+  const isSystemConversation = Number(conv.is_system || 0) === 1;
+  if (isSystemConversation) msgs.forEach(message => { message.read_at = null; });
   res.json({
     conv,
     other,
     messages: msgs,
+    isSystemConversation,
     isHidden,
     hasPassword: !!hiddenPass,
     lockType: hiddenPass === DM_ACCOUNT_LOCK_SENTINEL ? 'account' : 'password',
@@ -15530,6 +15828,7 @@ async function userCanSeeDmMessage(messageId, userId) {
 }
 
 app.post('/api/messages/:id/star', authMiddleware, async (req, res) => {
+  if (await isSystemDmMessage(req.params.id)) return res.status(403).json({ error: CIGCIG_LOCKED_ERROR });
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id)) return res.status(400).json({ error: 'Geçersiz mesaj' });
   if (!await userCanSeeDmMessage(id, req.user.id)) return res.status(404).json({ error: 'Mesaj bulunamadı' });
@@ -15563,6 +15862,7 @@ app.get('/api/messages/starred', authMiddleware, async (req, res) => {
 });
 
 app.post('/api/messages/:id/reactions', authMiddleware, async (req, res) => {
+  if (await isSystemDmMessage(req.params.id)) return res.status(403).json({ error: CIGCIG_LOCKED_ERROR });
   if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Geçersiz mesaj numarası.' });
   const emoji = String(req.body?.emoji || '');
   if (!DM_REACTION_EMOJIS.has(emoji)) return res.status(400).json({ error: 'Bu emoji tepkisi kullanılamıyor.' });
@@ -15843,6 +16143,7 @@ app.post('/api/conversation/:username/set-password', authMiddleware, async (req,
 });
 
 app.put('/api/messages/:id', authMiddleware, async (req, res) => {
+  if (await isSystemDmMessage(req.params.id)) return res.status(403).json({ error: CIGCIG_LOCKED_ERROR });
   if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Geçersiz mesaj numarası' });
   const content = typeof req.body?.content === 'string' ? req.body.content.trim() : null;
   if (content === null) return res.status(400).json({ error: 'Mesaj metni gerekli' });
@@ -15936,6 +16237,7 @@ app.put('/api/messages/:id/music', authMiddleware, async (req, res) => {
 });
 
 app.delete('/api/messages/:id', authMiddleware, async (req, res) => {
+  if (await isSystemDmMessage(req.params.id)) return res.status(403).json({ error: CIGCIG_LOCKED_ERROR });
   const { mode } = req.body; // 'me' | 'all'
   const { rows } = await query('SELECT * FROM dm_messages WHERE id=$1', [req.params.id]);
   if (!rows.length) return res.status(404).json({ error: 'Mesaj bulunamadı' });
@@ -15961,6 +16263,10 @@ app.delete('/api/messages/:id', authMiddleware, async (req, res) => {
 });
 
 app.post('/api/messages/delete-bulk', authMiddleware, async (req, res) => {
+  const bulkIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  for (const bulkId of bulkIds) {
+    if (await isSystemDmMessage(bulkId)) return res.status(403).json({ error: CIGCIG_LOCKED_ERROR });
+  }
   const { ids, mode } = req.body; // ids: array, mode: 'me'|'all'
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ID listesi gerekli' });
   if (mode === 'all') {
@@ -16002,6 +16308,8 @@ app.delete('/api/conversation/:username', authMiddleware, async (req, res) => {
   const { rows: convRows } = await query('SELECT * FROM dm_conversations WHERE user1_id=$1 AND user2_id=$2', [u1, u2]);
   if (!convRows.length) return res.status(404).json({ error: 'Konuşma bulunamadı' });
   const conv = convRows[0];
+  // CigCig bildirim sohbeti temizlenemez; yalnızca yanıt verilebilir.
+  if (Number(conv.is_system || 0) === 1) return res.status(403).json({ error: CIGCIG_LOCKED_ERROR });
   const isUser1 = conv.user1_id == uid;
   if (mode === 'own' || mode === 'all') {
     await query(`UPDATE dm_messages SET deleted_for_all=1,deleted_for_all_at=COALESCE(deleted_for_all_at,NOW())

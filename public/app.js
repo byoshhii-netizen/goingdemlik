@@ -8581,6 +8581,21 @@ function bookPageContentHTML(content) {
   return html;
 }
 
+// Gerçek bir kitap baskısında bir sayfa ≈1800 karakter (boşluklar dahil) tutar.
+// Sunucu bu sınırı aşan içeriği otomatik olarak sonraki sayfalara aktarır.
+const BOOK_PAGE_CHAR_LIMIT = 1800;
+const BOOK_PAGE_IMAGE_WEIGHT = 600;
+
+function bookPageWeight(text) {
+  const value = String(text || '');
+  const images = (value.match(/\[\[cigcig-image:[^\]]+\]\]/g) || []).length;
+  return value.replace(/\[\[cigcig-image:[^\]]+\]\]/g, '').length + images * BOOK_PAGE_IMAGE_WEIGHT;
+}
+
+function bookPageWeightPageCount(text) {
+  return Math.max(1, Math.ceil(bookPageWeight(text) / BOOK_PAGE_CHAR_LIMIT));
+}
+
 function bookPageContentText(content) {
   return String(content || '').replace(/\[\[cigcig-image:[^\]]+\]\]/g, ' ').replace(/\*\*/g, '').replace(/\n{3,}/g, '\n\n');
 }
@@ -8687,6 +8702,7 @@ async function renderBookPageEditor(app, bookSlug, pageSlug = null, initialPageD
           </div>
         </div>
         <div id="book-writer-content" class="book-writing-content" contenteditable="true" role="textbox" aria-label="Sayfa içeriği" aria-multiline="true" data-placeholder="Sayfanı burada yazmaya başla..."></div>
+        <div class="book-writing-limit" id="book-writer-limit" role="status" aria-live="polite"></div>
       </article>
       <div id="book-writer-error" class="form-error book-writing-error" role="alert"></div>
     </main>
@@ -8869,8 +8885,21 @@ async function renderBookPageEditor(app, bookSlug, pageSlug = null, initialPageD
   window.addEventListener('beforeunload', beforeUnload);
   document.addEventListener('keydown', keydown);
   document.addEventListener('selectionchange', selectionChange);
+  const limitBox = $('#book-writer-limit');
+  const updateBookPageLimitInfo = () => {
+    if (!limitBox) return;
+    const weight = bookPageWeight(serializeBookPageEditor(contentInput));
+    const pageCount = bookPageWeightPageCount(serializeBookPageEditor(contentInput));
+    const overflow = Math.max(0, weight - BOOK_PAGE_CHAR_LIMIT);
+    limitBox.classList.toggle('is-over', overflow > 0);
+    limitBox.innerHTML = overflow > 0
+      ? `<i class="fas fa-book-open"></i> <strong>${weight.toLocaleString('tr-TR')}</strong> / ${BOOK_PAGE_CHAR_LIMIT.toLocaleString('tr-TR')} karakter — bir kitap sayfasına sığmayan ${overflow.toLocaleString('tr-TR')} karakter yayınlayınca otomatik olarak <strong>${pageCount - 1} yeni sayfaya</strong> aktarılacak (toplam ${pageCount} sayfa).`
+      : `<i class="fas fa-book-open"></i> <strong>${weight.toLocaleString('tr-TR')}</strong> / ${BOOK_PAGE_CHAR_LIMIT.toLocaleString('tr-TR')} karakter — tek bir kitap sayfasına sığıyor.`;
+  };
+  updateBookPageLimitInfo();
   titleInput.addEventListener('input', queueDraftSave);
   contentInput.addEventListener('input', queueDraftSave);
+  contentInput.addEventListener('input', updateBookPageLimitInfo);
   pageNumberInput.addEventListener('input', queueDraftSave);
   chapterInput?.addEventListener('change', queueDraftSave);
   $('#book-writer-add-image').addEventListener('mousedown', rememberSelection);
@@ -8897,6 +8926,7 @@ async function renderBookPageEditor(app, bookSlug, pageSlug = null, initialPageD
   $('#book-writer-image-remove').addEventListener('click', () => {
     selectedImage?.remove();
     updateSelectedImage(null);
+    updateBookPageLimitInfo();
     queueDraftSave();
     contentInput.focus();
   });
@@ -8947,7 +8977,7 @@ async function renderBookPageEditor(app, bookSlug, pageSlug = null, initialPageD
     button.disabled = true;
     try {
       await saveDraftNow();
-      await api(`/book/${encodeURIComponent(bookSlug)}/page/${encodeURIComponent(page.slug)}/publish`, {
+      const publishResult = await api(`/book/${encodeURIComponent(bookSlug)}/page/${encodeURIComponent(page.slug)}/publish`, {
         method: 'POST',
         body: JSON.stringify({
           title: finalTitle,
@@ -8957,13 +8987,16 @@ async function renderBookPageEditor(app, bookSlug, pageSlug = null, initialPageD
           image_url: ''
         })
       });
+      const overflowPages = Number(publishResult?.overflow_pages) || 0;
       try { localStorage.removeItem(cacheKey); }
       catch (error) { console.warn('Yayınlanan sayfanın yerel taslak yedeği silinemedi.', error); }
       activeBookPageEditor = null;
       window.removeEventListener('beforeunload', beforeUnload);
       document.removeEventListener('keydown', keydown);
       document.removeEventListener('selectionchange', selectionChange);
-      toast(isEditingPublished ? 'Sayfa değişiklikleri yayınlandı.' : 'Sayfa yayınlandı; artık herkes görebilir.', 'success');
+      toast(overflowPages > 0
+        ? `Sayfa yayınlandı. Bir kitap sayfasına sığmayan bölüm ${overflowPages} yeni sayfaya aktarıldı.`
+        : isEditingPublished ? 'Sayfa değişiklikleri yayınlandı.' : 'Sayfa yayınlandı; artık herkes görebilir.', 'success');
       navigate(returnPath);
     } catch (error) {
       errorBox.textContent = error.message || 'Sayfa yayınlanamadı.';
@@ -17497,6 +17530,8 @@ async function renderDMChat(username) {
   }
 
   const { conv, other, messages, isHidden, hasPassword, lockType, theme } = data;
+  // CigCig resmi bildirim sohbeti: silme/tepki/yıldız/düzenleme kapalı, okundu bilgisi gizli.
+  const isSystemConversation = Number(conv?.is_system || 0) === 1 || data.isSystemConversation === true;
   // The API selects the latest page in descending order; the chat UI needs
   // chronological order so the newest message is at the bottom on first paint.
   const orderedMessages = [...(Array.isArray(messages) ? messages : [])]
@@ -17560,7 +17595,7 @@ async function renderDMChat(username) {
   let pendingImgs = [];
   const otherSpotifyPromise = getSpotifyNowPlaying(other.username);
 
-  mainEl.innerHTML = `<div class="dm-chat${isSelfConversation ? ' dm-self-conversation' : ''}" data-self-conversation="${isSelfConversation ? 'true' : 'false'}" data-conversation-id="${escHtml(conv.id)}" data-dm-theme="${escHtml(conv.theme_key || 'default')}">
+  mainEl.innerHTML = `<div class="dm-chat${isSelfConversation ? ' dm-self-conversation' : ''}${isSystemConversation ? ' dm-system-conversation' : ''}" data-self-conversation="${isSelfConversation ? 'true' : 'false'}" data-system-conversation="${isSystemConversation ? 'true' : 'false'}" data-conversation-id="${escHtml(conv.id)}" data-dm-theme="${escHtml(conv.theme_key || 'default')}">
     <!-- Header -->
     <div class="dm-chat-header">
       <div class="dm-chat-header-left">
@@ -17585,6 +17620,7 @@ async function renderDMChat(username) {
         <button class="btn btn-ghost btn-sm" id="dm-options-btn" title="Sohbet seçenekleri"><i class="fas fa-ellipsis-v"></i></button>
       </div>
     </div>
+    ${isSystemConversation ? `<div class="dm-system-note"><i class="fas fa-shield-halved"></i><span><strong>CigCig resmi bildirim sohbeti.</strong> Bu sohbette yalnızca yanıt verebilirsin; mesaj silme, tepki ve yıldızlama kapalıdır.</span></div>` : ''}
     <div class="dm-sel-actions-bar" id="dm-sel-actions-bar" role="toolbar" aria-label="Seçilen mesaj işlemleri" aria-hidden="true">
       <button type="button" class="dm-sel-icon" id="dm-sel-cancel" aria-label="Seçimi kapat"><i class="fas fa-arrow-left"></i></button>
       <span class="dm-selection-label" aria-live="polite">0</span>
@@ -18332,6 +18368,7 @@ async function renderDMChat(username) {
   });
   const getQuickReactionTarget = event => {
     if (!(event.target instanceof Element) || dmSelectionMode) return null;
+    if (isSystemDmConversation()) return null;
     const row = event.target.closest('.dm-msg-wrap');
     const bubble = event.target.closest('.dm-msg-bubble');
     if (!row || !bubble || !bubble.contains(event.target) || row.classList.contains('dm-own') || row.classList.contains('dm-deleted-for-all')) return null;
@@ -18612,7 +18649,16 @@ function exitDmSelection() {
   }
 }
 
+// CigCig resmi bildirim sohbeti: yalnızca yanıt verilebilir.
+function isSystemDmConversation() {
+  return document.querySelector('.dm-chat')?.dataset.systemConversation === 'true';
+}
+
 function enterDmSelection(messageId) {
+  if (isSystemDmConversation()) {
+    toast('CigCig bildirim sohbetinde mesaj seçilemez; yalnızca yanıtlayabilirsin.');
+    return;
+  }
   const id = String(messageId);
   const row = document.querySelector(`.dm-msg-wrap[data-id="${CSS.escape(id)}"]`);
   if (!row || row.classList.contains('dm-deleted-for-all')) return;
@@ -18648,7 +18694,13 @@ function updateDmSelActions() {
   if (copyButton) copyButton.hidden = !selectedRows.some(row => String(row.dataset.content || '').trim());
   if (deleteMeButton) deleteMeButton.disabled = dmSelectedIds.size === 0;
   const isSelfConversation = document.querySelector('.dm-chat')?.dataset.selfConversation === 'true';
-  if (deleteAllButton) deleteAllButton.hidden = isSelfConversation || !dmSelectedIds.size || !onlyOwnMessages;
+  const isSystemConversation = isSystemDmConversation();
+  const starButton = document.getElementById('dm-sel-star');
+  const reactButton = document.getElementById('dm-sel-react');
+  if (starButton) starButton.hidden = isSystemConversation;
+  if (reactButton) reactButton.hidden = isSystemConversation;
+  if (deleteMeButton) deleteMeButton.hidden = isSystemConversation;
+  if (deleteAllButton) deleteAllButton.hidden = isSystemConversation || isSelfConversation || !dmSelectedIds.size || !onlyOwnMessages;
 }
 
 function installMessageSelectionGestures(container, selector, onSelect, allowInteractiveSelector = '') {
@@ -20002,10 +20054,39 @@ function showDmMsgMenu(btn, msgId, isOwn, username, startDmReply) {
     && Number.isFinite(createdAt)
     && messageAge <= 3 * 60 * 60 * 1000
     && messageAge >= -5 * 60 * 1000;
+  const isSystemConversationMenu = document.querySelector('.dm-chat')?.dataset.systemConversation === 'true';
   const rect = btn.getBoundingClientRect();
   const menu = document.createElement('div');
   menu.id = 'dm-msg-ctx';
   menu.style.cssText = 'position:fixed;background:var(--bg-secondary);border:1px solid var(--border);border-radius:10px;z-index:9999;min-width:160px;box-shadow:0 8px 24px rgba(0,0,0,0.5);overflow:hidden';
+  // CigCig bildirim sohbetinde yalnızca yanıtlama açıktır.
+  if (isSystemConversationMenu) {
+    const replyItem = document.createElement('div');
+    replyItem.innerHTML = '<i class="fas fa-reply fa-fw"></i> Yanıtla';
+    replyItem.style.cssText = 'padding:9px 14px;font-size:13px;cursor:pointer;color:var(--text-secondary);display:flex;align-items:center;gap:8px;transition:background 0.15s';
+    replyItem.addEventListener('mouseenter', () => replyItem.style.background = 'var(--bg-hover)');
+    replyItem.addEventListener('mouseleave', () => replyItem.style.background = '');
+    replyItem.addEventListener('click', () => { menu.remove(); startDmReply?.(messageRow); });
+    menu.appendChild(replyItem);
+    document.body.appendChild(menu);
+    const systemBubble = messageRow?.querySelector('.dm-msg-bubble') || messageRow;
+    const systemRect = systemBubble ? systemBubble.getBoundingClientRect() : rect;
+    const systemMargin = 8;
+    let systemTop = systemRect.bottom + 6;
+    if (systemTop + menu.offsetHeight + systemMargin > window.innerHeight) {
+      const above = systemRect.top - menu.offsetHeight - 6;
+      systemTop = above >= systemMargin ? above : Math.max(systemMargin, window.innerHeight - menu.offsetHeight - systemMargin);
+    }
+    let systemLeft = isOwn ? systemRect.right - menu.offsetWidth : systemRect.left;
+    systemLeft = Math.max(systemMargin, Math.min(systemLeft, window.innerWidth - menu.offsetWidth - systemMargin));
+    menu.style.left = `${systemLeft}px`;
+    menu.style.top = `${systemTop}px`;
+    setTimeout(() => document.addEventListener('click', function removeSystemMenu() {
+      menu.remove();
+      document.removeEventListener('click', removeSystemMenu);
+    }, { once: true }), 0);
+    return;
+  }
   // WhatsApp gibi: menünün üstünde hızlı tepki şeridi
   const quickRow = document.createElement('div');
   quickRow.className = 'dm-quick-reactions';

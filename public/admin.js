@@ -581,6 +581,7 @@ const ADMIN_SECTION_SLUGS = {
   'chat-appearance': 'sohbet-gorunumu',
   'nsfw': 'nsfw-korumasi',
   announcements: 'duyurular',
+  'cigcig-messages': 'cigcig-mesaji',
   'homepage-sections': 'ana-sayfa-bolumleri',
   settings: 'ayarlar',
   logs: 'loglar',
@@ -861,6 +862,7 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     'user-reports': renderUserReports, 'child-safety': renderChildSafetySettings, warnings: renderWarnings,
     notifications: renderAdminNotifications,
     announcements: renderAnnouncements,
+    'cigcig-messages': renderCigCigMessages,
     songs: renderAdminSongs, 'artist-apps': renderArtistApps,
     'content-analytics': renderContentAnalytics,
     'shop': renderShop,
@@ -7806,4 +7808,185 @@ async function renderNsfwProtection(main) {
     loadFlags(button.dataset.status);
   }));
   loadFlags('open');
+}
+
+// ===== CigCig BİLDİRİM MESAJLARI =====
+// Panelden bir kullanıcıya CigCig hesabından mesaj gönderilir. Kullanıcı bu
+// sohbette yalnızca yanıt verebilir; mesajın görülüp görülmediği yalnızca
+// burada görünür.
+let cigcigActiveUsername = '';
+
+async function renderCigCigMessages(main) {
+  main.innerHTML = `
+    <div class="adm-section-header">
+      <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-comment-dots"></i></div> CigCig Mesajı</div>
+      <button class="btn btn-outline btn-sm" id="cigcig-refresh"><i class="fas fa-rotate"></i> Yenile</button>
+    </div>
+    <div class="card">
+      <div class="card-body" style="padding:12px 16px;color:var(--text2);font-size:12px;line-height:1.6">
+        Buradan gönderilen mesaj kullanıcıya <strong>CigCig</strong> hesabından iletilir ve bildirim olarak düşer.
+        Kullanıcı bu sohbette yalnızca yanıt verebilir; mesaj silme, tepki ve yıldızlama kapalıdır.
+        Mesajın görülüp görülmediğini yalnızca bu panel görür.
+      </div>
+    </div>
+    <style>
+      .cigcig-layout { display:grid; grid-template-columns:minmax(240px,320px) 1fr; gap:16px; margin-top:16px; align-items:start; }
+      @media (max-width: 900px) { .cigcig-layout { grid-template-columns:1fr; } }
+      .cigcig-user-row:hover { background: var(--surface2) !important; }
+    </style>
+    <div class="cigcig-layout">
+      <div class="card">
+        <div class="card-body" style="padding:12px">
+          <div style="position:relative;margin-bottom:10px">
+            <input id="cigcig-search" type="text" placeholder="Kullanıcı ara veya yeni sohbet başlat…"
+              style="width:100%;padding:9px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text);font-size:13px" />
+          </div>
+          <div id="cigcig-list" style="display:flex;flex-direction:column;gap:4px;max-height:60vh;overflow-y:auto">
+            <div class="loading-center"><div class="spinner"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-body" id="cigcig-thread" style="padding:0;min-height:320px">
+          <div style="padding:40px;text-align:center;color:var(--text3)">
+            <i class="fas fa-comment-dots" style="font-size:26px;display:block;margin-bottom:10px"></i>
+            Soldan bir kullanıcı seç veya arayarak yeni bir CigCig sohbeti başlat.
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  const listBox = $('#cigcig-list');
+  const threadBox = $('#cigcig-thread');
+  const searchInput = $('#cigcig-search');
+
+  const userRow = (user, meta) => `
+    <button type="button" class="cigcig-user-row" data-username="${escHtml(user.username)}"
+      style="display:flex;align-items:center;gap:9px;width:100%;padding:8px 9px;border:0;border-radius:9px;background:${cigcigActiveUsername === user.username ? 'var(--surface2)' : 'none'};color:inherit;text-align:left;cursor:pointer">
+      ${user.avatar && !user.avatar_removed
+        ? `<img src="${escHtml(user.avatar)}" alt="" style="width:32px;height:32px;border-radius:50%;object-fit:cover;flex:0 0 32px" />`
+        : '<span style="width:32px;height:32px;border-radius:50%;background:var(--surface2);display:grid;place-items:center;flex:0 0 32px"><i class="fas fa-user"></i></span>'}
+      <span style="display:flex;flex-direction:column;min-width:0;flex:1">
+        <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(user.nickname || user.username)}</strong>
+        <small style="font-size:11.5px;color:var(--text3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(meta || '@' + user.username)}</small>
+      </span>
+    </button>`;
+
+  async function loadList(search = '') {
+    listBox.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+    try {
+      const data = await adminApi('/cigcig/users' + (search ? `?q=${encodeURIComponent(search)}` : ''));
+      if (search) {
+        listBox.innerHTML = data.results?.length
+          ? data.results.map(user => userRow(user, '@' + user.username)).join('')
+          : '<div style="padding:18px;text-align:center;color:var(--text3);font-size:12px">Kullanıcı bulunamadı</div>';
+        return;
+      }
+      listBox.innerHTML = data.conversations?.length
+        ? data.conversations.map(row => {
+          const unanswered = Number(row.unanswered_count) || 0;
+          const seen = Number(row.last_from_system) === 1
+            ? (row.last_system_read_at ? '✓✓ görüldü' : '✓ görülmedi')
+            : 'kullanıcı yanıtladı';
+          return userRow(row, `${seen}${unanswered ? ` · ${unanswered} yeni` : ''}`);
+        }).join('')
+        : '<div style="padding:18px;text-align:center;color:var(--text3);font-size:12px">Henüz CigCig sohbeti yok. Yukarıdan arayarak başlat.</div>';
+    } catch (error) {
+      listBox.innerHTML = `<div style="padding:18px;color:var(--red2);font-size:12px">${escHtml(error.message)}</div>`;
+    }
+  }
+
+  async function loadThread(username) {
+    cigcigActiveUsername = username;
+    threadBox.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+    let data;
+    try {
+      data = await adminApi(`/cigcig/conversation/${encodeURIComponent(username)}`);
+    } catch (error) {
+      threadBox.innerHTML = `<div style="padding:24px;color:var(--red2)">${escHtml(error.message)}</div>`;
+      return;
+    }
+    const messages = data.messages || [];
+    threadBox.innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border)">
+        ${data.target.avatar && !data.target.avatar_removed
+          ? `<img src="${escHtml(data.target.avatar)}" alt="" style="width:34px;height:34px;border-radius:50%;object-fit:cover" />`
+          : '<span style="width:34px;height:34px;border-radius:50%;background:var(--surface2);display:grid;place-items:center"><i class="fas fa-user"></i></span>'}
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:700;font-size:14px">${escHtml(data.target.nickname || data.target.username)}</div>
+          <div style="font-size:11.5px;color:var(--text3)">@${escHtml(data.target.username)} · CigCig bildirim sohbeti</div>
+        </div>
+      </div>
+      <div id="cigcig-messages" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;max-height:46vh;overflow-y:auto">
+        ${messages.length ? messages.map(message => {
+          const fromSystem = message.from_system === true || message.from_system === 't';
+          const seen = message.read_at
+            ? `<span style="color:var(--green,#4caf50)"><i class="fas fa-check-double"></i> Görüldü · ${escHtml(formatDate(message.read_at))}</span>`
+            : '<span style="color:var(--text3)"><i class="fas fa-check"></i> Henüz görülmedi</span>';
+          return `<div style="align-self:${fromSystem ? 'flex-end' : 'flex-start'};max-width:78%">
+            <div style="padding:9px 12px;border-radius:12px;font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word;background:${fromSystem ? 'rgba(var(--accent-rgb,220,60,60),.16)' : 'var(--surface2)'};border:1px solid var(--border)">
+              ${message.reply_to_id && message.reply_content
+                ? `<div style="border-left:3px solid var(--border);padding-left:7px;margin-bottom:6px;font-size:11.5px;color:var(--text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><strong>${escHtml(message.reply_username || '')}</strong>: ${escHtml(String(message.reply_content).slice(0, 80))}</div>`
+                : ''}
+              ${escHtml(message.content || '')}
+            </div>
+            <div style="font-size:10.5px;color:var(--text3);margin-top:3px;text-align:${fromSystem ? 'right' : 'left'}">
+              ${escHtml(formatDate(message.created_at))}${fromSystem ? ' · ' + seen : ''}
+            </div>
+          </div>`;
+        }).join('') : '<div style="padding:24px;text-align:center;color:var(--text3);font-size:12px">Bu kullanıcıyla henüz mesajlaşma yok. İlk CigCig mesajını aşağıdan gönder.</div>'}
+      </div>
+      <div style="padding:12px 16px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:flex-end">
+        <textarea id="cigcig-input" rows="2" maxlength="5000" placeholder="CigCig olarak mesaj yaz…"
+          style="flex:1;padding:9px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface2);color:var(--text);font-family:inherit;font-size:13px;resize:vertical"></textarea>
+        <button class="btn btn-primary" id="cigcig-send"><i class="fas fa-paper-plane"></i> Gönder</button>
+      </div>`;
+
+    const messageBox = $('#cigcig-messages');
+    if (messageBox) messageBox.scrollTop = messageBox.scrollHeight;
+
+    const input = $('#cigcig-input');
+    const sendButton = $('#cigcig-send');
+    const send = async () => {
+      const content = input.value.trim();
+      if (!content) return;
+      sendButton.disabled = true;
+      try {
+        await adminApi(`/cigcig/conversation/${encodeURIComponent(username)}`, {
+          method: 'POST',
+          body: JSON.stringify({ content })
+        });
+        input.value = '';
+        await loadThread(username);
+        loadList(searchInput.value.trim());
+      } catch (error) {
+        toast(error.message || 'Mesaj gönderilemedi.', 'error');
+        sendButton.disabled = false;
+      }
+    };
+    sendButton?.addEventListener('click', send);
+    input?.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); send(); }
+    });
+    [...listBox.querySelectorAll('.cigcig-user-row')].forEach(row => {
+      row.style.background = row.dataset.username === username ? 'var(--surface2)' : 'none';
+    });
+  }
+
+  listBox.addEventListener('click', event => {
+    const row = event.target.closest('.cigcig-user-row');
+    if (row) loadThread(row.dataset.username);
+  });
+  let searchTimer = null;
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadList(searchInput.value.trim()), 280);
+  });
+  $('#cigcig-refresh')?.addEventListener('click', () => {
+    loadList(searchInput.value.trim());
+    if (cigcigActiveUsername) loadThread(cigcigActiveUsername);
+  });
+
+  loadList();
+  if (cigcigActiveUsername) loadThread(cigcigActiveUsername);
 }

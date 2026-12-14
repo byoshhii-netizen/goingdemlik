@@ -70,7 +70,7 @@ img[src*=".gif"] {
 .dm-msg-text,
 .chat-msg-text,
 .comment-text,
-.comment-body,
+.comment-content,
 .reels-comment-text {
   white-space: pre-wrap;
   word-wrap: break-word;
@@ -1242,3 +1242,48 @@ body.music-youtube-off .music-source-pref-icon {
 /* Kapalı durumdaki şalter rayı kart üstünde kaybolmasın */
 .music-source-pref-row .switch-control i { background: rgba(255, 255, 255, .22); }
 .music-source-pref-row .switch-control input:checked + i { background: var(--accent-red); }
+
+/* ------------------------------------------------------------------
+ * KİTAP SAYFASI KARAKTER SINIRI GÖSTERGESİ
+ * Gerçek bir kitap baskısında bir sayfa ≈1800 karakter tutar; sınırı aşan
+ * içerik yayınlanırken otomatik olarak sonraki sayfalara aktarılır.
+ * ------------------------------------------------------------------ */
+.book-writing-limit {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255,255,255,.03);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.book-writing-limit i { margin-right: 6px; color: var(--accent-red2); }
+.book-writing-limit strong { color: var(--text-primary); font-weight: 700; }
+.book-writing-limit.is-over {
+  border-color: rgba(var(--accent-rgb),.45);
+  background: rgba(var(--accent-rgb),.09);
+  color: var(--text-secondary);
+}
+
+/* ------------------------------------------------------------------
+ * CigCig RESMİ BİLDİRİM SOHBETİ
+ * Yalnızca yanıtlanabilir: silme, tepki, yıldız ve okundu bilgisi kapalı.
+ * Okundu bilgisini yalnızca admin paneli görür.
+ * ------------------------------------------------------------------ */
+.dm-system-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(var(--accent-rgb),.08);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.dm-system-note i { margin-top: 2px; color: var(--accent-red2); }
+.dm-system-note strong { color: var(--text-primary); }
+.dm-system-conversation .dm-read-status,
+.dm-system-conversation .dm-star-mark,
+.dm-system-conversation .dm-msg-reactions { display: none !important; }

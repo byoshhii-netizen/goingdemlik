@@ -1289,6 +1289,12 @@ async function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_dm_message_reactions_message ON dm_message_reactions(message_id);
 
+    -- CigCig resmi bildirim sohbeti: yalnızca yanıtlanabilir, silinemez, tepkilenemez.
+    ALTER TABLE dm_conversations ADD COLUMN IF NOT EXISTS is_system INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS is_system INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS is_system_account INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX IF NOT EXISTS idx_dm_conversations_system ON dm_conversations(is_system) WHERE is_system=1;
+
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS allow_sharing INTEGER DEFAULT 1;
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS share_count INTEGER DEFAULT 0;
     ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS shared_video_id BIGINT;
