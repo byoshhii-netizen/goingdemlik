@@ -38,10 +38,6 @@ function onMediaAutoplayUnlock(fn) {
 
 function __flushMediaAutoplayWaiters() {
   __mediaAutoplayUnlocked = true;
-  // Oynatici iframe'ini TAM da bu kullanici hareketi sirasinda kur: iframe bir jest
-  // icinde olusturulunca oynatma izni de birlikte gelir. Daha once iframe render
-  // sirasinda kuruluyordu, bu yuzden ilk sarki "bir kez daha dokununca" basliyordu.
-  try { prewarmYouTubePlayer(); } catch { /* yoksay */ }
   if (!__mediaAutoplayWaiters.size) return;
   const waiters = [...__mediaAutoplayWaiters];
   __mediaAutoplayWaiters.clear();
@@ -22550,7 +22546,6 @@ function ensureYtShared() {
           if (__ytShared.active) __ytShared.active._onReady();
           // Kullanıcı oynat'a bastı ama iframe o an hazır değildiyse, hazır olur olmaz başlat.
           setTimeout(() => { try { __ytShared._resumeIfBlocked?.(); } catch {} }, 0);
-          if (__ytShared.active?._wantPlay) { try { __ytShared._armRetry?.(); } catch {} }
         },
         onStateChange: event => {
           const adapter = __ytShared.active;
@@ -22561,7 +22556,6 @@ function ensureYtShared() {
             // Oynatıcı sessiz (muted) başlar; çalmaya başlayınca sesi kullanıcı seviyesine getir.
             // Çalan medyayı açmak autoplay politikasına takılmaz.
             adapter._needsUnmute = false;
-            if (__ytShared._retryTimer) { clearInterval(__ytShared._retryTimer); __ytShared._retryTimer = null; }
             try { __ytShared.player.unMute(); } catch {}
             try { __ytShared.player.setVolume(Math.round(adapter._vol * 100)); } catch {}
             adapter._fireMeta(); adapter._emit('play'); adapter._startPoll();
@@ -22592,23 +22586,6 @@ function ensureYtShared() {
         if (a._everStarted) __ytShared.player.playVideo();
         else { a._startAutoplay(); }
       } catch {}
-    };
-    // Dokunus beklemeden kendi kendine yeniden dene: iframe birkac yuz ms sonra
-    // hazir olabilir ya da ilk (sessiz) baslatma reddedilebilir. ~8 sn boyunca
-    // 400 ms'de bir denenir; oynama baslayinca ya da niyet biterse durur.
-    __ytShared._armRetry = () => {
-      if (__ytShared._retryTimer) return;
-      let tries = 0;
-      __ytShared._retryTimer = setInterval(() => {
-        const a = __ytShared.active;
-        const done = !a || !a._wantPlay || a.ended || !a._paused || ++tries > 20;
-        if (done) { clearInterval(__ytShared._retryTimer); __ytShared._retryTimer = null; return; }
-        if (!__ytShared.ready || !__ytShared.player) return;
-        try {
-          if (a._everStarted) __ytShared.player.playVideo();
-          else a._startAutoplay();
-        } catch { /* yoksay */ }
-      }, 400);
     };
     document.addEventListener('pointerdown', resumeIfBlocked, true);
     document.addEventListener('touchend', resumeIfBlocked, true);
@@ -22643,8 +22620,6 @@ function createYouTubeAudio(youtubeId) {
     _startAutoplay() {
       try { shared.player.mute(); } catch {}
       try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = true; } catch {}
-      // Sessiz baslatma da reddedilebilir (ozellikle iOS); PLAYING gelmezse tekrar dene.
-      try { shared._armRetry?.(); } catch {}
     },
     _emit(ev) { (this._listeners[ev] || []).forEach(fn => { try { fn({ type: ev, target: this }); } catch {} }); },
     addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
@@ -22660,14 +22635,13 @@ function createYouTubeAudio(youtubeId) {
       this._wantPlay = true;
       this._playIntentAt = Date.now();
       if (!(shared.ready && shared.player && this._isActive())) {
-        // Oynatıcı henüz kurulmadı: hazır olur olmaz (onReady) ya da yeniden deneme
-        // zamanlayıcısıyla kendiliğinden başlar; kullanıcıdan ikinci bir dokunuş istemez.
+        // Oynatıcı henüz kurulmadı: hazır olunca (onReady) ya da ilk kullanıcı
+        // hareketinde kaldığı yerden devam eder.
         onMediaAutoplayUnlock(() => { try { shared._resumeIfBlocked?.(); } catch {} });
-        try { shared._armRetry?.(); } catch {}
         return Promise.resolve();
       }
       if (!this._everStarted) { this._startAutoplay(); }
-      else { try { shared.player.playVideo(); } catch {} shared._armRetry?.(); }
+      else { try { shared.player.playVideo(); } catch {} }
       return Promise.resolve();
     },
     pause() { this._wantPlay = false; if (shared.ready && shared.player && this._isActive()) { try { shared.player.pauseVideo(); } catch {} } },
@@ -22697,9 +22671,8 @@ function createSongMedia(url, song) {
 }
 
 /* ===== Playliste ekle (global) =====
-   Muzik sayfasindaki yerel secici yalnizca o sayfanin kapsaminda calisiyordu; alt
-   oynatici panelinden erisilemiyordu. Bu surum her yerden cagrilabilir: playlistleri
-   her acilista tazeler, bos ise "playlist olustur" ekranini gosterir. */
+   Muzik sayfasindaki secici yalnizca o sayfanin kapsaminda tanimliydi; alt oynatici
+   panelinden erisilemiyordu. Bu surum her yerden cagrilabilir. */
 let __addToPlaylistBusy = false;
 async function openAddToPlaylistMenu(songId) {
   if (!songId) { toast('Bu şarkı playliste eklenemiyor.', 'error'); return; }
@@ -22710,7 +22683,6 @@ async function openAddToPlaylistMenu(songId) {
   try { playlists = await api('/playlists'); }
   catch (error) { __addToPlaylistBusy = false; toast(error.message || 'Playlistler yüklenemedi.', 'error'); return; }
   __addToPlaylistBusy = false;
-  // Baskasindan kaydedilen kopyalara sarki eklenemez.
   const editable = (Array.isArray(playlists) ? playlists : []).filter(pl => !pl.source_playlist_id);
   if (!editable.length) {
     showModal('Playlist oluştur', `
@@ -22764,7 +22736,7 @@ async function openAddToPlaylistMenu(songId) {
       });
     });
   };
-  // pauseMedia: false — playliste eklerken calan sarki durmasin.
+  // pauseMedia: false — eklerken calan sarki durmasin.
   showModal('Şarkıyı playliste ekle', `
     <div class="playlist-picker-intro"><i class="fas fa-record-vinyl" aria-hidden="true"></i><span>Eklemek istediğin playlisti seç</span></div>
     <label class="playlist-picker-search"><i class="fas fa-search" aria-hidden="true"></i><input id="gp-playlist-picker-search" type="search" placeholder="Playlistlerinde ara..." autocomplete="off" /></label>
@@ -22818,7 +22790,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   player.classList.remove('music-ad-player');
   if (currentAudio) { stopMusicAdTracking(currentAudio); currentAudio.pause(); currentAudio = null; }
   document.querySelectorAll('.music-play-mini').forEach(b => b.innerHTML = '<i class="fas fa-play"></i>');
-  const youtubeId = song?.youtube_id || ((song?.source === 'youtube') ? parseYouTubeIdFromUrl(audioUrl) : '');
+  const youtubeId = song?.youtube_id || parseYouTubeIdFromUrl(song?.audio_url || '') || parseYouTubeIdFromUrl(audioUrl);
   const audio = youtubeId
     ? trackMediaAudio(createYouTubeAudio(youtubeId))
     : trackMediaAudio(new Audio(audioUrl));
@@ -22834,8 +22806,10 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       title: song.title || '',
       artist_name: song.artist_name || '',
       cover_url: song.cover_url || '',
-      remastered_audio_url: song.remastered_audio_url || ''
-    } : { slug, audio_url: audioUrl }
+      remastered_audio_url: song.remastered_audio_url || '',
+      youtube_id: song.youtube_id || youtubeId || '',
+      source: song.source || (youtubeId ? 'youtube' : '')
+    } : { slug, audio_url: audioUrl, youtube_id: youtubeId || '', source: youtubeId ? 'youtube' : '' }
   };
   bindMusicPlaybackPersistence(audio);
   if (options.countPlay !== false && slug) fetch('/api/songs/' + slug + '/play', { method: 'POST' }).catch(() => {});
@@ -27046,6 +27020,12 @@ async function renderPlaylistDetail(app, plId) {
 
   document.title = escHtml(playlist.name) + ' – Playlist | ' + siteName;
   let songs = playlist.songs || [];
+  // Listede YouTube kaynakli sarki varsa oynaticiyi simdiden hazirla: muzik sayfasinda
+  // da ayni sey yapiliyor, boylece ilk sarkida iframe'in hazir olmasi beklenmez.
+  try {
+    const hasYouTube = songs.some(song => song?.youtube_id || song?.source === 'youtube' || parseYouTubeIdFromUrl(song?.audio_url || ''));
+    if (hasYouTube && isMusicYouTubeEnabled()) prewarmYouTubePlayer();
+  } catch { /* yoksay */ }
   const canManagePlaylist = () => playlist.is_owner && !playlist.source_playlist_id;
 
   const render = () => {

@@ -12496,7 +12496,8 @@ app.get('/api/playlists/:id', optionalAuth, async (req, res) => {
     const isOwner = !!req.user && String(pl[0].user_id) === String(req.user.id);
     if (!pl[0].is_public && !isOwner) return res.status(404).json({ error: 'Playlist bulunamadı' });
     const { rows: songs } = await query(
-      `SELECT ps.id as ps_id, ps.position, s.id, s.slug, s.title, s.artist_name, s.cover_url, s.audio_url, s.play_count, s.lyrics, s.lyrics_timed
+      `SELECT ps.id as ps_id, ps.position, s.id, s.slug, s.title, s.artist_name, s.cover_url, s.audio_url, s.play_count, s.lyrics, s.lyrics_timed,
+              s.youtube_id, s.source, s.remastered_audio_url
        FROM playlist_songs ps
        JOIN songs s ON s.id = ps.song_id
        WHERE ps.playlist_id = $1 AND s.status = 'active'
