@@ -2010,37 +2010,99 @@ async function renderForums(main) {
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>ID</th><th>Başlık</th><th>Yazar</th><th>Görüntülenme</th><th>Beğeni</th><th>Tarih</th><th>İşlem</th></tr></thead>
+          <thead><tr><th>ID</th><th>Başlık</th><th>Yazar</th><th>Durum</th><th>Görüntülenme</th><th>Beğeni</th><th>Yorum</th><th>Tarih</th><th>İşlem</th></tr></thead>
           <tbody id="forums-tbody"></tbody>
         </table>
       </div>
     </div>`;
   const renderTable = (list) => {
     const tbody = $('#forums-tbody'); if (!tbody) return;
-    if (!list.length) { tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text3);padding:32px">Konu bulunamadı</td></tr>'; return; }
+    if (!list.length) { tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:32px">Konu bulunamadı</td></tr>'; return; }
     tbody.innerHTML = list.map(f => `<tr>
       <td style="color:var(--text3);font-size:12px">#${f.id}</td>
-      <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(f.title)}">${escHtml(f.title)}</td>
+      <td style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(f.title)}">${escHtml(f.title)}</td>
       <td><span style="color:var(--blue2)">${escHtml(f.username||'—')}</span></td>
+      <td>
+        ${f.is_suspended
+          ? `<span class="badge badge-red" title="${escHtml(f.suspend_reason || '')}">Askıda</span>`
+          : Number(f.owner_only) === 1
+            ? '<span class="badge badge-orange" title="Konu yalnızca sahibine görünüyor">Sadece sahibinde</span>'
+            : '<span class="badge badge-green">Yayında</span>'}
+      </td>
       <td style="font-size:12px;color:var(--text2)">${f.views||0} <i class="fas fa-eye" style="font-size:10px"></i></td>
       <td style="font-size:12px;color:var(--text2)">${f.like_count||0} <i class="fas fa-heart" style="font-size:10px;color:#ef4444"></i></td>
+      <td style="font-size:12px;color:var(--text2)">${f.comment_count||0} <i class="fas fa-comment" style="font-size:10px"></i></td>
       <td style="color:var(--text3);font-size:12px">${formatDate(f.created_at)}</td>
       <td>
-        <div style="display:flex;gap:4px">
-          <button class="btn btn-outline btn-xs edit-forum-btn" data-id="${f.id}" title="Düzenle"><i class="fas fa-edit"></i></button>
-          <button class="btn btn-danger btn-xs del-forum-btn" data-id="${f.id}"><i class="fas fa-trash"></i> Sil</button>
+        <div style="display:flex;gap:4px;flex-wrap:wrap">
+          <button class="btn btn-outline btn-xs edit-forum-btn" data-id="${f.id}" title="Detaylı düzenle"><i class="fas fa-edit"></i></button>
+          ${f.is_suspended
+            ? `<button class="btn btn-green btn-xs unsuspend-forum-btn" data-id="${f.id}" title="Askıyı kaldır"><i class="fas fa-play"></i></button>`
+            : `<button class="btn btn-danger btn-xs suspend-forum-btn" data-id="${f.id}" title="Askıya al"><i class="fas fa-pause"></i></button>`}
+          <button class="btn btn-outline btn-xs owneronly-forum-btn" data-id="${f.id}" data-on="${Number(f.owner_only) === 1 ? 1 : 0}" title="${Number(f.owner_only) === 1 ? 'Herkese göster' : 'Sadece sahibinde göster'}"><i class="fas fa-${Number(f.owner_only) === 1 ? 'eye' : 'user-lock'}"></i></button>
+          <button class="btn btn-danger btn-xs del-forum-btn" data-id="${f.id}" title="Sil"><i class="fas fa-trash"></i></button>
         </div>
       </td>
     </tr>`).join('');
+
+    // Askiya al: neden zorunlu, sahibine bildirim gider.
+    tbody.querySelectorAll('.suspend-forum-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const reason = await CigCigDialogs.prompt('Askıya alma nedeni (konu sahibine bildirilir):', '');
+        if (!reason || !reason.trim()) return;
+        try {
+          await adminApi(`/content/forum/${btn.dataset.id}/suspend`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) });
+          toast('Konu askıya alındı');
+          loadSection('forums');
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    });
+    tbody.querySelectorAll('.unsuspend-forum-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          await adminApi(`/content/forum/${btn.dataset.id}/suspend`, { method: 'DELETE' });
+          toast('Askı kaldırıldı');
+          loadSection('forums');
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    });
+    // Sadece sahibinde goster: konu silinmeden listelerden kalkar, sahibi gormeye devam eder.
+    tbody.querySelectorAll('.owneronly-forum-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const next = btn.dataset.on === '1' ? 0 : 1;
+        try {
+          await adminApi('/forum/' + btn.dataset.id, { method: 'PUT', body: JSON.stringify({ owner_only: next }) });
+          toast(next ? 'Konu artık yalnızca sahibine görünüyor' : 'Konu yeniden herkese açık');
+          loadSection('forums');
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    });
     tbody.querySelectorAll('.edit-forum-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const f = forums.find(x => x.id == btn.dataset.id);
         if (!f) return;
         showModal(`✏️ Konu Düzenle — #${f.id}`, `
-          <div class="form-group"><label>Başlık</label><input id="ef-title" value="${escHtml(f.title)}" /></div>
-          <div class="form-row">
-            <div class="form-group"><label>Görüntülenme</label><input id="ef-views" type="number" value="${f.views||0}" /></div>
+          <div style="font-size:12px;color:var(--text3);margin-bottom:10px">
+            <i class="fas fa-user"></i> ${escHtml(f.username || '—')} · ${formatDate(f.created_at)}
+            ${f.is_suspended ? ` · <span class="badge badge-red">Askıda</span> ${escHtml(f.suspend_reason || '')}` : ''}
           </div>
+          <div class="form-group"><label>Başlık</label><input id="ef-title" value="${escHtml(f.title)}" maxlength="300" /></div>
+          <div class="form-group"><label>İçerik</label><textarea id="ef-content" rows="8" style="width:100%">${escHtml(f.content || '')}</textarea></div>
+          <div class="form-group"><label>Özel etiketler (virgülle)</label><input id="ef-tags" value="${escHtml(f.custom_tags || '')}" maxlength="500" /></div>
+          <div class="form-group"><label>Kapak görseli bağlantısı</label><input id="ef-banner" value="${escHtml(f.banner_image || '')}" maxlength="1000" placeholder="https://..." /></div>
+          <div class="form-row">
+            <div class="form-group"><label>Görüntülenme</label><input id="ef-views" type="number" min="0" value="${f.views||0}" /></div>
+          </div>
+          <label class="checkbox-label" style="display:flex;align-items:center;gap:10px;margin:4px 0;cursor:pointer">
+            <input type="checkbox" id="ef-comments" ${Number(f.allow_comments) === 1 ? 'checked' : ''} /> Yorumlara izin ver
+          </label>
+          <label class="checkbox-label" style="display:flex;align-items:center;gap:10px;margin:4px 0;cursor:pointer">
+            <input type="checkbox" id="ef-sharing" ${Number(f.allow_sharing ?? 1) === 1 ? 'checked' : ''} /> Paylaşıma izin ver
+          </label>
+          <label class="checkbox-label" style="display:flex;align-items:center;gap:10px;margin:4px 0;cursor:pointer">
+            <input type="checkbox" id="ef-owneronly" ${Number(f.owner_only) === 1 ? 'checked' : ''} /> Sadece sahibinde göster
+          </label>
+          <div style="font-size:11px;color:var(--text3);margin:2px 0 10px">İşaretlendiğinde konu listelerde ve bağlantısında yalnızca yazarına görünür; silinmez.</div>
           <div id="ef-err" class="form-error"></div>
           <button class="btn btn-primary" id="ef-save" style="width:100%;justify-content:center;margin-top:12px"><i class="fas fa-save"></i> Kaydet</button>
         `);
@@ -2050,7 +2112,13 @@ async function renderForums(main) {
           try {
             const body = {
               title: $('#ef-title').value.trim() || f.title,
-              views: parseInt($('#ef-views').value) || 0
+              content: $('#ef-content').value,
+              custom_tags: $('#ef-tags').value.trim(),
+              banner_image: $('#ef-banner').value.trim(),
+              views: parseInt($('#ef-views').value) || 0,
+              allow_comments: $('#ef-comments').checked ? 1 : 0,
+              allow_sharing: $('#ef-sharing').checked ? 1 : 0,
+              owner_only: $('#ef-owneronly').checked ? 1 : 0
             };
             await adminApi('/forum/'+f.id, { method:'PUT', body:JSON.stringify(body) });
             toast('Konu güncellendi');
@@ -5908,6 +5976,7 @@ async function renderAdminSongs(main) {
     <div class="adm-section-header">
       <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-music"></i></div> Müzikler <span style="font-size:13px;font-weight:400;color:var(--text2)">(${songs.length})</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-outline" id="songs-reset-recs" type="button" title="Çok dinlenenler listesini herkes için sıfırla"><i class="fas fa-rotate-left"></i> Önerilen müzikleri sıfırla</button>
         <select id="song-category-filter" aria-label="Müzik kategorisi" style="width:auto;min-width:190px">
           <option value="all">Tüm müzikler</option><option value="own">Kendi şarkısı</option><option value="other">Başkasının şarkısı</option>
         </select>
@@ -5922,6 +5991,26 @@ async function renderAdminSongs(main) {
         </table>
       </div>
     </div>`;
+  document.getElementById('songs-reset-recs')?.addEventListener('click', async () => {
+    const confirmed = await CigCigDialogs.confirm(
+      'Tüm şarkıların dinlenme sayacı sıfırlanacak ve "çok dinlenenler" listesi herkes için baştan oluşacak. Kullanıcıların kişisel dinleme geçmişi silinmez. Devam edilsin mi?'
+    );
+    if (!confirmed) return;
+    const button = document.getElementById('songs-reset-recs');
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<div class="spinner" style="width:14px;height:14px"></div> Sıfırlanıyor';
+    try {
+      const result = await adminApi('/songs/reset-recommendations', { method: 'POST' });
+      toast(`${result.songs_reset || 0} şarkının sayacı sıfırlandı`);
+      loadSection('songs');
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
+      button.innerHTML = original;
+    }
+  });
+
   const render = (list) => {
     const t = document.getElementById('songs-tbody'); if (!t) return;
     if (!list.length) { t.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text3);padding:32px">Bu kategoride müzik yok</td></tr>'; return; }

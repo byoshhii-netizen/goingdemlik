@@ -4359,7 +4359,7 @@ app.put('/api/vmb-admin/settings', vmbAdminMiddleware, async (req, res) => {
 });
 
 // ===== FORUMS =====
-app.get('/api/forums', async (req, res) => {
+app.get('/api/forums', optionalAuth, async (req, res) => {
   const tag = String(req.query.tag || '').trim();
   const search = String(req.query.q || '').trim().slice(0, 100);
   const requestedLimit = Number.parseInt(req.query.limit, 10);
@@ -4395,6 +4395,9 @@ app.get('/api/forums', async (req, res) => {
     const searchIndex = params.length;
     filters.push(`(f.title ILIKE $${searchIndex} OR f.content ILIKE $${searchIndex})`);
   }
+  // "Sadece sahibinde goster" isaretli konular listede yalnizca sahibine cikar.
+  params.push(req.user?.id || 0);
+  filters.push(`(COALESCE(f.owner_only,0)=0 OR f.user_id=$${params.length})`);
   if (filters.length) baseQuery += ' AND ' + filters.join(' AND ');
   if (limit !== null) params.push(limit);
   const limitSql = limit === null ? '' : ` LIMIT $${params.length}`;
@@ -4676,7 +4679,7 @@ app.get('/api/forum/:slug', optionalAuth, async (req, res) => {
         SELECT json_agg(json_build_object('id',t.id,'name',t.name,'color',t.color))
         FROM tags t INNER JOIN forum_tags ft ON ft.tag_id=t.id WHERE ft.forum_id=f.id
       ), '[]'::json) as system_tags
-    FROM forums f JOIN users u ON f.user_id=u.id AND COALESCE(u.is_deleted,0)=0 WHERE f.slug=$1 AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=f.user_id AND bl.blocked_id=$2 AND bl.hide_until<=NOW()) AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type='forum' AND cs.content_id=f.id) AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type='forum' AND a.content_id=f.id::text)`, [req.params.slug, req.user?.id || 0]);
+    FROM forums f JOIN users u ON f.user_id=u.id AND COALESCE(u.is_deleted,0)=0 WHERE f.slug=$1 AND (COALESCE(f.owner_only,0)=0 OR f.user_id=$2) AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=f.user_id AND bl.blocked_id=$2 AND bl.hide_until<=NOW()) AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type='forum' AND cs.content_id=f.id) AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type='forum' AND a.content_id=f.id::text)`, [req.params.slug, req.user?.id || 0]);
   if (!rows.length) return res.status(404).json({ error: 'Konu bulunamadı' });
   res.json(rows[0]);
 });
@@ -10027,7 +10030,16 @@ app.delete('/api/admin/user/:id', adminMiddleware, async (req, res) => {
 });
 
 app.get('/api/admin/forums', adminMiddleware, async (req, res) => {
-  const { rows } = await query(`SELECT f.*, u.username FROM forums f LEFT JOIN users u ON f.user_id=u.id ORDER BY f.created_at DESC`);
+  const { rows } = await query(`
+    SELECT f.*, u.username,
+           cs.reason AS suspend_reason, cs.created_at AS suspended_at,
+           (cs.content_id IS NOT NULL) AS is_suspended,
+           (SELECT COUNT(*)::int FROM forum_likes fl WHERE fl.forum_id=f.id) AS like_count,
+           (SELECT COUNT(*)::int FROM forum_comments fc WHERE fc.forum_id=f.id) AS comment_count
+    FROM forums f
+    LEFT JOIN users u ON f.user_id=u.id
+    LEFT JOIN content_suspensions cs ON cs.content_type='forum' AND cs.content_id=f.id
+    ORDER BY f.created_at DESC`);
   res.json(rows);
 });
 
@@ -10035,11 +10047,19 @@ app.put('/api/admin/forum/:id', adminMiddleware, async (req, res) => {
   const { rows } = await query('SELECT * FROM forums WHERE id=$1', [req.params.id]);
   if (!rows.length) return res.status(404).json({ error: 'Konu bulunamadı' });
   const forum = rows[0];
-  const { title, content, allow_comments, views } = req.body;
-  await query('UPDATE forums SET title=$1,content=$2,allow_comments=$3,views=$4 WHERE id=$5',
-    [title||forum.title, content||forum.content,
-     allow_comments!==undefined?(allow_comments?1:0):forum.allow_comments,
-     views !== undefined ? Math.max(0, parseInt(views)||0) : (forum.views||0),
+  const { title, content, allow_comments, allow_sharing, custom_tags, banner_image, owner_only, views } = req.body;
+  await query(`UPDATE forums SET
+      title=$1, content=$2, allow_comments=$3, allow_sharing=$4,
+      custom_tags=$5, banner_image=$6, owner_only=$7, views=$8, updated_at=NOW()
+    WHERE id=$9`,
+    [title || forum.title,
+     content !== undefined && String(content).trim() ? content : forum.content,
+     allow_comments !== undefined ? (allow_comments ? 1 : 0) : forum.allow_comments,
+     allow_sharing !== undefined ? (allow_sharing ? 1 : 0) : (forum.allow_sharing ?? 1),
+     custom_tags !== undefined ? String(custom_tags).slice(0, 500) : (forum.custom_tags || ''),
+     banner_image !== undefined ? String(banner_image).slice(0, 1000) : (forum.banner_image || ''),
+     owner_only !== undefined ? (owner_only ? 1 : 0) : (forum.owner_only ? 1 : 0),
+     views !== undefined ? Math.max(0, parseInt(views) || 0) : (forum.views || 0),
      forum.id]);
   const { rows: updated } = await query('SELECT * FROM forums WHERE id=$1', [forum.id]);
   res.json(updated[0]);
@@ -11673,6 +11693,19 @@ app.delete('/api/admin/user/:id/restrictions/:restrictionId', adminMiddleware, a
   res.json({ ok: true });
 });
 
+// Askiya almayi geri al: icerik yeniden herkese gorunur olur.
+app.delete('/api/admin/content/:type/:id/suspend', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin && !req.adminUser.permissions.can_suspend_content) return res.status(403).json({ error: 'İçerik askıya alma yetkisi yok' });
+  const type = String(req.params.type || '');
+  const allowed = ['forum', 'book', 'photo', 'video', 'reals', 'story', 'song', 'group'];
+  if (!allowed.includes(type) || !/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Geçersiz içerik' });
+  const { rowCount } = await query('DELETE FROM content_suspensions WHERE content_type=$1 AND content_id=$2', [type, req.params.id]);
+  if (type === 'story') await query('UPDATE stories SET is_suspended=0 WHERE id=$1', [req.params.id]);
+  if (type === 'song') await query("UPDATE songs SET status='active', ban_reason='', ban_until=NULL WHERE id=$1", [req.params.id]);
+  await logAction(req.adminUser.username, 'unsuspend_content', String(req.params.id), JSON.stringify({ type, contentId: req.params.id }), getIp(req));
+  res.json({ ok: true, removed: rowCount || 0 });
+});
+
 app.post('/api/admin/content/:type/:id/suspend', adminMiddleware, async (req, res) => {
   if (!req.adminUser.isSuperAdmin && !req.adminUser.permissions.can_suspend_content) return res.status(403).json({ error: 'İçerik askıya alma yetkisi yok' });
   const tables = { forum:'forums', book:'books', photo:'photos', video:'videos', reals:'videos', story:'stories', song:'songs', group:'groups' };
@@ -11913,6 +11946,23 @@ app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
 });
 
 // Tüm müzikler (liste)
+// "En cok dinlediklerim" sekmesi icin: kullanicinin kendi dinleme sayilari.
+// user_song_plays tablosu kullanici basina son 50 dinlemeyi tutar, bu siralama icin yeterli.
+app.get('/api/my-top-songs', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await query(
+      `SELECT song_id, COUNT(*)::int AS plays
+       FROM user_song_plays
+       WHERE user_id = $1
+       GROUP BY song_id
+       ORDER BY plays DESC, MAX(played_at) DESC
+       LIMIT 50`,
+      [req.user.id]
+    );
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/songs', async (req, res) => {
   const { q, genre, artist, distributor } = req.query;
   const requestedLimit = Number.parseInt(req.query.limit, 10);
@@ -12585,6 +12635,23 @@ app.put('/api/playlists/:id/reorder', authMiddleware, async (req, res) => {
     }
     res.json({ ok: true });
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// ===== ADMIN: ÖNERİLEN / ÇOK DİNLENENLER SIFIRLAMA =====
+// "En iyiler" ve ana sayfadaki öneriler şarkıların dinlenme sayısından beslenir.
+// Bu uç o sayaçları sıfırlar, böylece liste herkes için baştan oluşur.
+// Kullanıcıların kişisel dinleme geçmişi (user_song_plays) KORUNUR: şifre
+// kurtarmadaki "son dinlediğin şarkı" adımı ve "En çok dinlediklerim" ona bağlı.
+app.post('/api/admin/songs/reset-recommendations', adminMiddleware, async (req, res) => {
+  try {
+    const resetCount = await query('UPDATE songs SET play_count = 0 WHERE play_count <> 0');
+    const resetWeekly = await query("DELETE FROM content_view_events WHERE content_type = 'song'");
+    res.json({
+      ok: true,
+      songs_reset: resetCount.rowCount || 0,
+      view_events_cleared: resetWeekly.rowCount || 0
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // ===== ADMIN: PLAYLIST DENETİMİ =====
@@ -14481,6 +14548,7 @@ app.get('/api/dm-notes', authMiddleware, async (req, res) => {
     SELECT n.user_id,n.content,n.background_color,n.song_id,n.song_start_seconds,n.created_at,n.expires_at,
            u.username,u.nickname,u.avatar,u.avatar_removed,s.title AS song_title,
            s.artist_name AS song_artist,s.audio_url,s.remastered_audio_url,s.cover_url,
+           s.youtube_id,s.source,
            nv.viewed_at,
            (SELECT COUNT(*)::int FROM dm_note_likes nl WHERE nl.note_user_id=n.user_id) AS like_count,
            CASE WHEN n.user_id=$1 THEN (

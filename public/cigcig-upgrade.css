@@ -1372,3 +1372,189 @@ body.music-youtube-off .music-source-pref-icon {
     letter-spacing: var(--book-letter-spacing, 0px);
   }
 }
+
+/* ===================================================================
+   Müzik sıralama sekmeleri (Tüm müzikler / En iyiler / En çok dinlediklerim)
+   =================================================================== */
+.music-sort-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--bg-card2, #1b1b1b);
+  border: 1px solid var(--border, rgba(255, 255, 255, .1));
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.music-sort-tabs::-webkit-scrollbar { display: none; }
+.music-sort-tab {
+  flex: 1 1 0;
+  min-width: max-content;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted, rgba(255, 255, 255, .62));
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .18s ease, color .18s ease;
+}
+.music-sort-tab i { font-size: 13px; opacity: .9; }
+.music-sort-tab:hover { color: var(--text, #fff); background: rgba(255, 255, 255, .05); }
+.music-sort-tab.is-active {
+  background: rgba(255, 255, 255, .11);
+  color: var(--text, #fff);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .09);
+}
+.music-sort-tab:focus-visible { outline: 2px solid rgba(255, 255, 255, .45); outline-offset: 2px; }
+.music-my-plays {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .1);
+  color: var(--text, #fff);
+  font-size: 11px;
+  font-weight: 700;
+}
+/* Telefon: etiketleri kısaltmadan sığdır, dokunma alanı korunur */
+@media (max-width: 560px) {
+  .music-sort-tabs { gap: 6px; padding: 4px; border-radius: 12px; }
+  .music-sort-tab { flex: 0 0 auto; padding: 9px 12px; font-size: 12.5px; gap: 6px; }
+  .music-sort-tab i { font-size: 12px; }
+}
+@media (max-width: 380px) {
+  .music-sort-tab span { font-size: 12px; }
+}
+
+/* ===================================================================
+   "Şimdi çalıyor": pembe tema yerine nötr grafit, plak taşmasını önle
+   =================================================================== */
+#gp-now { background: #0e1014; }
+.gpn-bg { background: var(--gpn-cover, linear-gradient(160deg, #2a2f3a, #1a1d24 55%, #101217)) center/cover; }
+.gpn-sleeve-ph { background: linear-gradient(135deg, #2f3440, #171a20); }
+.gpn-disc .gpn-label { background: var(--gpn-cover, linear-gradient(135deg, #3a4150, #20242c)) center/cover; }
+.gpn-disc .gpn-label::after { background: #0e1014; }
+.gpn-eq i { background: rgba(255, 255, 255, .85); }
+.gpn-progress input[type=range]::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, #fff var(--p, 0%), rgba(255, 255, 255, .22) var(--p, 0%));
+}
+.gpn-progress input[type=range]::-moz-range-track {
+  height: 4px; border-radius: 4px;
+  background: linear-gradient(90deg, #fff var(--p, 0%), rgba(255, 255, 255, .22) var(--p, 0%));
+}
+.gpn-progress input[type=range]::-moz-range-thumb {
+  width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff;
+}
+/* Plak kapağın sağından çıkıyor; sahneye sağda pay ve altta boşluk bırak ki
+   başlığın üstüne binmesin. */
+.gpn-stage { margin: 14px 0 20px; padding-right: 6%; }
+.gpn-record { width: min(64vw, 300px, 33vh); }
+.gpn-disc { transform: translateX(10%); }
+@keyframes gpnSpin { to { transform: translateX(10%) rotate(360deg); } }
+@media (min-width: 900px) { .gpn-record { width: min(30vw, 320px, 36vh); } }
+@media (max-height: 700px) { .gpn-record { width: min(52vw, 230px, 30vh); } .gpn-stage { margin: 8px 0 14px; } }
+
+/* Playlist satiri ve "Simdi caliyor" basligi tiklanabilir */
+.pl-song-row { cursor: pointer; }
+.pl-song-row .pl-drag-handle,
+.pl-song-row .music-play-mini,
+.pl-song-row .pl-remove-btn { cursor: default; }
+.pl-song-row .music-play-mini { cursor: pointer; }
+.gpn-meta-link { cursor: pointer; border-radius: 10px; transition: opacity .18s ease; }
+.gpn-meta-link:hover { opacity: .78; }
+.gpn-meta-link:focus-visible { outline: 2px solid rgba(255, 255, 255, .5); outline-offset: 4px; }
+
+/* ===================================================================
+   Profil fotoğrafı büyük önizleme: resim daireyi doldurmuyordu.
+   style.css'teki genel "img { height: auto }" kuralı yüzünden resim
+   kendi en-boy oranında kalıp dairenin üst kısmına yapışıyor, geri
+   kalanı boş arka plan olarak görünüyordu (daire yamuk duruyordu).
+   =================================================================== */
+/* Dairenin yüksekliği aspect-ratio'dan geliyordu; bu durumda resmin
+   height:100% değeri çözülemeyip auto'ya düşüyor ve resim doğal oranında
+   kalıyor. Yüksekliği açıkça ver, resmi de absolute ile tam otursun. */
+.cg-avatar-zoom-circle {
+  flex: 0 0 auto;
+  position: relative;
+  box-sizing: border-box;
+  width: min(78vw, 64vh, 420px);
+  height: auto;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+}
+.cg-avatar-zoom-circle img.is-swapping,
+.cg-avatar-zoom-circle img {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  object-position: center !important;
+}
+
+/* ===================================================================
+   Yorumlar: ad/@kullanıcı bloğu iki satır olduğu için yorum metni
+   ismin dibine giriyordu. Başlıkla metin arasını aç, uzun isimlerde
+   tarihin isme binmesini engelle.
+   =================================================================== */
+.comment .comment-header {
+  align-items: flex-start;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+.comment .comment-author { min-width: 0; max-width: 100%; }
+.comment .comment-author .user-display-identity { line-height: 1.3; }
+.comment .comment-author .user-display-identity strong,
+.comment .comment-author .user-display-identity small {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.comment .comment-time { margin-left: auto; padding-top: 2px; flex: 0 0 auto; }
+.comment .comment-content { margin-top: 0; }
+
+/* ===================================================================
+   Keşfet ızgarası: karolar 0 yükseklikte kalıyordu.
+   cigcig-pro.css'teki kurallar "#media-explore-feed > .media-explore-result"
+   yani DOĞRUDAN çocuk arıyor. Oysa sonuçlar .media-explore-batch
+   sarmalayıcısının içinde; sarmalayıcı display:contents olsa bile seçici
+   eşleşmesi değişmiyor. Sonuç: aspect-ratio hiç uygulanmıyor, karo 0px
+   yükseklikte kalıyor ve içindeki absolute article taşıyor.
+   Çözüm: aynı kuralları torun seçiciyle ver.
+   =================================================================== */
+.media-explore-page #media-explore-feed > .media-explore-batch { display: contents; }
+.media-explore-page #media-explore-feed .media-explore-result {
+  display: block !important;
+  position: relative;
+  aspect-ratio: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  background: #0c0c0e;
+}
+/* Her dokuzlunun ilki 2x2 büyük karo (Instagram keşfet düzeni) */
+.media-explore-page #media-explore-feed .media-explore-batch > .media-explore-result:nth-of-type(9n + 1) {
+  grid-column: span 2;
+  grid-row: span 2;
+}
+/* Yükleme göstergesi ve "daha fazla" butonu kendi satırında dursun */
+.media-explore-page #media-explore-feed > .media-explore-sentinel {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 0 24px;
+}
