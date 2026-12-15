@@ -38,6 +38,10 @@ function onMediaAutoplayUnlock(fn) {
 
 function __flushMediaAutoplayWaiters() {
   __mediaAutoplayUnlocked = true;
+  // Oynatici iframe'ini TAM da bu kullanici hareketi sirasinda kur: iframe bir jest
+  // icinde olusturulunca oynatma izni de birlikte gelir. Daha once iframe render
+  // sirasinda kuruluyordu, bu yuzden ilk sarki "bir kez daha dokununca" basliyordu.
+  try { prewarmYouTubePlayer(); } catch { /* yoksay */ }
   if (!__mediaAutoplayWaiters.size) return;
   const waiters = [...__mediaAutoplayWaiters];
   __mediaAutoplayWaiters.clear();
@@ -8638,14 +8642,24 @@ function bookPageContentHTML(content) {
 const BOOK_PAGE_CHAR_LIMIT = 1800;
 const BOOK_PAGE_IMAGE_WEIGHT = 600;
 
+// Admin panelinden ayarlanan güncel değerler; ayar yoksa varsayılana düşer.
+function bookPageLimit() {
+  return Number(window.bookPageCharLimit) || BOOK_PAGE_CHAR_LIMIT;
+}
+
+function bookImageWeight() {
+  const value = Number(window.bookPageImageWeight);
+  return Number.isFinite(value) ? value : BOOK_PAGE_IMAGE_WEIGHT;
+}
+
 function bookPageWeight(text) {
   const value = String(text || '');
   const images = (value.match(/\[\[cigcig-image:[^\]]+\]\]/g) || []).length;
-  return value.replace(/\[\[cigcig-image:[^\]]+\]\]/g, '').length + images * BOOK_PAGE_IMAGE_WEIGHT;
+  return value.replace(/\[\[cigcig-image:[^\]]+\]\]/g, '').length + images * bookImageWeight();
 }
 
 function bookPageWeightPageCount(text) {
-  return Math.max(1, Math.ceil(bookPageWeight(text) / BOOK_PAGE_CHAR_LIMIT));
+  return Math.max(1, Math.ceil(bookPageWeight(text) / bookPageLimit()));
 }
 
 function bookPageContentText(content) {
@@ -8940,13 +8954,14 @@ async function renderBookPageEditor(app, bookSlug, pageSlug = null, initialPageD
   const limitBox = $('#book-writer-limit');
   const updateBookPageLimitInfo = () => {
     if (!limitBox) return;
+    const limit = bookPageLimit();
     const weight = bookPageWeight(serializeBookPageEditor(contentInput));
     const pageCount = bookPageWeightPageCount(serializeBookPageEditor(contentInput));
-    const overflow = Math.max(0, weight - BOOK_PAGE_CHAR_LIMIT);
+    const overflow = Math.max(0, weight - limit);
     limitBox.classList.toggle('is-over', overflow > 0);
     limitBox.innerHTML = overflow > 0
-      ? `<i class="fas fa-book-open"></i> <strong>${weight.toLocaleString('tr-TR')}</strong> / ${BOOK_PAGE_CHAR_LIMIT.toLocaleString('tr-TR')} karakter — bir kitap sayfasına sığmayan ${overflow.toLocaleString('tr-TR')} karakter yayınlayınca otomatik olarak <strong>${pageCount - 1} yeni sayfaya</strong> aktarılacak (toplam ${pageCount} sayfa).`
-      : `<i class="fas fa-book-open"></i> <strong>${weight.toLocaleString('tr-TR')}</strong> / ${BOOK_PAGE_CHAR_LIMIT.toLocaleString('tr-TR')} karakter — tek bir kitap sayfasına sığıyor.`;
+      ? `<i class="fas fa-book-open"></i> <strong>${weight.toLocaleString('tr-TR')}</strong> / ${limit.toLocaleString('tr-TR')} karakter — bir kitap sayfasına sığmayan ${overflow.toLocaleString('tr-TR')} karakter yayınlayınca otomatik olarak <strong>${pageCount - 1} yeni sayfaya</strong> aktarılacak (toplam ${pageCount} sayfa).`
+      : `<i class="fas fa-book-open"></i> <strong>${weight.toLocaleString('tr-TR')}</strong> / ${limit.toLocaleString('tr-TR')} karakter — tek bir kitap sayfasına sığıyor.`;
   };
   updateBookPageLimitInfo();
   titleInput.addEventListener('input', queueDraftSave);
@@ -15760,6 +15775,15 @@ async function init() {
       Merriweather: "'Merriweather', Georgia, serif"
     };
     document.documentElement.style.setProperty('--book-reader-font', bookFontFamilies[ps.book_reader_font] || bookFontFamilies.Georgia);
+    // Kitap dizgi ayarları (admin panelinden yönetilir)
+    const bookNumber = (value, fallback, min, max) => {
+      const number = Number(value);
+      return Number.isFinite(number) && number >= min && number <= max ? number : fallback;
+    };
+    window.bookPageCharLimit = Math.round(bookNumber(ps.book_page_char_limit, BOOK_PAGE_CHAR_LIMIT, 200, 20000));
+    window.bookPageImageWeight = Math.round(bookNumber(ps.book_page_image_weight, BOOK_PAGE_IMAGE_WEIGHT, 0, 20000));
+    document.documentElement.style.setProperty('--book-line-height', String(bookNumber(ps.book_line_height, 1.85, 1, 4)));
+    document.documentElement.style.setProperty('--book-letter-spacing', `${bookNumber(ps.book_letter_spacing, 0, -2, 10)}px`);
     const brandSpan = document.querySelector('.nav-brand .site-wordmark');
     if (brandSpan) brandSpan.textContent = siteName;
     const footer = document.getElementById('site-footer');
@@ -22526,6 +22550,7 @@ function ensureYtShared() {
           if (__ytShared.active) __ytShared.active._onReady();
           // Kullanıcı oynat'a bastı ama iframe o an hazır değildiyse, hazır olur olmaz başlat.
           setTimeout(() => { try { __ytShared._resumeIfBlocked?.(); } catch {} }, 0);
+          if (__ytShared.active?._wantPlay) { try { __ytShared._armRetry?.(); } catch {} }
         },
         onStateChange: event => {
           const adapter = __ytShared.active;
@@ -22536,6 +22561,7 @@ function ensureYtShared() {
             // Oynatıcı sessiz (muted) başlar; çalmaya başlayınca sesi kullanıcı seviyesine getir.
             // Çalan medyayı açmak autoplay politikasına takılmaz.
             adapter._needsUnmute = false;
+            if (__ytShared._retryTimer) { clearInterval(__ytShared._retryTimer); __ytShared._retryTimer = null; }
             try { __ytShared.player.unMute(); } catch {}
             try { __ytShared.player.setVolume(Math.round(adapter._vol * 100)); } catch {}
             adapter._fireMeta(); adapter._emit('play'); adapter._startPoll();
@@ -22566,6 +22592,23 @@ function ensureYtShared() {
         if (a._everStarted) __ytShared.player.playVideo();
         else { a._startAutoplay(); }
       } catch {}
+    };
+    // Dokunus beklemeden kendi kendine yeniden dene: iframe birkac yuz ms sonra
+    // hazir olabilir ya da ilk (sessiz) baslatma reddedilebilir. ~8 sn boyunca
+    // 400 ms'de bir denenir; oynama baslayinca ya da niyet biterse durur.
+    __ytShared._armRetry = () => {
+      if (__ytShared._retryTimer) return;
+      let tries = 0;
+      __ytShared._retryTimer = setInterval(() => {
+        const a = __ytShared.active;
+        const done = !a || !a._wantPlay || a.ended || !a._paused || ++tries > 20;
+        if (done) { clearInterval(__ytShared._retryTimer); __ytShared._retryTimer = null; return; }
+        if (!__ytShared.ready || !__ytShared.player) return;
+        try {
+          if (a._everStarted) __ytShared.player.playVideo();
+          else a._startAutoplay();
+        } catch { /* yoksay */ }
+      }, 400);
     };
     document.addEventListener('pointerdown', resumeIfBlocked, true);
     document.addEventListener('touchend', resumeIfBlocked, true);
@@ -22600,6 +22643,8 @@ function createYouTubeAudio(youtubeId) {
     _startAutoplay() {
       try { shared.player.mute(); } catch {}
       try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = true; } catch {}
+      // Sessiz baslatma da reddedilebilir (ozellikle iOS); PLAYING gelmezse tekrar dene.
+      try { shared._armRetry?.(); } catch {}
     },
     _emit(ev) { (this._listeners[ev] || []).forEach(fn => { try { fn({ type: ev, target: this }); } catch {} }); },
     addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
@@ -22615,13 +22660,14 @@ function createYouTubeAudio(youtubeId) {
       this._wantPlay = true;
       this._playIntentAt = Date.now();
       if (!(shared.ready && shared.player && this._isActive())) {
-        // Oynatıcı henüz kurulmadı: hazır olunca (onReady) ya da ilk kullanıcı
-        // hareketinde kaldığı yerden devam eder.
+        // Oynatıcı henüz kurulmadı: hazır olur olmaz (onReady) ya da yeniden deneme
+        // zamanlayıcısıyla kendiliğinden başlar; kullanıcıdan ikinci bir dokunuş istemez.
         onMediaAutoplayUnlock(() => { try { shared._resumeIfBlocked?.(); } catch {} });
+        try { shared._armRetry?.(); } catch {}
         return Promise.resolve();
       }
       if (!this._everStarted) { this._startAutoplay(); }
-      else { try { shared.player.playVideo(); } catch {} }
+      else { try { shared.player.playVideo(); } catch {} shared._armRetry?.(); }
       return Promise.resolve();
     },
     pause() { this._wantPlay = false; if (shared.ready && shared.player && this._isActive()) { try { shared.player.pauseVideo(); } catch {} } },
@@ -22649,6 +22695,84 @@ function createSongMedia(url, song) {
   } catch { ytId = ''; }
   return ytId ? createYouTubeAudio(ytId) : new Audio(url);
 }
+
+/* ===== Playliste ekle (global) =====
+   Muzik sayfasindaki yerel secici yalnizca o sayfanin kapsaminda calisiyordu; alt
+   oynatici panelinden erisilemiyordu. Bu surum her yerden cagrilabilir: playlistleri
+   her acilista tazeler, bos ise "playlist olustur" ekranini gosterir. */
+let __addToPlaylistBusy = false;
+async function openAddToPlaylistMenu(songId) {
+  if (!songId) { toast('Bu şarkı playliste eklenemiyor.', 'error'); return; }
+  if (!currentUser) { toast('Playliste eklemek için giriş yap.', 'error'); return; }
+  if (__addToPlaylistBusy) return;
+  __addToPlaylistBusy = true;
+  let playlists = [];
+  try { playlists = await api('/playlists'); }
+  catch (error) { __addToPlaylistBusy = false; toast(error.message || 'Playlistler yüklenemedi.', 'error'); return; }
+  __addToPlaylistBusy = false;
+  // Baskasindan kaydedilen kopyalara sarki eklenemez.
+  const editable = (Array.isArray(playlists) ? playlists : []).filter(pl => !pl.source_playlist_id);
+  if (!editable.length) {
+    showModal('Playlist oluştur', `
+      <div class="playlist-picker-empty">
+        <span class="playlist-picker-empty-icon"><i class="fas fa-record-vinyl" aria-hidden="true"></i></span>
+        <strong>Henüz playlistin yok</strong>
+        <p>Bu şarkıyı ekleyebilmek için önce kendi playlistini oluştur.</p>
+        <a class="btn btn-primary" href="/playlistlerim" data-link id="gp-playlist-create"><i class="fas fa-plus"></i> Playlist oluştur</a>
+      </div>`, 'playlist-picker-modal', { pauseMedia: false });
+    document.getElementById('gp-playlist-create')?.addEventListener('click', hideModal);
+    return;
+  }
+  const renderList = (queryText = '') => {
+    const list = document.getElementById('gp-playlist-picker-list');
+    if (!list) return;
+    const needle = queryText.trim().toLocaleLowerCase('tr-TR');
+    const filtered = editable.filter(pl =>
+      String(pl.name || '').toLocaleLowerCase('tr-TR').includes(needle)
+      || String(pl.description || '').toLocaleLowerCase('tr-TR').includes(needle));
+    list.innerHTML = filtered.length
+      ? filtered.map(pl => `
+        <button type="button" class="playlist-picker-card" data-playlist-id="${escHtml(pl.id)}" aria-label="${escHtml(pl.name)} playlistine ekle">
+          <span class="playlist-picker-cover">${pl.cover_url
+            ? `<img src="${escHtml(pl.cover_url)}" alt="" loading="lazy" />`
+            : '<span class="pl-cover-placeholder"><i class="fas fa-music" aria-hidden="true"></i></span>'}
+          </span>
+          <span class="playlist-picker-copy">
+            <strong>${escHtml(pl.name)}</strong>
+            <small>${Number(pl.song_count) || 0} şarkı · ${Number(pl.is_public) === 1 ? 'Herkese açık' : 'Gizli'}</small>
+          </span>
+          <span class="playlist-picker-add-icon"><i class="fas fa-plus" aria-hidden="true"></i></span>
+        </button>`).join('')
+      : '<div class="playlist-picker-no-results"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span>Bu aramayla eşleşen playlist yok.</span></div>';
+    list.querySelectorAll('.playlist-picker-card').forEach(card => {
+      card.addEventListener('click', async () => {
+        if (card.disabled) return;
+        card.disabled = true;
+        card.classList.add('is-adding');
+        try {
+          await api(`/playlists/${encodeURIComponent(card.dataset.playlistId)}/songs`, {
+            method: 'POST',
+            body: JSON.stringify({ song_id: songId })
+          });
+          hideModal();
+          toast('Şarkı playlist’e eklendi!');
+        } catch (error) {
+          card.disabled = false;
+          card.classList.remove('is-adding');
+          toast(error.message || 'Şarkı playliste eklenemedi.', 'error');
+        }
+      });
+    });
+  };
+  // pauseMedia: false — playliste eklerken calan sarki durmasin.
+  showModal('Şarkıyı playliste ekle', `
+    <div class="playlist-picker-intro"><i class="fas fa-record-vinyl" aria-hidden="true"></i><span>Eklemek istediğin playlisti seç</span></div>
+    <label class="playlist-picker-search"><i class="fas fa-search" aria-hidden="true"></i><input id="gp-playlist-picker-search" type="search" placeholder="Playlistlerinde ara..." autocomplete="off" /></label>
+    <div class="playlist-picker-list" id="gp-playlist-picker-list"></div>`, 'playlist-picker-modal', { pauseMedia: false });
+  renderList();
+  document.getElementById('gp-playlist-picker-search')?.addEventListener('input', event => renderList(event.currentTarget.value));
+}
+window.openAddToPlaylistMenu = openAddToPlaylistMenu;
 
 function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   if (listeningRoom && !listeningInternalOpen) {
@@ -22759,6 +22883,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
         <button class="gplayer-vol-btn" id="gp-vol-btn" type="button" title="Ses düzeyini kapat veya aç"><i class="fas fa-volume-up"></i></button>
         <input type="range" class="gplayer-vol-slider" id="gp-vol" min="0" max="100" value="80" step="1" title="Ses seviyesi" />
       </div>
+      ${currentUser && song?.id ? `<button class="gplayer-btn gplayer-add-playlist" id="gp-add-playlist" type="button" data-song-id="${escHtml(song.id)}" title="Playliste ekle" aria-label="Şarkıyı playliste ekle"><i class="fas fa-plus"></i></button>` : ''}
       <button class="gplayer-btn gplayer-lyrics-toggle" id="gp-lyrics-toggle" type="button" title="Şarkı sözlerini aç" aria-label="Şarkı sözlerini aç" disabled><i class="fas fa-align-left"></i></button>
       ${inListeningRoom ? '' : '<button class="gplayer-close" id="gp-close" type="button" title="Oynatıcıyı kapat" aria-label="Oynatıcıyı kapat"><i class="fas fa-times"></i></button>'}
     </div>
@@ -22769,6 +22894,10 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   player.style.display = 'block';
   player.querySelector('.gplayer-info')?.addEventListener('click', () => window.CigCigNowPlaying?.open());
   document.getElementById('gp-listen-together')?.addEventListener('click', () => createListeningRoomFromSong(song));
+  document.getElementById('gp-add-playlist')?.addEventListener('click', event => {
+    event.stopPropagation();
+    openAddToPlaylistMenu(song?.id || event.currentTarget.dataset.songId);
+  });
   const lyricsButton = document.getElementById('gp-lyrics-toggle');
   const lyricsPanel = document.getElementById('gp-lyrics-panel');
   const renderMiniLyrics = () => {
@@ -27658,7 +27787,10 @@ init();
       <header class="gpn-top">
         <button type="button" class="gpn-icon-btn" data-gpn="close" aria-label="Kapat"><i class="fas fa-chevron-down"></i></button>
         <div class="gpn-top-label"><span class="gpn-eq" aria-hidden="true"><i></i><i></i><i></i></span> Şimdi çalıyor</div>
-        <button type="button" class="gpn-icon-btn" data-gpn="lyrics" aria-label="Şarkı sözleri"><i class="fas fa-align-left"></i></button>
+        <div class="gpn-top-actions" style="display:flex;align-items:center;gap:6px">
+          <button type="button" class="gpn-icon-btn" id="gpn-add-playlist" data-gpn="playlist" title="Playliste ekle" aria-label="Şarkıyı playliste ekle" hidden><i class="fas fa-plus"></i></button>
+          <button type="button" class="gpn-icon-btn" data-gpn="lyrics" aria-label="Şarkı sözleri"><i class="fas fa-align-left"></i></button>
+        </div>
       </header>
       <section class="gpn-stage">
         <div class="gpn-record">
@@ -27697,6 +27829,7 @@ init();
       else if (action === 'next') $n('gp-next')?.click();
       else if (action === 'shuffle') $n('gp-shuffle')?.click();
       else if (action === 'repeat') $n('gp-repeat')?.click();
+      else if (action === 'playlist') $n('gp-add-playlist')?.click();
     });
     const seek = $n('gpn-seek');
     seek.addEventListener('input', () => {
@@ -27717,6 +27850,8 @@ init();
     const artist = document.querySelector('#global-music-player .gplayer-artist')?.textContent || '';
     const cover = document.querySelector('#global-music-player .gplayer-cover');
     const coverSrc = cover && cover.tagName === 'IMG' ? cover.getAttribute('src') : '';
+    const addButton = $n('gpn-add-playlist');
+    if (addButton) addButton.hidden = !document.getElementById('gp-add-playlist');
     $n('gpn-title').textContent = title;
     $n('gpn-artist').textContent = artist;
     const sleeve = $n('gpn-sleeve'), ph = $n('gpn-sleeve-ph');

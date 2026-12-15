@@ -453,7 +453,10 @@ function showModal(title, bodyHTML) {
   $('#modal-body').innerHTML = bodyHTML;
   $('#modal-overlay').classList.remove('hidden');
 }
-function hideModal() { $('#modal-overlay').classList.add('hidden'); }
+function hideModal() {
+  try { admStopPlaylistAudio(); } catch { /* yoksay */ }
+  $('#modal-overlay').classList.add('hidden');
+}
 
 $('#modal-close').addEventListener('click', hideModal);
 $('#modal-overlay').addEventListener('click', e => { if (e.target === $('#modal-overlay')) hideModal(); });
@@ -560,6 +563,7 @@ const ADMIN_SECTION_SLUGS = {
   photos: 'fotograflar',
   stories: 'hikayeler',
   songs: 'muzikler',
+  playlists: 'playlistler',
   artists: 'artistler',
   'artist-apps': 'artist-basvurulari',
   groups: 'gruplar',
@@ -642,7 +646,7 @@ function applyAuthorityNav() {
   if (hasPermission('can_suspend_content') || hasPermission('can_view_stories')) visible.add('stories');
   if (hasPermission('can_suspend_content') || hasPermission('can_view_reals')) visible.add('videos');
   if (hasPermission('can_view_stories') || hasPermission('can_view_reals')) visible.add('content-analytics');
-  if (hasPermission('can_suspend_content')) { visible.add('photos'); visible.add('forums'); visible.add('books'); visible.add('poems'); }
+  if (hasPermission('can_suspend_content')) { visible.add('photos'); visible.add('forums'); visible.add('books'); visible.add('poems'); visible.add('playlists'); }
   if (hasPermission('can_view_groups')) visible.add('groups');
   if (hasPermission('can_view_levels')) visible.add('levels');
   if (hasPermission('can_view_store')) visible.add('shop');
@@ -863,7 +867,7 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     notifications: renderAdminNotifications,
     announcements: renderAnnouncements,
     'cigcig-messages': renderCigCigMessages,
-    songs: renderAdminSongs, 'artist-apps': renderArtistApps,
+    songs: renderAdminSongs, playlists: renderAdminPlaylists, 'artist-apps': renderArtistApps,
     'content-analytics': renderContentAnalytics,
     'shop': renderShop,
     'shop-orders': renderShopOrders,
@@ -2256,6 +2260,46 @@ async function renderBooks(main) {
       <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-book"></i></div> Kitaplar <span style="font-size:13px;font-weight:400;color:var(--text2)">(${books.length})</span></div>
       <div class="adm-search"><i class="fas fa-search"></i><input type="text" id="book-search" placeholder="Başlık veya kullanıcı ara..." style="min-width:240px" /></div>
     </div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-body" style="padding:16px">
+        <div style="font-weight:700;margin-bottom:4px"><i class="fas fa-ruler-combined"></i> Sayfa düzeni</div>
+        <div style="color:var(--text2);font-size:12px;line-height:1.6;margin-bottom:14px">
+          Sayfa karakter sınırı, yeni yayınlanan sayfalara anında uygulanır: sınırı aşan içerik
+          otomatik olarak sonraki sayfalara aktarılır. Satır ve harf aralığı okuma ekranını etkiler.
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px">
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text2)">
+            Sayfa karakter sınırı
+            <input type="number" id="book-char-limit" min="200" max="20000" step="50"
+              style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text)" />
+            <small style="color:var(--text3)">Basılı bir kitap sayfası ≈ 1800</small>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text2)">
+            Görsel ağırlığı (karakter)
+            <input type="number" id="book-image-weight" min="0" max="20000" step="50"
+              style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text)" />
+            <small style="color:var(--text3)">Bir görselin kapladığı yer</small>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text2)">
+            Satır aralığı
+            <input type="number" id="book-line-height" min="1" max="4" step="0.05"
+              style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text)" />
+            <small style="color:var(--text3)">1 – 4 arası (varsayılan 1.85)</small>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text2)">
+            Harf aralığı (px)
+            <input type="number" id="book-letter-spacing" min="-2" max="10" step="0.1"
+              style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text)" />
+            <small style="color:var(--text3)">-2 – 10 arası (varsayılan 0)</small>
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+          <button class="btn btn-primary btn-sm" id="book-typography-save"><i class="fas fa-save"></i> Kaydet</button>
+          <button class="btn btn-outline btn-sm" id="book-reflow-preview"><i class="fas fa-list-check"></i> Mevcut kitapları denetle</button>
+        </div>
+        <div id="book-reflow-report" style="margin-top:14px"></div>
+      </div>
+    </div>
     <div class="card">
       <div class="table-wrap">
         <table>
@@ -2264,6 +2308,7 @@ async function renderBooks(main) {
         </table>
       </div>
     </div>`;
+  setupBookTypographyPanel();
   const renderTable = (list) => {
     const tbody = $('#books-tbody'); if (!tbody) return;
     if (!list.length) { tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:32px">Kitap bulunamadı</td></tr>'; return; }
@@ -5669,6 +5714,193 @@ async function renderContentAnalytics(main) {
   load();
 }
 
+/* ===== Playlistler =====
+   Tum kullanicilarin playlistlerini (gizli olanlar dahil) listeler, iceriklerini
+   gosterir ve sarkilari panelden dinletir. Veriler /api/admin/playlists uclarindan
+   gelir; kullaniciya ozel /api/playlists uclari sahiplik kontrolu yaptigi icin
+   admin denetimine uygun degildi. */
+let __admPlaylistAudio = null;
+
+function admStopPlaylistAudio() {
+  if (__admPlaylistAudio) { try { __admPlaylistAudio.pause(); } catch {} __admPlaylistAudio = null; }
+  document.querySelectorAll('.adm-pl-play.is-playing').forEach(button => {
+    button.classList.remove('is-playing');
+    button.innerHTML = '<i class="fas fa-play"></i>';
+  });
+}
+
+function admPlaylistSongPlayable(song) {
+  // YouTube kaynakli sarkilar admin panelinde <audio> ile calmaz; YouTube'da acilir.
+  return !!song.audio_url && !song.youtube_id && song.source !== 'youtube';
+}
+
+async function renderAdminPlaylists(main) {
+  admStopPlaylistAudio();
+  main.innerHTML = `
+    <div class="adm-section-header">
+      <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-record-vinyl"></i></div> Playlistler <span id="adm-pl-count" style="font-size:13px;font-weight:400;color:var(--text2)"></span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <select id="adm-pl-visibility" aria-label="Playlist görünürlüğü" style="width:auto;min-width:180px">
+          <option value="all">Tüm playlistler</option>
+          <option value="public">Herkese açık</option>
+          <option value="private">Gizli</option>
+          <option value="own">Kullanıcının kendi oluşturduğu</option>
+          <option value="saved">Kaydedilen kopyalar</option>
+        </select>
+        <div class="adm-search"><i class="fas fa-search"></i><input type="text" id="adm-pl-search" placeholder="Playlist adı veya kullanıcı ara..." style="min-width:220px" /></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Kapak</th><th>Playlist</th><th>Sahibi</th><th>Şarkı</th><th>Görünürlük</th><th>Tür</th><th>Tarih</th><th>İşlem</th></tr></thead>
+          <tbody id="adm-pl-tbody"><tr><td colspan="8" style="text-align:center;padding:32px"><div class="spinner"></div></td></tr></tbody>
+        </table>
+      </div>
+    </div>`;
+
+  const tbody = document.getElementById('adm-pl-tbody');
+  const countLabel = document.getElementById('adm-pl-count');
+
+  const load = async () => {
+    const q = document.getElementById('adm-pl-search')?.value.trim() || '';
+    const visibility = document.getElementById('adm-pl-visibility')?.value || 'all';
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:32px"><div class="spinner"></div></td></tr>';
+    let list = [];
+    try {
+      list = await adminApi(`/playlists?q=${encodeURIComponent(q)}&visibility=${encodeURIComponent(visibility)}`);
+    } catch (error) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--red2);padding:24px">${escHtml(error.message)}</td></tr>`;
+      return;
+    }
+    countLabel.textContent = `(${list.length})`;
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:32px">Bu filtreyle playlist yok</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map(pl => `<tr>
+      <td>${pl.cover_url
+        ? `<img src="${escHtml(pl.cover_url)}" style="width:40px;height:40px;border-radius:6px;object-fit:cover" alt="" />`
+        : `<div style="width:40px;height:40px;border-radius:6px;background:var(--bg4);display:flex;align-items:center;justify-content:center;color:var(--text3)">${escHtml(pl.emoji || '🎵')}</div>`}</td>
+      <td>
+        <div style="font-weight:600;font-size:13px">${escHtml(pl.name || '-')}</div>
+        <div style="font-size:11px;color:var(--text2)">${escHtml((pl.description || '').slice(0, 80))}</div>
+      </td>
+      <td style="font-size:12px;color:var(--text2)">${pl.owner_username ? '@' + escHtml(pl.owner_username) : '-'}</td>
+      <td style="font-size:12px">${Number(pl.song_count) || 0}</td>
+      <td>${Number(pl.is_public) === 1 ? '<span class="badge badge-green">Herkese açık</span>' : '<span class="badge badge-gray">Gizli</span>'}</td>
+      <td>${pl.source_playlist_id
+        ? `<span class="badge badge-blue">Kopya${pl.source_owner_username ? ' · @' + escHtml(pl.source_owner_username) : ''}</span>`
+        : '<span class="badge badge-orange">Kendi listesi</span>'}</td>
+      <td style="font-size:11px;color:var(--text3)">${timeAgo(pl.created_at)}</td>
+      <td>
+        <div style="display:flex;gap:4px;flex-wrap:wrap">
+          <button class="btn btn-outline btn-xs adm-pl-open" data-id="${escHtml(pl.public_id || pl.id)}" title="Şarkıları gör ve dinle"><i class="fas fa-list"></i></button>
+          <button class="btn btn-outline btn-xs adm-pl-vis" data-id="${escHtml(pl.public_id || pl.id)}" data-public="${Number(pl.is_public) === 1 ? 1 : 0}" title="${Number(pl.is_public) === 1 ? 'Gizle' : 'Herkese aç'}"><i class="fas fa-${Number(pl.is_public) === 1 ? 'eye-slash' : 'eye'}"></i></button>
+          <button class="btn btn-danger btn-xs adm-pl-del" data-id="${escHtml(pl.public_id || pl.id)}" title="Sil"><i class="fas fa-trash"></i></button>
+        </div>
+      </td>
+    </tr>`).join('');
+
+    tbody.querySelectorAll('.adm-pl-open').forEach(button => {
+      button.addEventListener('click', () => openAdminPlaylistDetail(button.dataset.id));
+    });
+    tbody.querySelectorAll('.adm-pl-vis').forEach(button => {
+      button.addEventListener('click', async () => {
+        const next = button.dataset.public === '1' ? 0 : 1;
+        try {
+          await adminApi(`/playlists/${encodeURIComponent(button.dataset.id)}/visibility`, { method: 'PUT', body: JSON.stringify({ is_public: next }) });
+          toast(next ? 'Playlist herkese açıldı' : 'Playlist gizlendi');
+          load();
+        } catch (error) { toast(error.message, 'error'); }
+      });
+    });
+    tbody.querySelectorAll('.adm-pl-del').forEach(button => {
+      button.addEventListener('click', async () => {
+        if (!await CigCigDialogs.confirm('Playlist kalıcı olarak silinsin mi?')) return;
+        try {
+          await adminApi('/playlists/' + encodeURIComponent(button.dataset.id), { method: 'DELETE' });
+          toast('Playlist silindi');
+          load();
+        } catch (error) { toast(error.message, 'error'); }
+      });
+    });
+  };
+
+  let searchTimer = null;
+  document.getElementById('adm-pl-search')?.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(load, 300);
+  });
+  document.getElementById('adm-pl-visibility')?.addEventListener('change', load);
+  load();
+}
+
+async function openAdminPlaylistDetail(id) {
+  admStopPlaylistAudio();
+  showModal('Playlist', '<div class="loading-center"><div class="spinner"></div></div>');
+  let data;
+  try { data = await adminApi('/playlists/' + encodeURIComponent(id)); }
+  catch (error) { showModal('Playlist', `<p style="color:var(--red2);padding:12px">${escHtml(error.message)}</p>`); return; }
+
+  const songs = Array.isArray(data.songs) ? data.songs : [];
+  showModal(data.name || 'Playlist', `
+    <div style="display:flex;gap:14px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      ${data.cover_url
+        ? `<img src="${escHtml(data.cover_url)}" style="width:72px;height:72px;border-radius:10px;object-fit:cover" alt="" />`
+        : `<div style="width:72px;height:72px;border-radius:10px;background:var(--bg4);display:flex;align-items:center;justify-content:center;font-size:28px">${escHtml(data.emoji || '🎵')}</div>`}
+      <div>
+        <div style="font-weight:700;font-size:15px">${escHtml(data.name || '-')}</div>
+        <div style="font-size:12px;color:var(--text2)">${data.owner_username ? '@' + escHtml(data.owner_username) : 'Sahibi bilinmiyor'} · ${songs.length} şarkı · ${Number(data.is_public) === 1 ? 'Herkese açık' : 'Gizli'}</div>
+        ${data.description ? `<div style="font-size:12px;color:var(--text3);margin-top:4px">${escHtml(data.description)}</div>` : ''}
+        ${data.source_playlist_id ? `<div style="font-size:11px;color:var(--text3);margin-top:4px">Kaynak: ${data.source_owner_username ? '@' + escHtml(data.source_owner_username) : 'başka bir kullanıcı'}</div>` : ''}
+      </div>
+    </div>
+    <div class="table-wrap" style="max-height:52vh;overflow:auto">
+      <table>
+        <thead><tr><th>#</th><th>Şarkı</th><th>Durum</th><th>Dinlenme</th><th>Dinle</th></tr></thead>
+        <tbody>
+          ${songs.length ? songs.map((song, index) => `<tr>
+            <td style="font-size:12px;color:var(--text3)">${index + 1}</td>
+            <td>
+              <div style="display:flex;gap:8px;align-items:center">
+                ${song.cover_url ? `<img src="${escHtml(song.cover_url)}" style="width:34px;height:34px;border-radius:6px;object-fit:cover" alt="" />` : `<div style="width:34px;height:34px;border-radius:6px;background:var(--bg4);display:flex;align-items:center;justify-content:center;color:var(--text3)"><i class="fas fa-music"></i></div>`}
+                <div>
+                  <div style="font-weight:600;font-size:13px">${escHtml(song.title || '-')}</div>
+                  <div style="font-size:11px;color:var(--text2)">${escHtml(song.artist_name || '')}</div>
+                </div>
+              </div>
+            </td>
+            <td>${song.status === 'active' ? '<span class="badge badge-green">Aktif</span>' : `<span class="badge badge-red">${escHtml(song.status || '-')}</span>`}</td>
+            <td style="font-size:12px">${Number(song.play_count) || 0}</td>
+            <td>
+              ${admPlaylistSongPlayable(song)
+                ? `<button class="btn btn-outline btn-xs adm-pl-play" data-url="${escHtml(song.audio_url)}" title="Dinle"><i class="fas fa-play"></i></button>`
+                : (song.youtube_id || song.source === 'youtube')
+                  ? `<a class="btn btn-outline btn-xs" href="https://www.youtube.com/watch?v=${escHtml(song.youtube_id || '')}" target="_blank" rel="noopener" title="YouTube'da aç"><i class="fab fa-youtube"></i></a>`
+                  : '<span style="font-size:11px;color:var(--text3)">Ses yok</span>'}
+            </td>
+          </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:28px">Bu playlistte şarkı yok</td></tr>'}
+        </tbody>
+      </table>
+    </div>`);
+
+  document.querySelectorAll('.adm-pl-play').forEach(button => {
+    button.addEventListener('click', () => {
+      const wasPlaying = button.classList.contains('is-playing');
+      admStopPlaylistAudio();
+      if (wasPlaying) return;
+      const audio = new Audio(button.dataset.url);
+      __admPlaylistAudio = audio;
+      audio.addEventListener('ended', admStopPlaylistAudio);
+      audio.play().then(() => {
+        button.classList.add('is-playing');
+        button.innerHTML = '<i class="fas fa-pause"></i>';
+      }).catch(() => toast('Şarkı çalınamadı', 'error'));
+    });
+  });
+}
+
 async function renderAdminSongs(main) {
   let songs = [];
   try { songs = await adminApi('/songs'); } catch (e) { main.innerHTML = `<p style="color:var(--red2);padding:20px">${e.message}</p>`; return; }
@@ -7989,4 +8221,110 @@ async function renderCigCigMessages(main) {
 
   loadList();
   if (cigcigActiveUsername) loadThread(cigcigActiveUsername);
+}
+
+
+// ===== KİTAP SAYFA DÜZENİ VE YENİDEN SAYFALAMA =====
+async function setupBookTypographyPanel() {
+  const limitInput = $('#book-char-limit');
+  const weightInput = $('#book-image-weight');
+  const lineInput = $('#book-line-height');
+  const spacingInput = $('#book-letter-spacing');
+  const report = $('#book-reflow-report');
+  if (!limitInput) return;
+
+  try {
+    const settings = await adminApi('/settings');
+    limitInput.value = settings.book_page_char_limit ?? 1800;
+    weightInput.value = settings.book_page_image_weight ?? 600;
+    lineInput.value = settings.book_line_height ?? 1.85;
+    spacingInput.value = settings.book_letter_spacing ?? 0;
+  } catch (error) {
+    report.innerHTML = `<div style="color:var(--red2);font-size:12px">Ayarlar okunamadı: ${escHtml(error.message)}</div>`;
+  }
+
+  $('#book-typography-save')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const pairs = [
+      ['book_page_char_limit', limitInput.value],
+      ['book_page_image_weight', weightInput.value],
+      ['book_line_height', lineInput.value],
+      ['book_letter_spacing', spacingInput.value]
+    ];
+    try {
+      for (const [key, value] of pairs) {
+        await adminApi('/settings', { method: 'POST', body: JSON.stringify({ key, value }) });
+      }
+      toast('Sayfa düzeni kaydedildi.', 'success');
+    } catch (error) {
+      toast(error.message || 'Ayarlar kaydedilemedi.', 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  const renderReport = (data, applied) => {
+    const list = (data.books || data.results || []).filter(item => item.changed_pages || item.new_pages || item.ok === false);
+    if (!list.length) {
+      report.innerHTML = `<div style="padding:12px;border:1px solid var(--border);border-radius:9px;color:var(--text2);font-size:12.5px">
+        <i class="fas fa-circle-check" style="color:var(--green,#4caf50)"></i>
+        Sınırı aşan sayfa yok; bütün kitaplar güncel sayfa düzenine uyuyor.</div>`;
+      return;
+    }
+    const failed = list.filter(item => item.ok === false);
+    report.innerHTML = `
+      <div style="padding:12px;border:1px solid var(--border);border-radius:9px">
+        <div style="font-size:12.5px;color:var(--text2);margin-bottom:10px">
+          ${applied
+            ? `<i class="fas fa-circle-check" style="color:var(--green,#4caf50)"></i> <strong>${data.applied_books}</strong> kitap yeniden sayfalandı; ${data.changed_pages} sayfa güncellendi, ${data.new_pages} yeni sayfa eklendi.`
+            : `<i class="fas fa-triangle-exclamation" style="color:var(--orange,#f59e0b)"></i> Sınırı aşan sayfası olan <strong>${list.length}</strong> kitap var. Aşağıdaki işlem hiçbir metni silmez: taşan kısım sonraki sayfanın başına aktarılır, sığan sayfalara dokunulmaz.`}
+        </div>
+        <div style="max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:6px">
+          ${list.map(item => `<div style="display:flex;gap:8px;align-items:center;font-size:12px;padding:7px 9px;border:1px solid var(--border);border-radius:7px">
+            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(item.title || ('#' + item.book_id))}</span>
+            ${item.ok === false
+              ? `<span style="color:var(--red2)">${escHtml(item.error || 'hata')}</span>`
+              : `<span style="color:var(--text3)">${item.oversized_pages ?? 0} taşan sayfa · ${item.changed_pages} değişecek · +${item.new_pages} yeni</span>`}
+          </div>`).join('')}
+        </div>
+        ${failed.length ? `<div style="margin-top:10px;font-size:12px;color:var(--red2)">${failed.length} kitap güvenlik kontrolünü geçemedi ve hiç değiştirilmedi.</div>` : ''}
+        ${applied ? '' : `<button class="btn btn-primary btn-sm" id="book-reflow-apply" style="margin-top:12px"><i class="fas fa-wand-magic-sparkles"></i> Yeniden sayfala</button>`}
+      </div>`;
+    if (!applied) $('#book-reflow-apply')?.addEventListener('click', applyReflow);
+  };
+
+  async function applyReflow(event) {
+    const button = event.currentTarget;
+    const confirmed = await CigCigDialogs.confirm(
+      'Sınırı aşan sayfaların fazlası sonraki sayfaların başına aktarılacak. Hiçbir metin silinmez; doğrulama başarısız olursa o kitap olduğu gibi kalır. Devam edilsin mi?',
+      { title: 'Kitapları yeniden sayfala', confirmText: 'Evet, yeniden sayfala' }
+    );
+    if (!confirmed) return;
+    button.disabled = true;
+    button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Yeniden sayfalanıyor...';
+    try {
+      const result = await adminApi('/books/reflow', { method: 'POST', body: JSON.stringify({}) });
+      renderReport(result, true);
+      toast(`${result.applied_books} kitap yeniden sayfalandı.`, 'success');
+      loadSection('books');
+    } catch (error) {
+      toast(error.message || 'Yeniden sayfalama yapılamadı.', 'error');
+      button.disabled = false;
+      button.innerHTML = '<i class="fas fa-wand-magic-sparkles"></i> Yeniden sayfala';
+    }
+  }
+
+  $('#book-reflow-preview')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    report.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+    try {
+      renderReport(await adminApi('/books/reflow-preview'), false);
+    } catch (error) {
+      report.innerHTML = `<div style="color:var(--red2);font-size:12px">${escHtml(error.message || 'Denetim yapılamadı.')}</div>`;
+    } finally {
+      button.disabled = false;
+    }
+  });
 }

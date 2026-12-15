@@ -1356,3 +1356,19 @@ body.music-youtube-off .music-source-pref-icon {
 .media-explore-search input::placeholder {
   text-overflow: ellipsis;
 }
+
+/* ------------------------------------------------------------------
+ * KİTAP DİZGİSİ — satır ve harf aralığı admin panelinden ayarlanır.
+ * Değerler /api/public-settings üzerinden CSS değişkeni olarak gelir.
+ * ------------------------------------------------------------------ */
+.ebook-page-content,
+.ebook-page-content .book-text {
+  line-height: var(--book-line-height, 1.85);
+  letter-spacing: var(--book-letter-spacing, 0px);
+}
+@media (max-width: 600px) {
+  .ebook-page-content {
+    line-height: var(--book-line-height, 1.85);
+    letter-spacing: var(--book-letter-spacing, 0px);
+  }
+}

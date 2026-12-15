@@ -5377,7 +5377,8 @@ app.post('/api/book/:slug/pages', authMiddleware, async (req, res) => {
   const { rows: cnt } = await query('SELECT COUNT(*) as c FROM book_pages WHERE book_id=$1 AND is_published=1', [book.id]);
   const pageNum = parseInt(cnt[0].c) + 1;
   // Sayfa sınırını aşan içerik otomatik olarak sonraki sayfalara aktarılır.
-  const contentChunks = splitBookPageContent(String(content));
+  const bookTypography = await getBookTypography();
+  const contentChunks = splitBookPageContent(String(content), bookTypography.limit, bookTypography.imageWeight);
   const tempSlug = slugify(title, { lower: true, strict: false, locale: 'tr' }).substring(0, 40) + '-' + Date.now();
   const { rows } = await query('INSERT INTO book_pages (book_id,chapter_id,title,content,page_num,slug,image_url) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
     [book.id, chapter_id||null, title, contentChunks[0], pageNum, tempSlug, image_url||'']);
@@ -5402,7 +5403,7 @@ app.post('/api/book/:slug/pages', authMiddleware, async (req, res) => {
     }
   }
   const { rows: pRows } = await query('SELECT * FROM book_pages WHERE id=$1', [id]);
-  res.json({ ...pRows[0], overflow_pages: overflowCount, page_char_limit: BOOK_PAGE_CHAR_LIMIT });
+  res.json({ ...pRows[0], overflow_pages: overflowCount, page_char_limit: bookTypography.limit });
 });
 
 app.post('/api/book/:slug/pages/draft', authMiddleware, async (req, res) => {
@@ -5480,16 +5481,51 @@ app.put('/api/book/:slug/page/:pageSlug/draft', authMiddleware, async (req, res)
 // Gerçek bir kitap baskısında ortalama bir sayfa, boşluklar dahil yaklaşık 1800
 // karakter (≈250-300 kelime) tutar. Bu sınırı aşan içerik kırpılmaz; sınırdan
 // sonrası otomatik olarak arkadan gelen yeni sayfalara aktarılır.
+// Bu değerler admin panelinden değiştirilebilir; buradakiler yalnızca varsayılan.
 const BOOK_PAGE_CHAR_LIMIT = 1800;
 // Basılı sayfada bir görsel yaklaşık üçte bir sayfa yer kaplar.
 const BOOK_PAGE_IMAGE_WEIGHT = 600;
+const BOOK_TYPOGRAPHY_DEFAULTS = {
+  limit: BOOK_PAGE_CHAR_LIMIT,
+  imageWeight: BOOK_PAGE_IMAGE_WEIGHT,
+  lineHeight: 1.85,
+  letterSpacing: 0
+};
+let bookTypographyCache = null;
+let bookTypographyCacheAt = 0;
+
+// Kitap dizgi ayarlarını okur (30 saniye önbellekli).
+async function getBookTypography() {
+  if (bookTypographyCache && Date.now() - bookTypographyCacheAt < 30000) return bookTypographyCache;
+  try {
+    const { rows } = await query(
+      "SELECT key,value FROM settings WHERE key IN ('book_page_char_limit','book_page_image_weight','book_line_height','book_letter_spacing')");
+    const map = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    const pick = (value, fallback, min, max) => {
+      const number = Number(value);
+      return Number.isFinite(number) && number >= min && number <= max ? number : fallback;
+    };
+    bookTypographyCache = {
+      limit: Math.round(pick(map.book_page_char_limit, BOOK_TYPOGRAPHY_DEFAULTS.limit, 200, 20000)),
+      imageWeight: Math.round(pick(map.book_page_image_weight, BOOK_TYPOGRAPHY_DEFAULTS.imageWeight, 0, 20000)),
+      lineHeight: pick(map.book_line_height, BOOK_TYPOGRAPHY_DEFAULTS.lineHeight, 1, 4),
+      letterSpacing: pick(map.book_letter_spacing, BOOK_TYPOGRAPHY_DEFAULTS.letterSpacing, -2, 10)
+    };
+    bookTypographyCacheAt = Date.now();
+  } catch (error) {
+    console.warn('Kitap dizgi ayarları okunamadı, varsayılanlar kullanılıyor:', error.message);
+    bookTypographyCache = { ...BOOK_TYPOGRAPHY_DEFAULTS };
+    bookTypographyCacheAt = Date.now();
+  }
+  return bookTypographyCache;
+}
 const BOOK_INLINE_IMAGE_PATTERN = /\[\[cigcig-image:[^\]]+\]\]/g;
 
 // Metnin basılı sayfada kapladığı yeri karakter cinsinden ölçer.
-function bookPageWeight(text) {
+function bookPageWeight(text, imageWeight = BOOK_PAGE_IMAGE_WEIGHT) {
   const value = String(text || '');
   const images = (value.match(BOOK_INLINE_IMAGE_PATTERN) || []).length;
-  return value.replace(BOOK_INLINE_IMAGE_PATTERN, '').length + images * BOOK_PAGE_IMAGE_WEIGHT;
+  return value.replace(BOOK_INLINE_IMAGE_PATTERN, '').length + images * imageWeight;
 }
 
 // İçeriği bölünemez parçalara ayırır: görsel token'ları tek parça kalır,
@@ -5510,9 +5546,9 @@ function bookContentPieces(text) {
 }
 
 // İçeriği sayfa sayfa böler. İlk parça mevcut sayfada kalır, kalanlar yeni sayfalara gider.
-function splitBookPageContent(content, limit = BOOK_PAGE_CHAR_LIMIT) {
+function splitBookPageContent(content, limit = BOOK_PAGE_CHAR_LIMIT, imageWeight = BOOK_PAGE_IMAGE_WEIGHT) {
   const text = String(content || '');
-  if (bookPageWeight(text) <= limit) return [text];
+  if (bookPageWeight(text, imageWeight) <= limit) return [text];
   const pages = [];
   let current = '';
   const flush = () => {
@@ -5521,14 +5557,14 @@ function splitBookPageContent(content, limit = BOOK_PAGE_CHAR_LIMIT) {
     current = '';
   };
   for (const piece of bookContentPieces(text)) {
-    if (current && bookPageWeight(current + piece) > limit) {
+    if (current && bookPageWeight(current + piece, imageWeight) > limit) {
       flush();
       current = /^\s+$/.test(piece) ? '' : piece;
     } else {
       current += piece;
     }
     // Tek başına sayfaya sığmayan devasa bir kelime varsa sert kesilir.
-    while (bookPageWeight(current) > limit && !BOOK_INLINE_IMAGE_PATTERN.test(current)) {
+    while (bookPageWeight(current, imageWeight) > limit && !BOOK_INLINE_IMAGE_PATTERN.test(current)) {
       pages.push(current.slice(0, limit));
       current = current.slice(limit);
     }
@@ -5562,6 +5598,160 @@ async function appendBookOverflowPages(client, book, baseTitle, chapterId, after
   return created;
 }
 
+// ===== MEVCUT KİTAPLARI YENİDEN SAYFALAMA =====
+// Sınırı aşan bir sayfanın fazlası, sonraki sayfanın BAŞINA eklenir; o sayfa da
+// taşarsa fazlası bir sonrakine aktarılır. Hiçbir sayfanın metni silinmez,
+// kırpılmaz veya yeri değiştirilmez; yalnızca taşan kısım ileri kaydırılır.
+// Sığan sayfalara hiç dokunulmaz.
+
+// Karşılaştırma için metni boşluklardan arındırır: ayırıcı farkları yüzünden
+// yanlış alarm verilmesin, ama tek bir kelime bile kaybolursa fark edilsin.
+function normalizeBookText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+function planBookReflow(pages, limit, imageWeight) {
+  const updates = [];
+  const extras = [];
+  const finalContents = [];
+  let carry = '';
+  for (const page of pages) {
+    const original = String(page.content || '');
+    const merged = carry ? `${carry}\n\n${original}` : original;
+    const chunks = splitBookPageContent(merged, limit, imageWeight);
+    const newContent = chunks[0] ?? '';
+    carry = chunks.slice(1).join('\n\n');
+    finalContents.push(newContent);
+    if (newContent !== original) {
+      updates.push({ id: page.id, page_num: page.page_num, title: page.title, content: newContent });
+    }
+  }
+  let guard = 0;
+  while (normalizeBookText(carry) && guard++ < 5000) {
+    const chunks = splitBookPageContent(carry, limit, imageWeight);
+    extras.push(chunks[0]);
+    finalContents.push(chunks[0]);
+    carry = chunks.slice(1).join('\n\n');
+  }
+  return { updates, extras, finalContents };
+}
+
+// Bir kitabın planını çıkarır; apply=false ise hiçbir şey yazılmaz.
+async function reflowBook(bookId, { apply = false } = {}) {
+  const typography = await getBookTypography();
+  const { rows: bookRows } = await query('SELECT * FROM books WHERE id=$1', [bookId]);
+  if (!bookRows.length) return { ok: false, error: 'Kitap bulunamadı' };
+  const book = bookRows[0];
+  const { rows: pages } = await query(
+    'SELECT id,page_num,title,content,chapter_id FROM book_pages WHERE book_id=$1 AND is_published=1 ORDER BY page_num ASC, id ASC',
+    [bookId]);
+  if (!pages.length) return { ok: true, book_id: bookId, title: book.title, changed_pages: 0, new_pages: 0, skipped: 'Yayında sayfa yok' };
+
+  const expected = normalizeBookText(pages.map(page => page.content).join(' '));
+  const plan = planBookReflow(pages, typography.limit, typography.imageWeight);
+  const planned = normalizeBookText(plan.finalContents.join(' '));
+
+  // Yazmadan önceki güvenlik kontrolü: tek bir kelime bile değişmemeli.
+  if (planned !== expected) {
+    return {
+      ok: false, book_id: bookId, title: book.title,
+      error: 'Güvenlik kontrolü başarısız: yeniden sayfalama metni değiştiriyor. Bu kitaba dokunulmadı.'
+    };
+  }
+
+  const oversized = pages.filter(page =>
+    bookPageWeight(page.content, typography.imageWeight) > typography.limit).length;
+  const summary = {
+    ok: true, book_id: bookId, title: book.title, slug: book.slug,
+    page_count: pages.length, oversized_pages: oversized,
+    changed_pages: plan.updates.length, new_pages: plan.extras.length,
+    char_limit: typography.limit, applied: false
+  };
+  if (!apply || (!plan.updates.length && !plan.extras.length)) return summary;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    for (const update of plan.updates) {
+      await client.query('UPDATE book_pages SET content=$1, updated_at=NOW() WHERE id=$2', [update.content, update.id]);
+    }
+    if (plan.extras.length) {
+      const lastPage = pages[pages.length - 1];
+      await appendBookOverflowPages(client, book,
+        lastPage.title || book.title, lastPage.chapter_id || null, lastPage.page_num, plan.extras);
+    }
+    await client.query(
+      'UPDATE books SET page_count=(SELECT COUNT(*) FROM book_pages WHERE book_id=$1 AND is_published=1), updated_at=NOW() WHERE id=$1',
+      [bookId]);
+
+    // Yazdıktan sonra veritabanından tekrar okuyup doğrula.
+    const { rows: after } = await client.query(
+      'SELECT content FROM book_pages WHERE book_id=$1 AND is_published=1 ORDER BY page_num ASC, id ASC', [bookId]);
+    const written = normalizeBookText(after.map(row => row.content).join(' '));
+    if (written !== expected) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false, book_id: bookId, title: book.title,
+        error: 'Yazma sonrası doğrulama başarısız; değişiklikler geri alındı, kitap olduğu gibi kaldı.'
+      };
+    }
+    await client.query('COMMIT');
+    return { ...summary, applied: true, page_count: after.length };
+  } catch (error) {
+    try { await client.query('ROLLBACK'); }
+    catch (rollbackError) { console.error('Kitap yeniden sayfalama geri alınamadı:', rollbackError.message); }
+    console.error('Kitap yeniden sayfalanamadı:', error.message);
+    return { ok: false, book_id: bookId, title: book.title, error: 'Yeniden sayfalama sırasında hata oluştu; kitap değiştirilmedi.' };
+  } finally {
+    client.release();
+  }
+}
+
+// Önizleme: hiçbir şey yazılmaz, yalnızca ne olacağı raporlanır.
+app.get('/api/admin/books/reflow-preview', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu işlem yalnızca ana admine açıktır' });
+  try {
+    const typography = await getBookTypography();
+    const { rows: books } = await query('SELECT id FROM books ORDER BY id ASC');
+    const results = [];
+    for (const book of books) {
+      const plan = await reflowBook(book.id, { apply: false });
+      if (plan.changed_pages || plan.new_pages || plan.ok === false) results.push(plan);
+    }
+    res.json({ char_limit: typography.limit, image_weight: typography.imageWeight, total_books: books.length, books: results });
+  } catch (error) {
+    console.error('Yeniden sayfalama önizlemesi alınamadı:', error.message);
+    res.status(500).json({ error: 'Önizleme alınamadı.' });
+  }
+});
+
+// Uygula: tek kitap (book_id) veya tümü.
+app.post('/api/admin/books/reflow', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu işlem yalnızca ana admine açıktır' });
+  try {
+    const bookId = Number(req.body?.book_id) || 0;
+    const ids = bookId
+      ? [bookId]
+      : (await query('SELECT id FROM books ORDER BY id ASC')).rows.map(row => row.id);
+    const results = [];
+    for (const id of ids) results.push(await reflowBook(id, { apply: true }));
+    const applied = results.filter(result => result.applied);
+    await logAction(req.adminUser.username, 'book_reflow',
+      bookId ? `kitap:${bookId}` : `tum-kitaplar:${applied.length}`).catch(() => {});
+    res.json({
+      ok: true,
+      applied_books: applied.length,
+      changed_pages: applied.reduce((total, result) => total + result.changed_pages, 0),
+      new_pages: applied.reduce((total, result) => total + result.new_pages, 0),
+      failed: results.filter(result => result.ok === false),
+      results
+    });
+  } catch (error) {
+    console.error('Yeniden sayfalama yapılamadı:', error.message);
+    res.status(500).json({ error: 'Yeniden sayfalama yapılamadı.' });
+  }
+});
+
 async function publishBookPage(req, res) {
   const { rows: bRows } = await query('SELECT * FROM books WHERE slug=$1', [req.params.slug]);
   if (!bRows.length) return res.status(404).json({ error: 'Kitap bulunamadı' });
@@ -5575,7 +5765,8 @@ async function publishBookPage(req, res) {
   const content = String(req.body?.content || '').trim();
   if (!title || !content) return res.status(400).json({ error: 'Yayınlamak için başlık ve içerik zorunlu' });
   // Sayfa sınırını aşan içerik otomatik olarak sonraki sayfalara aktarılır.
-  const contentChunks = splitBookPageContent(content);
+  const bookTypography = await getBookTypography();
+  const contentChunks = splitBookPageContent(content, bookTypography.limit, bookTypography.imageWeight);
   const pageContent = contentChunks[0];
   const overflowChunks = contentChunks.slice(1);
   if (page.is_published) {
@@ -5615,7 +5806,7 @@ async function publishBookPage(req, res) {
         title, req.body?.chapter_id !== undefined ? req.body.chapter_id : draft.chapter_id, pageNum, overflowChunks);
       await client.query('UPDATE books SET updated_at=NOW() WHERE id=$1', [book.id]);
       await client.query('COMMIT');
-      return res.json({ ...rows[0], overflow_pages: overflowPages.length, page_char_limit: BOOK_PAGE_CHAR_LIMIT });
+      return res.json({ ...rows[0], overflow_pages: overflowPages.length, page_char_limit: bookTypography.limit });
     } catch (error) {
       try { await client.query('ROLLBACK'); }
       catch (rollbackError) { console.error('Book page publish rollback failed:', rollbackError); }
@@ -5664,7 +5855,7 @@ async function publishBookPage(req, res) {
     await client.query('UPDATE books SET page_count=$1,updated_at=NOW() WHERE id=$2', [maxPageNum, book.id]);
     const overflowPages = await appendBookOverflowPages(client, book, title, chapterId, pageNum, overflowChunks);
     await client.query('COMMIT');
-    return res.json({ ...rows[0], overflow_pages: overflowPages.length, page_char_limit: BOOK_PAGE_CHAR_LIMIT });
+    return res.json({ ...rows[0], overflow_pages: overflowPages.length, page_char_limit: bookTypography.limit });
   } catch (error) {
     try { await client.query('ROLLBACK'); }
     catch (rollbackError) { console.error('Book page publish rollback failed:', rollbackError); }
@@ -11208,6 +11399,22 @@ app.post('/api/admin/settings', adminMiddleware, async (req, res) => {
     }
     value = String(value);
   }
+  // Kitap dizgi ayarları
+  if (key === 'book_page_char_limit' || key === 'book_page_image_weight'
+    || key === 'book_line_height' || key === 'book_letter_spacing') {
+    const number = Number(value);
+    const limits = {
+      book_page_char_limit: { min: 200, max: 20000, integer: true, label: 'Sayfa karakter sınırı 200 ile 20000 arasında olmalı' },
+      book_page_image_weight: { min: 0, max: 20000, integer: true, label: 'Görsel ağırlığı 0 ile 20000 arasında olmalı' },
+      book_line_height: { min: 1, max: 4, integer: false, label: 'Satır aralığı 1 ile 4 arasında olmalı' },
+      book_letter_spacing: { min: -2, max: 10, integer: false, label: 'Harf aralığı -2px ile 10px arasında olmalı' }
+    }[key];
+    if (!Number.isFinite(number) || number < limits.min || number > limits.max) {
+      return res.status(400).json({ error: limits.label });
+    }
+    value = String(limits.integer ? Math.round(number) : Math.round(number * 100) / 100);
+    bookTypographyCache = null;
+  }
   if (key === 'default_avatar_url') {
     value = String(value || '').trim();
     if (value.length > 2048) return res.status(400).json({ error: 'Profil görseli adresi çok uzun.' });
@@ -11291,7 +11498,7 @@ app.get('/api/kvkk', async (req, res) => {
 
 app.get('/api/public-settings', async (req, res) => {
   setNoStoreHeaders(res);
-  const keys = ['site_name', 'footer_copyright_text', 'primary_color', 'background_color', 'dark_theme_style', 'light_primary_color', 'light_background_color', 'device_theme_enabled', 'theme_picker_enabled', 'book_bg_color', 'book_reader_font', 'first_visit_auth', 'mobile_home_auth_required', 'photo_song_clip_seconds', 'beta_mode_enabled', 'founder_color', 'default_avatar_url', 'default_avatar_size'];
+  const keys = ['site_name', 'footer_copyright_text', 'primary_color', 'background_color', 'dark_theme_style', 'light_primary_color', 'light_background_color', 'device_theme_enabled', 'theme_picker_enabled', 'book_bg_color', 'book_reader_font', 'book_page_char_limit', 'book_page_image_weight', 'book_line_height', 'book_letter_spacing', 'first_visit_auth', 'mobile_home_auth_required', 'photo_song_clip_seconds', 'beta_mode_enabled', 'founder_color', 'default_avatar_url', 'default_avatar_size'];
   const result = {};
   for (const k of keys) {
     const { rows } = await query('SELECT value FROM settings WHERE key=$1', [k]);
@@ -12377,6 +12584,86 @@ app.put('/api/playlists/:id/reorder', authMiddleware, async (req, res) => {
     }
     res.json({ ok: true });
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// ===== ADMIN: PLAYLIST DENETİMİ =====
+// Kullanıcıya özel /api/playlists uçları sahiplik kontrolü yaptığı için admin
+// başkasının playlistini göremiyordu. Bu uçlar yalnızca adminMiddleware ile
+// korunur ve gizli (is_public=0) playlistleri de kapsar.
+app.get('/api/admin/playlists', adminMiddleware, async (req, res) => {
+  try {
+    const search = String(req.query.q || '').trim();
+    const visibility = String(req.query.visibility || 'all');
+    const params = [];
+    const where = [];
+    if (search) {
+      params.push('%' + search.toLowerCase() + '%');
+      where.push(`(LOWER(p.name) LIKE $${params.length} OR LOWER(COALESCE(p.description,'')) LIKE $${params.length} OR LOWER(COALESCE(u.username,'')) LIKE $${params.length})`);
+    }
+    if (visibility === 'public') where.push('p.is_public = 1');
+    else if (visibility === 'private') where.push('COALESCE(p.is_public,0) <> 1');
+    else if (visibility === 'saved') where.push('p.source_playlist_id IS NOT NULL');
+    else if (visibility === 'own') where.push('p.source_playlist_id IS NULL');
+    const { rows } = await query(`
+      SELECT p.id, p.public_id, p.name, p.description, p.emoji, p.cover_url, p.is_public,
+             p.created_at, p.source_playlist_id, p.user_id,
+             u.username AS owner_username,
+             source_owner.username AS source_owner_username,
+             (SELECT COUNT(*) FROM playlist_songs ps WHERE ps.playlist_id = p.id) AS song_count
+      FROM playlists p
+      LEFT JOIN users u ON u.id = p.user_id
+      LEFT JOIN playlists source_playlist ON source_playlist.id = p.source_playlist_id
+      LEFT JOIN users source_owner ON source_owner.id = source_playlist.user_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY p.created_at DESC
+      LIMIT 500
+    `, params);
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/admin/playlists/:id', adminMiddleware, async (req, res) => {
+  try {
+    const { rows: pl } = await query(`
+      SELECT p.*, u.username AS owner_username, source_owner.username AS source_owner_username
+      FROM playlists p
+      LEFT JOIN users u ON u.id = p.user_id
+      LEFT JOIN playlists source_playlist ON source_playlist.id = p.source_playlist_id
+      LEFT JOIN users source_owner ON source_owner.id = source_playlist.user_id
+      WHERE p.public_id=$1 OR p.id::text=$1
+    `, [req.params.id]);
+    if (!pl.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    const { rows: songs } = await query(`
+      SELECT ps.position, ps.added_at, s.id, s.slug, s.title, s.artist_name, s.cover_url,
+             s.audio_url, s.youtube_id, s.source, s.play_count, s.status
+      FROM playlist_songs ps
+      JOIN songs s ON s.id = ps.song_id
+      WHERE ps.playlist_id = $1
+      ORDER BY ps.position ASC, ps.added_at ASC
+    `, [pl[0].id]);
+    res.json({ ...pl[0], songs });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Kurallara aykırı playlistleri admin gizleyebilir (silmeden).
+app.put('/api/admin/playlists/:id/visibility', adminMiddleware, async (req, res) => {
+  try {
+    const isPublic = Number(req.body?.is_public) === 1 ? 1 : 0;
+    const { rows } = await query(
+      'UPDATE playlists SET is_public=$1 WHERE public_id=$2 OR id::text=$2 RETURNING id, is_public',
+      [isPublic, req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    res.json({ ok: true, is_public: rows[0].is_public });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/admin/playlists/:id', adminMiddleware, async (req, res) => {
+  try {
+    const { rows } = await query('DELETE FROM playlists WHERE public_id=$1 OR id::text=$1 RETURNING id', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // ===== ADMIN YETKİ SİSTEMİ =====

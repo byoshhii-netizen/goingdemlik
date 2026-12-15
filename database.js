@@ -366,7 +366,11 @@ async function initDb() {
       ('vmb_founder', 'VMB Kurucusu'),
       ('vmb_image_url', '/vmb-emblem.svg'),
       ('vmb_files', '[]'),
-      ('photo_song_clip_seconds', '30')
+      ('photo_song_clip_seconds', '30'),
+      ('book_page_char_limit', '1800'),
+      ('book_page_image_weight', '600'),
+      ('book_line_height', '1.85'),
+      ('book_letter_spacing', '0')
     ON CONFLICT (key) DO NOTHING;
     DELETE FROM settings WHERE key='auth_required';
     UPDATE settings SET value='#121212' WHERE key='background_color' AND value='#2596be';
