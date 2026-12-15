@@ -1488,6 +1488,9 @@ async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted INTEGER DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_mentions INTEGER DEFAULT 1;
     -- Yalnizca sahibine gorunen konu: yetkili bir konuyu silmeden gorunurlukten kaldirabilir.
+    -- Kullanicinin kendi ana sayfa bolum sirasi (kayitta "neler ilgini cekiyor"
+    -- adiminda secilir). Bos ise sitenin varsayilan sirasi kullanilir.
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS homepage_sections TEXT DEFAULT '';
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS owner_only INTEGER DEFAULT 0;
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS banner_fit TEXT DEFAULT 'cover';
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS images TEXT DEFAULT '[]';

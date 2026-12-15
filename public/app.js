@@ -3094,7 +3094,7 @@ async function renderRealsFeed(app, initialId = null) {
       return;
     }
     stopSong();
-    const audio = trackMediaAudio(new Audio(absolute));
+    const audio = trackMediaAudio(createSongMedia(absolute, { audio_url: absolute }));
     audio.preload = 'auto';
     activeRealsAudio = audio;
     let start = Math.max(0, Number(el.dataset.songStart) || 0);
@@ -4732,6 +4732,140 @@ document.addEventListener('click', e => {
   if (mobNewReals) { if (currentUser) showNewVideoModal(null, true); else navigate('/giris'); }
 });
 
+/* ===== Kisisel ana sayfa sirasi ("neler ilgini cekiyor") =====
+   Kayit sirasinda sorulur, kullanicinin ana sayfasindaki bolum sirasini belirler.
+   Yetkili bu ozelligi kapatabilir: kapaliyken kayitta sorulmaz ve daha once
+   secim yapmis kullanicilarda da uygulanmaz, herkes varsayilan ana sayfayi gorur. */
+const HOMEPAGE_SECTION_CHOICES = [
+  { id: 'konular', label: 'Konular', icon: 'fa-comments', desc: 'Tartışmalar, sorular, sohbet' },
+  { id: 'muzikler', label: 'Müzikler', icon: 'fa-music', desc: 'Şarkılar ve çalma listeleri' },
+  { id: 'kitaplar', label: 'Kitaplar', icon: 'fa-book', desc: 'Okuma ve paylaşımlar' },
+  { id: 'videolar', label: 'Videolar', icon: 'fa-video', desc: 'Uzun videolar' },
+  { id: 'reals', label: 'Reals', icon: 'fa-circle-play', desc: 'Kısa videolar' },
+  { id: 'fotograflar', label: 'Medya', icon: 'fa-images', desc: 'Fotoğraflar ve görseller' },
+  { id: 'gruplar', label: 'Gruplar', icon: 'fa-users', desc: 'Topluluklar' },
+  { id: 'playlistler', label: 'Playlistler', icon: 'fa-list-ul', desc: 'Hazır müzik listeleri' },
+  { id: 'magaza', label: 'Mağaza', icon: 'fa-store', desc: 'Rozetler ve üyelikler' }
+];
+
+function isInterestOnboardingEnabled(settings) {
+  // Ayar hic yazilmamissa acik kabul edilir (varsayilan davranis).
+  return String(settings?.onboarding_interests_enabled ?? '1') !== '0';
+}
+
+function parseUserHomepageSections(value) {
+  if (!value) return null;
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    const trimmed = parsed.trim();
+    if (!trimmed) return null;
+    try { parsed = JSON.parse(trimmed); } catch { return null; }
+  }
+  if (!Array.isArray(parsed)) return null;
+  const valid = parsed
+    .map(item => String(item || '').trim().toLowerCase())
+    .filter(item => HOMEPAGE_SECTION_CHOICES.some(choice => choice.id === item));
+  return valid.length ? valid : null;
+}
+
+// Ana sayfada gosterilecek bolum sirasi: ozellik acik ve kullanicinin kendi
+// secimi varsa o, degilse sitenin varsayilani.
+function resolveHomepageSections(settings, isDesktop) {
+  const siteSections = window.getHomepageSections
+    ? window.getHomepageSections(settings, isDesktop)
+    : (window.normalizeHomepageSections ? window.normalizeHomepageSections(settings?.homepage_sections) : ['konular']);
+  if (!isInterestOnboardingEnabled(settings)) return siteSections;
+  const personal = parseUserHomepageSections(currentUser?.homepage_sections);
+  return personal || siteSections;
+}
+
+async function saveMyHomepageSections(sections) {
+  const result = await api('/me/homepage-sections', {
+    method: 'PUT',
+    body: JSON.stringify({ sections: sections && sections.length ? sections : null })
+  });
+  if (currentUser) currentUser.homepage_sections = result.sections ? JSON.stringify(result.sections) : '';
+  return result.sections || null;
+}
+
+/* Kayit sonrasi ilgi alani adimi. Kullanici en fazla 4 bolumu sirayla secer;
+   secim ana sayfasinin sirasi olur. "Atla" veya "varsayilan" derse site
+   varsayilani kalir. Secimini sonradan Ayarlar > Ana Sayfa'dan degistirebilir. */
+function openInterestOnboarding(settings) {
+  if (!currentUser || !isInterestOnboardingEnabled(settings)) return;
+  const picked = [];
+  const MAX_PICKS = 4;
+
+  const cardHTML = choice => {
+    const order = picked.indexOf(choice.id);
+    const isPicked = order !== -1;
+    return `<button type="button" class="interest-card${isPicked ? ' is-picked' : ''}" data-interest="${choice.id}" aria-pressed="${isPicked}">
+      <span class="interest-rank">${isPicked ? order + 1 : ''}</span>
+      <span class="interest-icon"><i class="fas ${choice.icon}" aria-hidden="true"></i></span>
+      <span class="interest-copy"><strong>${escHtml(choice.label)}</strong><small>${escHtml(choice.desc)}</small></span>
+    </button>`;
+  };
+
+  const render = () => {
+    const grid = document.getElementById('interest-grid');
+    if (grid) grid.innerHTML = HOMEPAGE_SECTION_CHOICES.map(cardHTML).join('');
+    const hint = document.getElementById('interest-hint');
+    if (hint) {
+      hint.textContent = picked.length
+        ? `1. sıradaki bölüm ana sayfanın en üstünde olacak: ${HOMEPAGE_SECTION_CHOICES.find(c => c.id === picked[0])?.label || ''}`
+        : 'En çok ilgini çekenden başlayarak en fazla 4 bölüm seç.';
+    }
+    const saveButton = document.getElementById('interest-save');
+    if (saveButton) saveButton.disabled = !picked.length;
+    grid?.querySelectorAll('[data-interest]').forEach(button => {
+      button.addEventListener('click', () => {
+        const id = button.dataset.interest;
+        const index = picked.indexOf(id);
+        if (index !== -1) picked.splice(index, 1);
+        else if (picked.length < MAX_PICKS) picked.push(id);
+        else { toast(`En fazla ${MAX_PICKS} bölüm seçebilirsin.`); return; }
+        render();
+      });
+    });
+  };
+
+  showModal('Neler ilgini çekiyor?', `
+    <div class="interest-onboarding">
+      <p class="interest-intro">Seçtiğin sıra ana sayfanı belirler: <b>1. seçtiğin bölüm en üstte</b>, sonra 2, 3 ve 4 gelir. Burada seçmediğin bölümler onların altında kalır.</p>
+      <div class="interest-grid" id="interest-grid"></div>
+      <div class="interest-hint" id="interest-hint"></div>
+      <div class="interest-actions">
+        <button type="button" class="btn btn-primary" id="interest-save"><i class="fas fa-check"></i> Ana sayfamı buna göre ayarla</button>
+        <button type="button" class="btn btn-outline" id="interest-default">Varsayılan ana sayfayı kullan</button>
+        <button type="button" class="btn btn-ghost" id="interest-skip">Şimdilik atla</button>
+      </div>
+      <small class="interest-footnote">İstediğin zaman <b>Ayarlar → Ana Sayfa</b> bölümünden değiştirebilir veya varsayılana dönebilirsin.</small>
+    </div>`, 'interest-onboarding-modal', { pauseMedia: false });
+  render();
+
+  document.getElementById('interest-save')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    if (!picked.length) return;
+    button.disabled = true;
+    try {
+      await saveMyHomepageSections(picked);
+      hideModal();
+      toast('Ana sayfan ilgi alanlarına göre ayarlandı.');
+      if (location.pathname === '/') navigate('/', false);
+    } catch (error) { button.disabled = false; toast(error.message || 'Kaydedilemedi', 'error'); }
+  });
+  const useDefault = async () => {
+    try { await saveMyHomepageSections(null); } catch { /* yoksay */ }
+    hideModal();
+    toast('Varsayılan ana sayfa kullanılacak. Ayarlar → Ana Sayfa’dan değiştirebilirsin.');
+  };
+  document.getElementById('interest-default')?.addEventListener('click', useDefault);
+  document.getElementById('interest-skip')?.addEventListener('click', () => {
+    hideModal();
+    toast('Varsayılan ana sayfa gösterilecek. Ayarlar → Ana Sayfa’dan seçebilirsin.');
+  });
+}
+
 async function renderHome(app) {
   document.title = siteName + ' – Topluluk Platformu';
   updatePageMeta(siteName + ' – Topluluk Platformu', 'CigCig, her şeyden, her platformdan özelliği barındıran bir topluluk platformu.', '');
@@ -4758,9 +4892,8 @@ async function renderHome(app) {
     ? window.normalizeHomepageSections(settings.homepage_sections)
     : ['konular'];
   const isDesktop = window.matchMedia('(min-width: 769px)').matches;
-  const sections = window.getHomepageSections
-    ? window.getHomepageSections(settings, isDesktop)
-    : mobileSections;
+  // Kullanicinin kendi sirasi varsa (ve ozellik acikysa) o kullanilir.
+  const sections = resolveHomepageSections(settings, isDesktop);
   configuredMobileCreateAction = mobileCreateActionFromSections(mobileSections);
 
   async function renderForumsSection() {
@@ -11113,7 +11246,7 @@ function pauseRealsForComposer() {
     if (wasReplaying) video.currentTime = 0;
     video.play().catch(() => {});
     if (song?.src) {
-      activeRealsAudio = trackMediaAudio(new Audio(song.src));
+      activeRealsAudio = trackMediaAudio(createSongMedia(song.src, { audio_url: song.src }));
       activeRealsAudio.currentTime = song.time || 0;
       activeRealsAudio.loop = true;
       activeRealsAudio.play().catch(() => {});
@@ -11365,9 +11498,9 @@ async function showNewVideoModal(existing = null, forceReals = false) {
         $('#video-song-start').max = Math.max(0, Math.floor(Number(selectedVideoSong?.duration_seconds || 0) - 30));
         $('#video-song-start').value = Math.min(Number($('#video-song-start').value) || 0, Number($('#video-song-start').max) || 0);
         if (selectedVideoSong?.audio_url) {
-          const probe = new Audio(selectedVideoSong.audio_url);
-          probe.addEventListener('loadedmetadata', () => {
-            $('#video-song-start').max = Math.max(0, Math.floor(probe.duration || 0) - 30);
+          // YouTube sarkisinin suresi <audio> ile okunamaz; probeSongDuration her kaynakta calisir.
+          probeSongDuration(selectedVideoSong, selectedVideoSong.audio_url).then(duration => {
+            $('#video-song-start').max = Math.max(0, Math.floor(duration || 0) - 30);
             $('#video-song-start').dispatchEvent(new Event('input'));
             videoSongDuration.textContent = `${formatVideoSongTime(Math.floor(probe.duration || 0))} toplam`;
           });
@@ -11390,9 +11523,8 @@ async function showNewVideoModal(existing = null, forceReals = false) {
         $('#video-song-player').hidden = false;
         $('#video-song-player').innerHTML = `${selectedVideoSong.cover_url ? `<img src="${escHtml(selectedVideoSong.cover_url)}" alt="" />` : ''}<div><b>${escHtml(selectedVideoSong.title)}</b><small>${escHtml(selectedVideoSong.artist_name || '')}</small></div>`;
         if (selectedVideoSong.audio_url) {
-          const probe = new Audio(selectedVideoSong.audio_url);
-          probe.addEventListener('loadedmetadata', () => {
-            $('#video-song-start').max = Math.max(0, Math.floor(probe.duration || 0) - 30);
+          probeSongDuration(selectedVideoSong, selectedVideoSong.audio_url).then(duration => {
+            $('#video-song-start').max = Math.max(0, Math.floor(duration || 0) - 30);
             $('#video-song-start').value = Math.min(savedVideoSongStart, Number($('#video-song-start').max));
             $('#video-song-start').dispatchEvent(new Event('input'));
             videoSongDuration.textContent = `${formatVideoSongTime(Math.floor(probe.duration || 0))} toplam`;
@@ -13213,6 +13345,7 @@ async function renderSettings(app) {
         <div class="settings-nav-item" data-section="profile-visibility"><i class="fas fa-sliders"></i> Profil Seçenekleri</div>
         <div class="settings-nav-item" data-section="story-visibility"><i class="fas fa-eye-slash"></i> Hikayeleri Gizlediklerim</div>
         <div class="settings-nav-item" data-section="dm-lock"><i class="fas fa-lock"></i> Sohbet Kilidi</div>
+        <div class="settings-nav-item" data-section="homepage"><i class="fas fa-house"></i> Ana Sayfa</div>
         <div class="settings-nav-item" data-section="music"><i class="fas fa-music"></i> Müzik</div>
         <div class="settings-nav-item" data-section="notifications"><i class="fas fa-bell"></i> Bildirimler</div>
         <div class="settings-nav-item" data-section="app"><i class="fas fa-mobile-screen-button"></i> Uygulama</div>
@@ -13395,6 +13528,76 @@ async function togglePushNotifications(button) {
 
 async function renderSettingsSection(section) {
   const el = $('#settings-content'); if (!el) return;
+  if (section === 'homepage') {
+    let publicSettings = {};
+    try { publicSettings = await api('/settings/public'); } catch { /* varsayilanla devam */ }
+    if (!isInterestOnboardingEnabled(publicSettings)) {
+      el.innerHTML = `<section class="card">
+        <div class="card-header"><span><i class="fas fa-house" aria-hidden="true"></i> Ana Sayfa</span></div>
+        <div class="card-body"><p class="settings-help">Ana sayfa bölümlerini şu anda ${escHtml(siteName)} belirliyor; kişisel sıralama kapalı.</p></div>
+      </section>`;
+      return;
+    }
+    const picked = parseUserHomepageSections(currentUser?.homepage_sections) || [];
+    const renderCards = () => {
+      const grid = document.getElementById('settings-interest-grid');
+      if (!grid) return;
+      grid.innerHTML = HOMEPAGE_SECTION_CHOICES.map(choice => {
+        const order = picked.indexOf(choice.id);
+        const isPicked = order !== -1;
+        return `<button type="button" class="interest-card${isPicked ? ' is-picked' : ''}" data-interest="${choice.id}" aria-pressed="${isPicked}">
+          <span class="interest-rank">${isPicked ? order + 1 : ''}</span>
+          <span class="interest-icon"><i class="fas ${choice.icon}" aria-hidden="true"></i></span>
+          <span class="interest-copy"><strong>${escHtml(choice.label)}</strong><small>${escHtml(choice.desc)}</small></span>
+        </button>`;
+      }).join('');
+      const status = document.getElementById('settings-interest-status');
+      if (status) {
+        status.textContent = picked.length
+          ? `Ana sayfanın sırası: ${picked.map(id => HOMEPAGE_SECTION_CHOICES.find(c => c.id === id)?.label || id).join(' → ')}`
+          : `Şu anda ${escHtml(siteName)} varsayılan ana sayfası gösteriliyor.`;
+      }
+      grid.querySelectorAll('[data-interest]').forEach(button => {
+        button.addEventListener('click', () => {
+          const id = button.dataset.interest;
+          const index = picked.indexOf(id);
+          if (index !== -1) picked.splice(index, 1);
+          else if (picked.length < 4) picked.push(id);
+          else { toast('En fazla 4 bölüm seçebilirsin.'); return; }
+          renderCards();
+        });
+      });
+    };
+    el.innerHTML = `<section class="card">
+      <div class="card-header"><span><i class="fas fa-house" aria-hidden="true"></i> Ana Sayfa</span></div>
+      <div class="card-body">
+        <p class="settings-help">Seçtiğin sıra ana sayfanı belirler: 1. seçtiğin bölüm en üstte olur, sonra 2, 3 ve 4 gelir. Seçmediğin bölümler altta kalır. En fazla 4 bölüm seçebilirsin.</p>
+        <div class="interest-grid" id="settings-interest-grid"></div>
+        <div class="interest-hint" id="settings-interest-status"></div>
+        <div class="interest-actions">
+          <button type="button" class="btn btn-primary" id="settings-interest-save"><i class="fas fa-check"></i> Kaydet</button>
+          <button type="button" class="btn btn-outline" id="settings-interest-default">Varsayılana dön</button>
+        </div>
+      </div>
+    </section>`;
+    renderCards();
+    document.getElementById('settings-interest-save')?.addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await saveMyHomepageSections(picked);
+        toast(picked.length ? 'Ana sayfa sıran kaydedildi.' : 'Varsayılan ana sayfaya dönüldü.');
+      } catch (error) { toast(error.message || 'Kaydedilemedi', 'error'); }
+      button.disabled = false;
+    });
+    document.getElementById('settings-interest-default')?.addEventListener('click', async () => {
+      picked.length = 0;
+      try { await saveMyHomepageSections(null); toast('Varsayılan ana sayfaya dönüldü.'); }
+      catch (error) { toast(error.message || 'Kaydedilemedi', 'error'); }
+      renderCards();
+    });
+    return;
+  }
   if (section === 'music') {
     const on = isMusicYouTubeEnabled();
     el.innerHTML = `<section class="card">
@@ -15152,6 +15355,11 @@ function renderLogin(app) {
       localStorage.setItem('token', currentToken);
       updateNavUI(); toast('Hoş geldiniz, ' + currentUser.username + '!');
       navigate(returnTo); showPendingWarning();
+      // Yeni kullaniciya ana sayfasini sekillendiren ilgi alani adimini goster.
+      try {
+        const publicSettings = await api('/settings/public').catch(() => ({}));
+        if (isInterestOnboardingEnabled(publicSettings)) setTimeout(() => openInterestOnboarding(publicSettings), 400);
+      } catch { /* adim gosterilemezse kayit yine de tamamlanmis olur */ }
     } catch (e) { $('#login-error').textContent = e.message; }
   };
 
@@ -15360,6 +15568,11 @@ function renderRegister(app) {
       localStorage.setItem('token', currentToken);
       updateNavUI(); toast('Hoş geldiniz, ' + currentUser.username + '!');
       navigate(returnTo); showPendingWarning();
+      // Yeni kullaniciya ana sayfasini sekillendiren ilgi alani adimini goster.
+      try {
+        const publicSettings = await api('/settings/public').catch(() => ({}));
+        if (isInterestOnboardingEnabled(publicSettings)) setTimeout(() => openInterestOnboarding(publicSettings), 400);
+      } catch { /* adim gosterilemezse kayit yine de tamamlanmis olur */ }
     } catch (e) { $('#reg-error').textContent = e.message; }
   };
 
@@ -19521,7 +19734,8 @@ function showDmSongPicker(onSelect) {
       }
       stopPreview();
       previewButton = preview;
-      const player = new Audio(preview.dataset.previewUrl);
+      // YouTube sarkisi da onizlenebilsin: <audio> bir YouTube baglantisini acamaz.
+      const player = createSongMedia(preview.dataset.previewUrl, { audio_url: preview.dataset.previewUrl });
       previewAudio = player;
       player.addEventListener('loadedmetadata', () => {
         player.dataset.previewEnd = String(Math.min(50, player.duration));
@@ -19583,8 +19797,10 @@ function showDmSongClipPicker(song, onSelect) {
     }
   };
   if (song.audio_url) {
-    audio = new Audio(song.audio_url);
+    audio = createSongMedia(song.audio_url, song);
     audio.preload = 'metadata';
+    // YouTube'da sure ancak ayri bir olcumle gelir; gelince loadedmetadata tetiklenir.
+    if (audio.youtubeId) probeSongDuration(song, song.audio_url).then(seconds => audio.setProbedDuration?.(seconds));
     audio.addEventListener('loadedmetadata', () => {
       if (!Number.isFinite(audio.duration)) {
         durationLabel.textContent = 'Müziğin süresi okunamadı.';
@@ -19680,7 +19896,7 @@ function playSharedMessageSong(button) {
   const start = Math.max(0, Number(button.dataset.startSeconds) || 0);
   const continuation = button.closest('.dm-shared-song')?.nextElementSibling;
   if (continuation?.classList.contains('dm-shared-song-continue')) continuation.hidden = true;
-  audio = new Audio(button.dataset.audioUrl);
+  audio = createSongMedia(button.dataset.audioUrl, { audio_url: button.dataset.audioUrl });
   audio.dataset.clipStart = String(start);
   audio.dataset.clipFinished = 'false';
   audio.preload = 'metadata';
@@ -22654,7 +22870,15 @@ function ensureYtShared() {
           }
           else if (event.data === State.PAUSED) { adapter._paused = true; adapter._emit('pause'); }
           else if (event.data === State.BUFFERING) { adapter._fireMeta(); }
-          else if (event.data === State.ENDED) { adapter._paused = true; adapter.ended = true; adapter._clearAutoRetry?.(); adapter._stopPoll(); adapter._emit('timeupdate'); adapter._emit('ended'); }
+          else if (event.data === State.ENDED) {
+            // loop: <audio> gibi davran, basa sarip devam et.
+            if (adapter.loop) {
+              try { __ytShared.player.seekTo(0, true); __ytShared.player.playVideo(); } catch { /* yoksay */ }
+              adapter._emit('timeupdate');
+              return;
+            }
+            adapter._paused = true; adapter.ended = true; adapter._clearAutoRetry?.(); adapter._stopPoll(); adapter._emit('timeupdate'); adapter._emit('ended');
+          }
         },
         onError: () => {
           const adapter = __ytShared.active;
@@ -22698,6 +22922,69 @@ function prewarmYouTubePlayer() {
   __ytPrewarmed = true;
   try { ensureYtShared(); } catch { /* yoksay */ }
 }
+const __ytDurationCache = new Map();
+function probeYouTubeDuration(youtubeId) {
+  if (!youtubeId) return Promise.resolve(0);
+  if (__ytDurationCache.has(youtubeId)) return Promise.resolve(__ytDurationCache.get(youtubeId));
+  return ensureYouTubeApi().then(YT => new Promise(resolve => {
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-10000px;top:0;width:200px;height:120px;opacity:0;pointer-events:none;z-index:-1';
+    const mount = document.createElement('div');
+    host.appendChild(mount);
+    document.body.appendChild(host);
+    let settled = false;
+    let player = null;
+    let poll = null;
+    const finish = seconds => {
+      if (settled) return;
+      settled = true;
+      if (poll) clearInterval(poll);
+      __ytDurationCache.set(youtubeId, seconds);
+      try { player?.destroy(); } catch { /* yoksay */ }
+      host.remove();
+      resolve(seconds);
+    };
+    try {
+      player = new YT.Player(mount, {
+        height: '120', width: '200', host: 'https://www.youtube.com',
+        videoId: youtubeId,
+        playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0, mute: 1, origin: location.origin },
+        events: {
+          onReady: () => {
+            try { player.mute(); } catch { /* yoksay */ }
+            let tries = 0;
+            poll = setInterval(() => {
+              let duration = 0;
+              try { duration = player.getDuration() || 0; } catch { duration = 0; }
+              if (duration > 0 || ++tries > 24) finish(Math.floor(duration));
+            }, 250);
+          },
+          onError: () => finish(0)
+        }
+      });
+    } catch { finish(0); }
+    setTimeout(() => finish(0), 9000);
+  })).catch(() => 0);
+}
+
+// Sarkinin suresini saniye olarak dondurur; kaynak ne olursa olsun calisir.
+function probeSongDuration(song, url) {
+  const youtubeId = song?.youtube_id
+    || parseYouTubeIdFromUrl(song?.audio_url || '')
+    || parseYouTubeIdFromUrl(url || '');
+  if (youtubeId) return probeYouTubeDuration(youtubeId);
+  const source = url || song?.audio_url || '';
+  if (!source) return Promise.resolve(0);
+  return new Promise(resolve => {
+    const probe = new Audio(source);
+    probe.preload = 'metadata';
+    probe.addEventListener('loadedmetadata', () => resolve(Math.floor(probe.duration) || 0), { once: true });
+    probe.addEventListener('error', () => resolve(0), { once: true });
+    try { probe.load(); } catch { resolve(0); }
+    setTimeout(() => resolve(Math.floor(probe.duration) || 0), 8000);
+  });
+}
+
 function createYouTubeAudio(youtubeId) {
   __ytPrewarmed = true;
   const shared = ensureYtShared();
@@ -22705,7 +22992,7 @@ function createYouTubeAudio(youtubeId) {
     youtubeId,
     src: 'https://www.youtube.com/watch?v=' + youtubeId,
     _paused: true, ended: false, _vol: getMediaVolume(), _metaFired: false,
-    _wantPlay: false, _everStarted: false, _needsUnmute: false, _playIntentAt: 0, _retryTimers: null, _listeners: {}, dataset: {},
+    _wantPlay: false, _everStarted: false, _needsUnmute: false, _playIntentAt: 0, _retryTimers: null, _probedDuration: 0, _listeners: {}, dataset: {},
     _isActive() { return shared.active === this; },
     // Sessiz başlat: tarayıcılar "muted autoplay"e kullanıcı hareketi olmadan da izin verir.
     // Oynamaya başlayınca (PLAYING) sesi geri açıyoruz — ses kesintisi anlıktır.
@@ -22773,13 +23060,38 @@ function createYouTubeAudio(youtubeId) {
     },
     pause() { this._wantPlay = false; this._clearAutoRetry(); if (shared.ready && shared.player && this._isActive()) { try { shared.player.pauseVideo(); } catch {} } },
     get paused() { return this._paused; },
-    get duration() { try { return (this._isActive() && shared.player?.getDuration) ? (shared.player.getDuration() || 0) : 0; } catch { return 0; } },
+    get duration() {
+      try {
+        const live = (this._isActive() && shared.player?.getDuration) ? (shared.player.getDuration() || 0) : 0;
+        return live || this._probedDuration || 0;
+      } catch { return this._probedDuration || 0; }
+    },
+    // Sure ayri bir gizli oynaticiyla olculduyse buradan bildirilir; boylece
+    // loadedmetadata bekleyen ortak kod (kesit secimi, sure etiketi) calisir.
+    setProbedDuration(seconds) {
+      const value = Math.floor(Number(seconds) || 0);
+      if (value <= 0) return;
+      this._probedDuration = value;
+      if (!this._metaFired) { this._metaFired = true; this._emit('loadedmetadata'); }
+    },
     get currentTime() { try { return (this._isActive() && shared.player?.getCurrentTime) ? (shared.player.getCurrentTime() || 0) : 0; } catch { return 0; } },
     set currentTime(value) { try { if (shared.ready && shared.player && this._isActive()) shared.player.seekTo(Number(value) || 0, true); } catch {} },
     get volume() { return this._vol; },
     set volume(value) { this._vol = Math.min(1, Math.max(0, Number(value) || 0)); try { if (shared.ready && shared.player && this._isActive()) shared.player.setVolume(Math.round(this._vol * 100)); } catch {} },
     get muted() { return this._vol === 0; },
-    set muted(flag) { try { if (shared.player && this._isActive()) flag ? shared.player.mute() : shared.player.unMute(); } catch {} }
+    set muted(flag) { try { if (shared.player && this._isActive()) flag ? shared.player.mute() : shared.player.unMute(); } catch {} },
+    // ---- <audio> uyumlulugu ----
+    // Uygulamadaki ortak kod sarkilari HTMLAudioElement gibi kullaniyor.
+    // Bu uyeler olmazsa YouTube sarkilari her onizleme ekraninda hata veriyor.
+    loop: false,
+    preload: 'metadata',
+    get currentSrc() { return this.src; },
+    // YouTube'da ayri bir "yukle" adimi yok: video zaten cue edilmis durumda.
+    load() { /* islem gerekmez */ },
+    removeAttribute(name) { if (name === 'src') { try { this.pause(); } catch { /* yoksay */ } } },
+    setAttribute() { /* islem gerekmez */ },
+    // 4 = HAVE_ENOUGH_DATA. Sure okunabiliyorsa metadata hazir demektir.
+    get readyState() { return this.duration > 0 ? 4 : 0; }
   };
   if (shared.active && shared.active !== adapter) { try { shared.active._clearAutoRetry?.(); } catch {} }
   shared.active = adapter;
@@ -24262,7 +24574,7 @@ async function loadStoriesBar(container) {
         $('#story-delete')?.addEventListener('click', async () => { if (!await CigCigDialogs.confirm('Bu hikaye silinsin mi?')) return; try { await api('/stories/' + storyKey, { method: 'DELETE' }); hideModal(); toast('Hikaye silindi'); loadStoriesBar(container); } catch (error) { toast(error.message, 'error'); } });
         $('#story-like')?.addEventListener('click', async () => { if (!currentUser) return toast('Beğenmek için giriş yapın.', 'error'); try { const result = await api('/stories/' + storyKey + '/like', { method: 'POST' }); story.liked = result.liked; story.like_count = result.like_count; render(); } catch (error) { toast(error.message, 'error'); } });
         if (story.song_audio_url) {
-          activeStoryAudio = trackMediaAudio(new Audio(story.song_audio_url));
+          activeStoryAudio = trackMediaAudio(createSongMedia(story.song_audio_url, { audio_url: story.song_audio_url, youtube_id: story.song_youtube_id }));
           const storyAudio = activeStoryAudio;
           const storySongButton = $('#story-song-play');
           limitMediaAudioClip(storyAudio, Number(story.song_start_seconds) || 0, () => {
@@ -24453,7 +24765,8 @@ function showStoryUploadModal() {
       updateStorySongWaveform();
       return;
     }
-    storyComposerAudio = trackMediaAudio(new Audio(audioUrl));
+    storyComposerAudio = trackMediaAudio(createSongMedia(audioUrl, song));
+    if (storyComposerAudio.youtubeId) probeSongDuration(song, audioUrl).then(seconds => storyComposerAudio.setProbedDuration?.(seconds));
     storyComposerAudio.preload = 'metadata';
     storyComposerAudio.addEventListener('loadedmetadata', () => {
       const maxStart = Math.max(0, Math.floor(storyComposerAudio.duration - 30));
@@ -25071,7 +25384,7 @@ async function renderStoryRoute(app, storyId) {
     $('#story-route-edit')?.addEventListener('click', () => showStoryEditModal(story, () => renderStoryRoute(app, storyId)));
     $('#story-route-delete')?.addEventListener('click', async () => { if (!await CigCigDialogs.confirm('Bu hikaye silinsin mi?')) return; await api('/stories/' + (story.public_id || story.id), { method: 'DELETE' }); toast('Hikaye silindi'); navigate('/fotograflar'); });
     if (story.song_audio_url) {
-      activeStoryAudio = trackMediaAudio(new Audio(story.song_audio_url));
+      activeStoryAudio = trackMediaAudio(createSongMedia(story.song_audio_url, { audio_url: story.song_audio_url, youtube_id: story.song_youtube_id }));
       const routeAudio = activeStoryAudio;
       limitMediaAudioClip(routeAudio, Number(story.song_start_seconds) || 0, () => {
         if (activeStoryAudio === routeAudio) {
@@ -25189,8 +25502,8 @@ async function renderMediaExplore(app) {
 
     const sentinel = document.createElement('div');
     sentinel.className = 'media-explore-sentinel';
-    sentinel.innerHTML = '<div class="media-explore-sentinel-spinner spinner" aria-hidden="true"></div>'
-      + '<button type="button" class="btn btn-outline btn-sm media-explore-more">Daha fazla göster</button>';
+    // Dugme yok: icerik kaydirdikca kendiliginden yuklenir.
+    sentinel.innerHTML = '<div class="media-explore-sentinel-spinner spinner" aria-hidden="true"></div>';
 
     const hasMoreMedia = () => Object.values(mediaSources).some(source => source.hasMore);
 
@@ -25284,13 +25597,28 @@ async function renderMediaExplore(app) {
     if ('IntersectionObserver' in window) {
       mediaExploreObserver = new IntersectionObserver(entries => {
         if (!feed.isConnected) { mediaExploreObserver.disconnect(); return; }
-        if (entries.some(entry => entry.isIntersecting)) loadNextMediaPage();
+        if (entries.some(entry => entry.isIntersecting)) fillViewport();
       }, { rootMargin: '800px 0px' });
     }
-    const moreButton = sentinel.querySelector('.media-explore-more');
-    moreButton.addEventListener('click', () => loadNextMediaPage());
-    // Otomatik yükleme varsa düğme gizlenir; yoksa elle yüklemek için kalır.
-    if (mediaExploreObserver) moreButton.hidden = true;
+    // Gozlemci ya da kaydirma: her durumda kendiliginden yuklenir, dugme yok.
+    // Ekran dolana kadar ard arda sayfa cek; boylece "hepsi burada" hissi olur.
+    const fillViewport = async () => {
+      let guard = 0;
+      while (hasMoreMedia() && !sentinel.hidden && guard++ < 40) {
+        const box = sentinel.getBoundingClientRect();
+        if (box.top > window.innerHeight + 600) break;
+        const loaded = await loadNextMediaPage();
+        if (!loaded) break;
+      }
+    };
+    const onScrollLoadMore = () => {
+      if (!feed.isConnected) { window.removeEventListener('scroll', onScrollLoadMore); return; }
+      if (!hasMoreMedia() || loadingMediaPage) return;
+      const box = sentinel.getBoundingClientRect();
+      if (box.top <= window.innerHeight + 800) fillViewport();
+    };
+    // Gozlemci bazi tarayicilarda gec tetiklenebiliyor; kaydirma ikinci guvenlik agi.
+    window.addEventListener('scroll', onScrollLoadMore, { passive: true });
     const loadHashtagResults = async tag => {
       const requestId = ++hashtagSearchRequestId;
       // Hashtag sonuçları akışın yerini alır; arama temizlenince akış yeniden kurulur.
@@ -26232,7 +26560,7 @@ function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed }
       return;
     }
     stop();
-    const audio=trackMediaAudio(new Audio(songButton.dataset.audio));
+    const audio=trackMediaAudio(createSongMedia(songButton.dataset.audio, { audio_url: songButton.dataset.audio }));
     audio.preload='auto';
     audio.muted=!soundEnabled;
     audio.volume=getMediaVolume();
@@ -26463,7 +26791,8 @@ async function showPhotoEditModal(photoId, returnPath = '/fotograflar') {
         if (song?.audio_url) {
           songAudio.src = song.audio_url;
           songAudio.load();
-          const probe = new Audio(song.audio_url);
+          const probe = createSongMedia(song.audio_url, song);
+          if (probe.youtubeId) probeSongDuration(song, song.audio_url).then(seconds => probe.setProbedDuration?.(seconds));
           probe.addEventListener('loadedmetadata', () => {
             if (songInput.value !== String(song.id)) return;
             songStart.max = String(Math.max(0, Math.floor(probe.duration) - 30));
@@ -26501,7 +26830,8 @@ async function showPhotoEditModal(photoId, returnPath = '/fotograflar') {
       if (selectedPhotoSong.audio_url) {
         songAudio.src = selectedPhotoSong.audio_url;
         songAudio.load();
-        const probe = new Audio(selectedPhotoSong.audio_url);
+        const probe = createSongMedia(selectedPhotoSong.audio_url, selectedPhotoSong);
+        if (probe.youtubeId) probeSongDuration(selectedPhotoSong, selectedPhotoSong.audio_url).then(seconds => probe.setProbedDuration?.(seconds));
         probe.addEventListener('loadedmetadata', () => {
           if (songInput.value !== selectedSongId) return;
           songStart.max = String(Math.max(0, Math.floor(probe.duration) - 30));
@@ -26757,12 +27087,12 @@ function showPhotoUploadModal() {
           previewPlayer.src = selectedSong.audio_url;
           previewPlayer.onended = () => { previewBtn.innerHTML = '<i class="fas fa-play"></i>'; };
           previewPlayer.load();
-          const probe = new Audio(selectedSong.audio_url);
-          probe.addEventListener('loadedmetadata', () => {
-            start.max = Math.max(0, Math.floor(probe.duration) - 30);
+          probeSongDuration(selectedSong, selectedSong.audio_url).then(duration => {
+            if (!duration) return;
+            start.max = Math.max(0, Math.floor(duration) - 30);
             if (savedDraft?.songId && String(savedDraft.songId) === String(selectedSong.id)) start.value = Math.min(savedSongStart, Number(start.max));
             start.dispatchEvent(new Event('input'));
-            durationLabel.textContent = `${formatPhotoSongTime(Math.floor(probe.duration))} toplam`;
+            durationLabel.textContent = `${formatPhotoSongTime(Math.floor(duration))} toplam`;
           });
           updatePreviewUi();
         } else {
@@ -26786,12 +27116,12 @@ function showPhotoUploadModal() {
         start.dispatchEvent(new Event('input'));
         if (selectedSong.audio_url) {
           previewPlayer.src = selectedSong.audio_url;
-          const probe = new Audio(selectedSong.audio_url);
-          probe.addEventListener('loadedmetadata', () => {
-            start.max = Math.max(0, Math.floor(probe.duration) - 30);
+          probeSongDuration(selectedSong, selectedSong.audio_url).then(duration => {
+            if (!duration) return;
+            start.max = Math.max(0, Math.floor(duration) - 30);
             start.value = Math.min(savedSongStart, Number(start.max));
             start.dispatchEvent(new Event('input'));
-            durationLabel.textContent = `${formatPhotoSongTime(Math.floor(probe.duration))} toplam`;
+            durationLabel.textContent = `${formatPhotoSongTime(Math.floor(duration))} toplam`;
           });
         }
         $('#photo-song-player').hidden = false;
@@ -27394,7 +27724,7 @@ function showAddSongsModal(plId, existingSongs, onAdded) {
             untrackMediaAudio(activePlaylistPreviewAudio);
             if (activePlaylistPreviewButton) activePlaylistPreviewButton.innerHTML = '<i class="fas fa-play"></i>';
           }
-          const audio = trackMediaAudio(new Audio(audioUrl));
+          const audio = trackMediaAudio(createSongMedia(audioUrl, s));
           activePlaylistPreviewAudio = audio;
           activePlaylistPreviewButton = button;
           button.innerHTML = '<i class="fas fa-pause"></i>';
@@ -27653,8 +27983,17 @@ async function renderStore(app) {
       .store-badge-sale { position:absolute; top:12px; right:12px; background:#ef4444; color:#fff; font-size:11px; font-weight:700; padding:3px 9px; border-radius:20px; letter-spacing:.5px; }
       .store-card-icon { font-size:36px; color:#fff; margin-bottom:10px; filter:drop-shadow(0 2px 8px rgba(0,0,0,0.3)); }
       .store-red-tick { display:inline-grid;width:46px;height:46px;place-items:center; }
-      .store-red-tick img { width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 3px 10px rgba(0,0,0,.3)); }
+      .store-red-tick img { width:100%;height:100%;object-fit:contain; }
       .store-red-tick-mini { width:15px;height:15px;object-fit:contain;vertical-align:-2px; }
+      /* Rozet kirmizi, kartin ust alani da kirmizi: tik kayboluyordu.
+         Beyaz disk zemin koyunca rozet net okunuyor. Yalnizca kirmizi baslikta. */
+      .store-card-header .store-red-tick {
+        background:#fff; border-radius:50%; padding:5px; box-sizing:content-box;
+        box-shadow:0 6px 18px rgba(0,0,0,.35);
+      }
+      .store-card-header .store-red-tick-mini {
+        background:#fff; border-radius:50%; padding:1px; box-sizing:content-box;
+      }
       .store-card-type { font-size:22px; font-weight:800; color:#fff; margin-bottom:8px; text-shadow:0 1px 3px rgba(0,0,0,0.3); }
       .store-card-price-row { display:flex; align-items:center; justify-content:center; gap:10px; margin-bottom:6px; }
       .store-price-old { font-size:14px; color:rgba(255,255,255,0.65); text-decoration:line-through; }

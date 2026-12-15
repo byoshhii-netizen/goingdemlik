@@ -1090,8 +1090,21 @@ async function renderHomepageSections(main) {
       </div>
     </div>`;
 
+  const interestsOn = String(settings.onboarding_interests_enabled ?? '1') !== '0';
   main.innerHTML = `
     <div class="adm-section-header"><div class="adm-section-title"><div class="icon-pill"><i class="fas fa-th-large"></i></div> Ana Sayfa Bölümleri</div></div>
+    <div class="card" style="padding:14px;margin-bottom:18px">
+      <label class="checkbox-label" style="display:flex;align-items:flex-start;gap:12px;cursor:pointer;margin:0">
+        <input type="checkbox" id="hp-interests-enabled" ${interestsOn ? 'checked' : ''} style="margin-top:3px" />
+        <span>
+          <strong>Kayıtta "neler ilgini çekiyor" adımı</strong>
+          <small style="display:block;color:var(--text2);margin-top:3px">
+            Açıkken yeni kayıt olanlara ilgi alanları sorulur; seçtikleri sıra (1, 2, 3, 4) kendi ana sayfalarının bölüm sırası olur ve Ayarlar → Ana Sayfa'dan değiştirebilirler.
+            Kapatınca kayıtta sorulmaz ve daha önce seçim yapmış kullanıcılarda da uygulanmaz — herkes yukarıdaki varsayılan ana sayfayı görür (seçimleri silinmez).
+          </small>
+        </span>
+      </label>
+    </div>
     <div style="font-size:13px;color:var(--text-muted);margin-bottom:10px">Her ekran türü için bölümleri ayrı seçip yukarı/aşağı taşıma butonlarıyla sıralayın.</div>
     <div class="adm-section-header"><div class="adm-section-title">Telefon</div><button class="btn btn-primary" id="hp-save-mobile">Telefon ayarını kaydet</button></div>
     ${renderSectionList('hp-mobile-sections-list', currentArr)}
@@ -1107,6 +1120,20 @@ async function renderHomepageSections(main) {
       ${renderSectionList('hp-desktop-sections-list', desktopCurrentArr)}
     </div>
   `;
+
+  document.getElementById('hp-interests-enabled')?.addEventListener('change', async event => {
+    const input = event.currentTarget;
+    const value = input.checked ? '1' : '0';
+    input.disabled = true;
+    try {
+      await adminApi('/settings', { method: 'POST', body: JSON.stringify({ key: 'onboarding_interests_enabled', value }) });
+      toast(input.checked ? 'Kayıtta ilgi alanı adımı açıldı' : 'Kayıtta ilgi alanı adımı kapatıldı; herkes varsayılan ana sayfayı görecek');
+    } catch (error) {
+      input.checked = !input.checked;
+      toast(error.message, 'error');
+    }
+    input.disabled = false;
+  });
 
   const saveSectionList = async (listId, settingKey) => {
     const list = document.getElementById(listId);

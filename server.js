@@ -11309,7 +11309,7 @@ app.post('/api/admin/settings', adminMiddleware, async (req, res) => {
   const { key } = req.body;
   let { value } = req.body;
   if (!key) return res.status(400).json({ error: 'Key zorunlu' });
-  if (['level_system_enabled', 'badge_system_enabled', 'beta_mode_enabled', 'other_songs_enabled', 'reals_maintenance_enabled', 'reals_in_media_enabled', 'mobile_home_auth_required', 'reals_fully_disabled'].includes(key)) {
+  if (['level_system_enabled', 'badge_system_enabled', 'beta_mode_enabled', 'other_songs_enabled', 'reals_maintenance_enabled', 'reals_in_media_enabled', 'mobile_home_auth_required', 'reals_fully_disabled', 'onboarding_interests_enabled'].includes(key)) {
     if (!['0', '1', 0, 1, true, false].includes(value)) {
       return res.status(400).json({ error: 'Özellik durumu 0 veya 1 olmalı' });
     }
@@ -12958,6 +12958,30 @@ app.get('/api/admin/my-perms', authMiddleware, async (req, res) => {
 });
 
 // ===== SITE AYARLARI (logo vb.) =====
+// ===== KISISEL ANA SAYFA SIRASI =====
+// Kayitta sorulan "neler ilgini cekiyor" adiminda secilen sira burada saklanir.
+const HOMEPAGE_SECTION_IDS = ['konular', 'kitaplar', 'gruplar', 'muzikler', 'playlistler', 'magaza', 'reals', 'videolar', 'fotograflar'];
+
+app.put('/api/me/homepage-sections', authMiddleware, async (req, res) => {
+  try {
+    const raw = req.body?.sections;
+    // null/bos dizi => varsayilana don
+    if (raw === null || raw === undefined || (Array.isArray(raw) && raw.length === 0)) {
+      await query("UPDATE users SET homepage_sections='' WHERE id=$1", [req.user.id]);
+      return res.json({ ok: true, sections: null });
+    }
+    if (!Array.isArray(raw)) return res.status(400).json({ error: 'sections bir dizi olmalı' });
+    const seen = new Set();
+    const sections = raw
+      .map(item => String(item || '').trim().toLowerCase())
+      .filter(item => HOMEPAGE_SECTION_IDS.includes(item) && !seen.has(item) && seen.add(item))
+      .slice(0, HOMEPAGE_SECTION_IDS.length);
+    if (!sections.length) return res.status(400).json({ error: 'Geçerli bölüm seçilmedi' });
+    await query('UPDATE users SET homepage_sections=$1 WHERE id=$2', [JSON.stringify(sections), req.user.id]);
+    res.json({ ok: true, sections });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/settings/public', async (req, res) => {
   const keys = [
     'site_name','site_description','primary_color','background_color','dark_theme_style','light_primary_color','light_background_color',
@@ -12966,7 +12990,7 @@ app.get('/api/settings/public', async (req, res) => {
     'photo_song_clip_seconds','music_page_tagline','level_system_enabled','badge_system_enabled','other_songs_enabled','beta_mode_enabled','newspaper_left_quote','newspaper_right_quote','newspaper_author',
     'newspaper_flag_url','newspaper_background_url','loading_screen_title','loading_screen_tagline','loading_screen_status','default_avatar_url','default_avatar_size',
     'dm_wallpaper_enabled','dm_wallpaper_url','dm_wallpaper_opacity','dm_wallpaper_size','dm_wallpaper_tint',
-    'nsfw_protection_enabled','nsfw_blur_enabled'
+    'nsfw_protection_enabled','nsfw_blur_enabled','onboarding_interests_enabled'
   ];
   const { rows } = await query('SELECT key, value FROM settings WHERE key = ANY($1)', [keys]);
   const obj = {};
