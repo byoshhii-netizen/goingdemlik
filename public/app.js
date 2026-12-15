@@ -4452,8 +4452,18 @@ async function loadNotifCount() {
     const badge = $('#nav-notif-badge');
     if (!badge) return;
     const mobileBadge = $('#mobile-notif-badge');
-    if (data.count > 0) { badge.style.display = ''; badge.textContent = data.count > 9 ? '9+' : data.count; if (mobileBadge) { mobileBadge.style.display = ''; mobileBadge.textContent = data.count > 9 ? '9+' : data.count; } }
-    else { badge.style.display = 'none'; if (mobileBadge) mobileBadge.style.display = 'none'; }
+    // style.display = '' satir ici stili kaldirir; mobil rozetin CSS'inde
+    // display:none oldugu icin rozet yine gizli kaliyordu. Acik deger veriyoruz.
+    if (data.count > 0) {
+      const label = data.count > 9 ? '9+' : String(data.count);
+      badge.style.display = 'inline-flex';
+      badge.textContent = label;
+      if (mobileBadge) { mobileBadge.style.display = 'inline-flex'; mobileBadge.textContent = label; }
+    }
+    else {
+      badge.style.display = 'none'; badge.textContent = '';
+      if (mobileBadge) { mobileBadge.style.display = 'none'; mobileBadge.textContent = ''; }
+    }
     const friends = await api('/friends').catch(() => []);
     const pendingCount = friends.filter(friend => friend.status === 'pending' && String(friend.addressee_id) === String(currentUser.id)).length;
     ['#nav-friends-badge', '#mobile-friends-badge', '#mob-friends-badge', '#dm-friends-badge'].forEach(selector => { const dot = $(selector); if (dot) dot.style.display = pendingCount ? 'inline-block' : 'none'; });
@@ -4537,8 +4547,8 @@ async function openNotifDropdown() {
       api('/follow-requests').catch(() => [])
     ]);
     await api('/notifications/read-all', { method: 'POST' });
-    const badge = $('#nav-notif-badge'); if (badge) badge.style.display = 'none';
-    const mobileBadge = $('#mobile-notif-badge'); if (mobileBadge) mobileBadge.style.display = 'none';
+    const badge = $('#nav-notif-badge'); if (badge) { badge.style.display = 'none'; badge.textContent = ''; }
+    const mobileBadge = $('#mobile-notif-badge'); if (mobileBadge) { mobileBadge.style.display = 'none'; mobileBadge.textContent = ''; }
     if (!notifs.length) {
       dd.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:13px"><i class="fas fa-bell-slash" style="font-size:24px;margin-bottom:8px;display:block"></i>Bildirim yok</div>';
       return;
@@ -4775,6 +4785,9 @@ function resolveHomepageSections(settings, isDesktop) {
     ? window.getHomepageSections(settings, isDesktop)
     : (window.normalizeHomepageSections ? window.normalizeHomepageSections(settings?.homepage_sections) : ['konular']);
   if (!isInterestOnboardingEnabled(settings)) return siteSections;
+  // Hizli kayitta bu alana sitenin varsayilani kopyalaniyor; onu kisisel secim
+  // saymiyoruz, yoksa kullanici site varsayilani degisince eski sirada kalirdi.
+  if (Number(currentUser?.homepage_sections_custom) !== 1) return siteSections;
   const personal = parseUserHomepageSections(currentUser?.homepage_sections);
   return personal || siteSections;
 }
@@ -4784,7 +4797,10 @@ async function saveMyHomepageSections(sections) {
     method: 'PUT',
     body: JSON.stringify({ sections: sections && sections.length ? sections : null })
   });
-  if (currentUser) currentUser.homepage_sections = result.sections ? JSON.stringify(result.sections) : '';
+  if (currentUser) {
+    currentUser.homepage_sections = result.sections ? JSON.stringify(result.sections) : '';
+    currentUser.homepage_sections_custom = result.sections ? 1 : 0;
+  }
   return result.sections || null;
 }
 
@@ -13538,7 +13554,9 @@ async function renderSettingsSection(section) {
       </section>`;
       return;
     }
-    const picked = parseUserHomepageSections(currentUser?.homepage_sections) || [];
+    const picked = (Number(currentUser?.homepage_sections_custom) === 1
+      ? parseUserHomepageSections(currentUser?.homepage_sections)
+      : null) || [];
     const renderCards = () => {
       const grid = document.getElementById('settings-interest-grid');
       if (!grid) return;
@@ -20904,8 +20922,8 @@ async function renderNotifications(app) {
       api('/follow-requests').catch(() => [])
     ]);
     await api('/notifications/read-all', { method: 'POST' });
-    const badge = $('#nav-notif-badge'); if (badge) badge.style.display = 'none';
-    const mobileBadge = $('#mobile-notif-badge'); if (mobileBadge) mobileBadge.style.display = 'none';
+    const badge = $('#nav-notif-badge'); if (badge) { badge.style.display = 'none'; badge.textContent = ''; }
+    const mobileBadge = $('#mobile-notif-badge'); if (mobileBadge) { mobileBadge.style.display = 'none'; mobileBadge.textContent = ''; }
     const list = $('#notif-page-list');
     if (!notifs || !notifs.length) {
       list.innerHTML = '<div class="empty-state"><i class="fas fa-bell-slash"></i><p>Bildirim yok</p></div>';

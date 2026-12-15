@@ -6004,6 +6004,7 @@ async function renderAdminSongs(main) {
       <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-music"></i></div> Müzikler <span style="font-size:13px;font-weight:400;color:var(--text2)">(${songs.length})</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-outline" id="songs-reset-recs" type="button" title="Çok dinlenenler listesini herkes için sıfırla"><i class="fas fa-rotate-left"></i> Önerilen müzikleri sıfırla</button>
+        <button class="btn btn-outline" id="songs-restore-plays" type="button" title="Sıfırlamadan önceki dinlenme sayılarını geri yükle"><i class="fas fa-clock-rotate-left"></i> Dinlenmeleri geri al</button>
         <select id="song-category-filter" aria-label="Müzik kategorisi" style="width:auto;min-width:190px">
           <option value="all">Tüm müzikler</option><option value="own">Kendi şarkısı</option><option value="other">Başkasının şarkısı</option>
         </select>
@@ -6018,9 +6019,56 @@ async function renderAdminSongs(main) {
         </table>
       </div>
     </div>`;
+  // Sifirlamadan onceki dinlenme sayilarini geri yukle.
+  document.getElementById('songs-restore-plays')?.addEventListener('click', async () => {
+    let backups = [];
+    try { backups = await adminApi('/songs/play-count-backups'); }
+    catch (error) { return toast(error.message, 'error'); }
+    if (!backups.length) {
+      showModal('Dinlenmeleri geri al', '<p style="padding:10px;color:var(--text2)">Henüz bir sıfırlama yapılmamış, geri yüklenecek yedek yok.</p>');
+      return;
+    }
+    showModal('Dinlenmeleri geri al', `
+      <p class="settings-help" style="margin-bottom:12px;color:var(--text2);font-size:13px">
+        Bir yedeği seçtiğinde tüm şarkıların dinlenme sayacı o andaki haline döner.
+        Yedekten sonra biriken dinlenmeler bu işlemle kaybolur.
+      </p>
+      <div class="table-wrap" style="max-height:48vh;overflow:auto">
+        <table>
+          <thead><tr><th>Tarih</th><th>Yetkili</th><th>Şarkı</th><th>Toplam dinlenme</th><th>Durum</th><th></th></tr></thead>
+          <tbody>
+            ${backups.map(b => `<tr>
+              <td style="font-size:12px">${formatDate(b.created_at)}</td>
+              <td style="font-size:12px;color:var(--text2)">${escHtml(b.created_by || '—')}</td>
+              <td style="font-size:12px">${b.song_count || 0}</td>
+              <td style="font-size:12px">${b.total_plays || 0}</td>
+              <td>${b.restored_at
+                ? `<span class="badge badge-gray">${formatDate(b.restored_at)} geri alındı</span>`
+                : (b.view_events_saved > 0
+                    ? '<span class="badge badge-green">Tam yedek</span>'
+                    : '<span class="badge badge-orange">Yalnızca sayaçlar</span>')}</td>
+              <td><button class="btn btn-primary btn-xs adm-restore-plays" data-id="${b.id}"><i class="fas fa-rotate-left"></i> Geri yükle</button></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`);
+    document.querySelectorAll('.adm-restore-plays').forEach(button => {
+      button.addEventListener('click', async () => {
+        if (!await CigCigDialogs.confirm('Tüm şarkıların dinlenme sayacı bu yedekteki haline dönecek. Devam edilsin mi?')) return;
+        button.disabled = true;
+        try {
+          const result = await adminApi(`/songs/play-count-backups/${button.dataset.id}/restore`, { method: 'POST' });
+          hideModal();
+          toast(`${result.songs_restored || 0} şarkının dinlenmesi geri yüklendi`);
+          loadSection('songs');
+        } catch (error) { button.disabled = false; toast(error.message, 'error'); }
+      });
+    });
+  });
+
   document.getElementById('songs-reset-recs')?.addEventListener('click', async () => {
     const confirmed = await CigCigDialogs.confirm(
-      'Tüm şarkıların dinlenme sayacı sıfırlanacak ve "çok dinlenenler" listesi herkes için baştan oluşacak. Kullanıcıların kişisel dinleme geçmişi silinmez. Devam edilsin mi?'
+      'Tüm şarkıların dinlenme sayacı sıfırlanacak ve "çok dinlenenler" listesi herkes için baştan oluşacak. Önceki sayılar yedeklenir; "Dinlenmeleri geri al" ile geri dönebilirsin. Kullanıcıların kişisel dinleme geçmişi silinmez. Devam edilsin mi?'
     );
     if (!confirmed) return;
     const button = document.getElementById('songs-reset-recs');
@@ -6029,7 +6077,7 @@ async function renderAdminSongs(main) {
     button.innerHTML = '<div class="spinner" style="width:14px;height:14px"></div> Sıfırlanıyor';
     try {
       const result = await adminApi('/songs/reset-recommendations', { method: 'POST' });
-      toast(`${result.songs_reset || 0} şarkının sayacı sıfırlandı`);
+      toast(`${result.songs_reset || 0} şarkının sayacı sıfırlandı — "Dinlenmeleri geri al" ile dönebilirsin`);
       loadSection('songs');
     } catch (error) {
       toast(error.message, 'error');

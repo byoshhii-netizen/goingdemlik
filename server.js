@@ -6631,17 +6631,53 @@ app.post('/api/group/:slug/upload', authMiddleware, upload.single('image'), asyn
 });
 
 // ===== TAKIP =====
+// Ayar sik okunacagi icin kisa sureli onbellek.
+let __blockNewAccountsCache = { value: false, at: 0 };
+async function isBlockNewAccountsEnabled() {
+  if (Date.now() - __blockNewAccountsCache.at < 30000) return __blockNewAccountsCache.value;
+  try {
+    const { rows } = await query("SELECT value FROM settings WHERE key='block_new_accounts'");
+    __blockNewAccountsCache = { value: rows[0]?.value === '1', at: Date.now() };
+  } catch { __blockNewAccountsCache = { value: false, at: Date.now() }; }
+  return __blockNewAccountsCache.value;
+}
+
+/* "Yeni Hesap Koruması": blockerId birini engellediyse, o kisinin kayit IP'siyle
+   ENGELDEN SONRA acilmis hesaplar da ayni engeli gorur. Boylece engellenen kisi
+   yeni hesap acip mesaj atamaz. Donen kayit gercek engel kaydinin kopyasidir;
+   cagiranlar icin normal bir engelden farksizdir. */
+async function getIpSiblingBlock(blockerId, suspectId) {
+  if (!blockerId || !suspectId || String(blockerId) === String(suspectId)) return null;
+  if (!(await isBlockNewAccountsEnabled())) return null;
+  const { rows } = await query(`
+    SELECT b.blocker_id, b.blocked_id, b.hide_until, b.fake_profile, b.created_at
+    FROM blocks b
+    JOIN users blocked_user ON blocked_user.id = b.blocked_id
+    JOIN users suspect ON suspect.id = $2
+    WHERE b.blocker_id = $1
+      AND b.blocked_id <> $2
+      AND COALESCE(blocked_user.ip,'') <> ''
+      AND blocked_user.ip = COALESCE(suspect.ip,'')
+      AND suspect.created_at >= b.created_at
+    ORDER BY b.created_at DESC
+    LIMIT 1`, [blockerId, suspectId]);
+  return rows[0] || null;
+}
+
 async function getBlockBetween(firstId, secondId) {
   const { rows } = await query(`SELECT blocker_id,blocked_id,hide_until,fake_profile,created_at
     FROM blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)
     ORDER BY created_at DESC LIMIT 1`, [firstId, secondId]);
-  return rows[0] || null;
+  if (rows[0]) return rows[0];
+  // Dogrudan engel yoksa, iki yon icin de yeni hesap korumasina bak.
+  return (await getIpSiblingBlock(firstId, secondId)) || (await getIpSiblingBlock(secondId, firstId));
 }
 
 async function getBlockForViewer(viewerId, ownerId) {
   const { rows } = await query(`SELECT blocker_id,blocked_id,hide_until,fake_profile,created_at
     FROM blocks WHERE blocker_id=$1 AND blocked_id=$2`, [ownerId, viewerId]);
-  return rows[0] || null;
+  if (rows[0]) return rows[0];
+  return await getIpSiblingBlock(ownerId, viewerId);
 }
 
 // Yönlü engel: blockerId, blockedId'yi engellemiş mi? (tek yön)
@@ -6649,7 +6685,8 @@ async function getBlockForViewer(viewerId, ownerId) {
 // açık uyarı görmemeli, engelleyen taraf ise "engeli kaldır" görür.
 async function directedBlock(blockerId, blockedId) {
   const { rows } = await query('SELECT 1 FROM blocks WHERE blocker_id=$1 AND blocked_id=$2 LIMIT 1', [blockerId, blockedId]);
-  return rows.length > 0;
+  if (rows.length > 0) return true;
+  return !!(await getIpSiblingBlock(blockerId, blockedId));
 }
 
 async function blockHidesContent(viewerId, ownerId) {
@@ -11323,6 +11360,7 @@ app.post('/api/admin/settings', adminMiddleware, async (req, res) => {
   }
   // NSFW koruması
   if (String(key).startsWith('nsfw_')) nsfwSettingsCache = null;
+  if (key === 'block_new_accounts') __blockNewAccountsCache = { value: false, at: 0 };
   if (key === 'nsfw_protection_enabled' || key === 'nsfw_blur_enabled') value = boolValue(value) ? '1' : '0';
   if (key === 'nsfw_threshold') {
     const number = Number(value);
@@ -12642,15 +12680,93 @@ app.put('/api/playlists/:id/reorder', authMiddleware, async (req, res) => {
 // Bu uç o sayaçları sıfırlar, böylece liste herkes için baştan oluşur.
 // Kullanıcıların kişisel dinleme geçmişi (user_song_plays) KORUNUR: şifre
 // kurtarmadaki "son dinlediğin şarkı" adımı ve "En çok dinlediklerim" ona bağlı.
+// Cok fazla goruntulenme kaydi varsa yedeklemek yerine yalnizca sayaclari
+// yedekleriz; geri alma yine calisir, sadece haftalik olaylar geri gelmez.
+const SONG_VIEW_EVENT_BACKUP_LIMIT = 200000;
+
 app.post('/api/admin/songs/reset-recommendations', adminMiddleware, async (req, res) => {
   try {
+    // 1) Once yedek al: geri alinabilsin.
+    const { rows: backupRows } = await query(
+      'INSERT INTO song_play_count_backups (created_by) VALUES ($1) RETURNING id',
+      [req.adminUser?.username || '']
+    );
+    const backupId = backupRows[0].id;
+    const saved = await query(
+      'INSERT INTO song_play_count_backup_items (backup_id, song_id, play_count) SELECT $1, id, COALESCE(play_count,0) FROM songs',
+      [backupId]
+    );
+    const { rows: totals } = await query('SELECT COALESCE(SUM(COALESCE(play_count,0)),0)::bigint AS total FROM songs');
+
+    const { rows: eventCountRows } = await query("SELECT COUNT(*)::int AS count FROM content_view_events WHERE content_type='song'");
+    const eventCount = eventCountRows[0]?.count || 0;
+    let savedEvents = 0;
+    if (eventCount > 0 && eventCount <= SONG_VIEW_EVENT_BACKUP_LIMIT) {
+      const copied = await query(
+        `INSERT INTO song_view_event_backup_items (backup_id, content_id, user_id, ip, user_agent, viewed_at)
+         SELECT $1, content_id, user_id, ip, user_agent, viewed_at
+         FROM content_view_events WHERE content_type='song'`,
+        [backupId]
+      );
+      savedEvents = copied.rowCount || 0;
+    }
+    await query(
+      'UPDATE song_play_count_backups SET song_count=$1, total_plays=$2, view_events_saved=$3 WHERE id=$4',
+      [saved.rowCount || 0, totals[0]?.total || 0, savedEvents, backupId]
+    );
+
+    // 2) Sifirla.
     const resetCount = await query('UPDATE songs SET play_count = 0 WHERE play_count <> 0');
     const resetWeekly = await query("DELETE FROM content_view_events WHERE content_type = 'song'");
+    await logAction(req.adminUser.username, 'reset_song_recommendations', String(backupId), JSON.stringify({ backupId, songs: resetCount.rowCount || 0 }), getIp(req));
     res.json({
       ok: true,
+      backup_id: backupId,
       songs_reset: resetCount.rowCount || 0,
-      view_events_cleared: resetWeekly.rowCount || 0
+      view_events_cleared: resetWeekly.rowCount || 0,
+      view_events_restorable: savedEvents
     });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Alinan yedekler: yetkili hangisine donecegini secebilsin.
+app.get('/api/admin/songs/play-count-backups', adminMiddleware, async (req, res) => {
+  try {
+    const { rows } = await query(`
+      SELECT id, created_at, created_by, song_count, total_plays, view_events_saved, restored_at
+      FROM song_play_count_backups
+      ORDER BY created_at DESC
+      LIMIT 50`);
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Sifirlamayi geri al: sayaclar yedekteki haline doner.
+app.post('/api/admin/songs/play-count-backups/:id/restore', adminMiddleware, async (req, res) => {
+  try {
+    if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Geçersiz yedek' });
+    const { rows: backup } = await query('SELECT * FROM song_play_count_backups WHERE id=$1', [req.params.id]);
+    if (!backup.length) return res.status(404).json({ error: 'Yedek bulunamadı' });
+    const restored = await query(
+      `UPDATE songs s SET play_count = i.play_count
+       FROM song_play_count_backup_items i
+       WHERE i.backup_id = $1 AND i.song_id = s.id`,
+      [req.params.id]
+    );
+    let restoredEvents = 0;
+    if ((backup[0].view_events_saved || 0) > 0) {
+      await query("DELETE FROM content_view_events WHERE content_type='song'");
+      const copied = await query(
+        `INSERT INTO content_view_events (content_type, content_id, user_id, ip, user_agent, viewed_at)
+         SELECT 'song', content_id, user_id, ip, user_agent, viewed_at
+         FROM song_view_event_backup_items WHERE backup_id=$1`,
+        [req.params.id]
+      );
+      restoredEvents = copied.rowCount || 0;
+    }
+    await query('UPDATE song_play_count_backups SET restored_at=NOW() WHERE id=$1', [req.params.id]);
+    await logAction(req.adminUser.username, 'restore_song_play_counts', String(req.params.id), JSON.stringify({ backupId: req.params.id, songs: restored.rowCount || 0 }), getIp(req));
+    res.json({ ok: true, songs_restored: restored.rowCount || 0, view_events_restored: restoredEvents });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -12967,7 +13083,7 @@ app.put('/api/me/homepage-sections', authMiddleware, async (req, res) => {
     const raw = req.body?.sections;
     // null/bos dizi => varsayilana don
     if (raw === null || raw === undefined || (Array.isArray(raw) && raw.length === 0)) {
-      await query("UPDATE users SET homepage_sections='' WHERE id=$1", [req.user.id]);
+      await query("UPDATE users SET homepage_sections='', homepage_sections_custom=0 WHERE id=$1", [req.user.id]);
       return res.json({ ok: true, sections: null });
     }
     if (!Array.isArray(raw)) return res.status(400).json({ error: 'sections bir dizi olmalı' });
@@ -12977,7 +13093,7 @@ app.put('/api/me/homepage-sections', authMiddleware, async (req, res) => {
       .filter(item => HOMEPAGE_SECTION_IDS.includes(item) && !seen.has(item) && seen.add(item))
       .slice(0, HOMEPAGE_SECTION_IDS.length);
     if (!sections.length) return res.status(400).json({ error: 'Geçerli bölüm seçilmedi' });
-    await query('UPDATE users SET homepage_sections=$1 WHERE id=$2', [JSON.stringify(sections), req.user.id]);
+    await query('UPDATE users SET homepage_sections=$1, homepage_sections_custom=1 WHERE id=$2', [JSON.stringify(sections), req.user.id]);
     res.json({ ok: true, sections });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

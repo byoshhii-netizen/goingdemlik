@@ -1487,10 +1487,40 @@ async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS delete_requested_at TIMESTAMP;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted INTEGER DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_mentions INTEGER DEFAULT 1;
+    -- Kullanici ana sayfa sirasini KENDI mi secti? Hizli kayitta bu alana sitenin
+    -- varsayilani kopyalaniyor; onu kisisel secim saymamak icin ayri bayrak tutuyoruz.
+    -- "Onerilen muzikleri sifirla" oncesi dinlenme sayaclarinin yedegi.
+    -- Yetkili sifirlamayi geri alabilsin diye tutulur.
+    CREATE TABLE IF NOT EXISTS song_play_count_backups (
+      id BIGSERIAL PRIMARY KEY,
+      created_at TIMESTAMP DEFAULT NOW(),
+      created_by TEXT DEFAULT '',
+      song_count INTEGER DEFAULT 0,
+      total_plays BIGINT DEFAULT 0,
+      view_events_saved INTEGER DEFAULT 0,
+      restored_at TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS song_play_count_backup_items (
+      backup_id BIGINT NOT NULL REFERENCES song_play_count_backups(id) ON DELETE CASCADE,
+      song_id BIGINT NOT NULL,
+      play_count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (backup_id, song_id)
+    );
+    CREATE TABLE IF NOT EXISTS song_view_event_backup_items (
+      id BIGSERIAL PRIMARY KEY,
+      backup_id BIGINT NOT NULL REFERENCES song_play_count_backups(id) ON DELETE CASCADE,
+      content_id BIGINT NOT NULL,
+      user_id BIGINT,
+      ip TEXT NOT NULL DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      viewed_at TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_song_view_event_backup_backup ON song_view_event_backup_items(backup_id);
+
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS homepage_sections_custom INTEGER DEFAULT 0;
+    -- "Yeni Hesap Korumasi" ayni IP'li hesaplari arar; indeks olmadan yavas kalir.
+    CREATE INDEX IF NOT EXISTS idx_users_ip ON users(ip) WHERE ip <> '';
     -- Yalnizca sahibine gorunen konu: yetkili bir konuyu silmeden gorunurlukten kaldirabilir.
-    -- Kullanicinin kendi ana sayfa bolum sirasi (kayitta "neler ilgini cekiyor"
-    -- adiminda secilir). Bos ise sitenin varsayilan sirasi kullanilir.
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS homepage_sections TEXT DEFAULT '';
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS owner_only INTEGER DEFAULT 0;
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS banner_fit TEXT DEFAULT 'cover';
     ALTER TABLE forums ADD COLUMN IF NOT EXISTS images TEXT DEFAULT '[]';

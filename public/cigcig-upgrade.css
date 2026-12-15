@@ -1620,3 +1620,21 @@ a[hidden] { display: none !important; }
   .interest-grid { grid-template-columns: 1fr; }
   .interest-copy small { white-space: normal; }
 }
+
+/* ===================================================================
+   Telefonda bildirim rozeti görünmüyordu: JS rozeti gösterirken
+   style.display = '' yapıyor, bu satır içi stili kaldırınca
+   style.css'teki "#mobile-notif-badge { display:none }" geri devreye
+   giriyordu. İçi doluysa her durumda görünsün.
+   =================================================================== */
+/* !important YOK: JS rozeti gizlerken satır içi display:none yazıyor,
+   onu ezersek okunmuş bildirimden sonra rozet ekranda kalırdı. Kimlik +
+   sözde sınıf zaten style.css'teki kuraldan daha güçlü. */
+#mobile-notif-badge:not(:empty),
+#nav-notif-badge:not(:empty) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#mobile-notif-badge:empty,
+#nav-notif-badge:empty { display: none; }
