@@ -22556,13 +22556,14 @@ function ensureYtShared() {
             // Oynatıcı sessiz (muted) başlar; çalmaya başlayınca sesi kullanıcı seviyesine getir.
             // Çalan medyayı açmak autoplay politikasına takılmaz.
             adapter._needsUnmute = false;
+            adapter._clearAutoRetry?.();
             try { __ytShared.player.unMute(); } catch {}
             try { __ytShared.player.setVolume(Math.round(adapter._vol * 100)); } catch {}
             adapter._fireMeta(); adapter._emit('play'); adapter._startPoll();
           }
           else if (event.data === State.PAUSED) { adapter._paused = true; adapter._emit('pause'); }
           else if (event.data === State.BUFFERING) { adapter._fireMeta(); }
-          else if (event.data === State.ENDED) { adapter._paused = true; adapter.ended = true; adapter._stopPoll(); adapter._emit('timeupdate'); adapter._emit('ended'); }
+          else if (event.data === State.ENDED) { adapter._paused = true; adapter.ended = true; adapter._clearAutoRetry?.(); adapter._stopPoll(); adapter._emit('timeupdate'); adapter._emit('ended'); }
         },
         onError: () => {
           const adapter = __ytShared.active;
@@ -22613,13 +22614,48 @@ function createYouTubeAudio(youtubeId) {
     youtubeId,
     src: 'https://www.youtube.com/watch?v=' + youtubeId,
     _paused: true, ended: false, _vol: getMediaVolume(), _metaFired: false,
-    _wantPlay: false, _everStarted: false, _needsUnmute: false, _playIntentAt: 0, _listeners: {}, dataset: {},
+    _wantPlay: false, _everStarted: false, _needsUnmute: false, _playIntentAt: 0, _retryTimers: null, _listeners: {}, dataset: {},
     _isActive() { return shared.active === this; },
     // Sessiz başlat: tarayıcılar "muted autoplay"e kullanıcı hareketi olmadan da izin verir.
     // Oynamaya başlayınca (PLAYING) sesi geri açıyoruz — ses kesintisi anlıktır.
+    // Tarayici, kullanici hareketi disinda sesli oynatmayi engeller. Hareket SIRASINDAYSAK
+    // (sarkiya yeni tiklandi) dogrudan sesli baslatiriz; degilsek (siradaki sarkiya kendi
+    // geciyoruz) sessiz baslatip PLAYING gelince sesi aciyoruz.
     _startAutoplay() {
-      try { shared.player.mute(); } catch {}
-      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; this._needsUnmute = true; } catch {}
+      let hasActivation = false;
+      try { hasActivation = !!navigator.userActivation?.isActive; } catch { hasActivation = false; }
+      try {
+        if (hasActivation) {
+          shared.player.unMute();
+          shared.player.setVolume(Math.round(this._vol * 100));
+          this._needsUnmute = false;
+        } else {
+          shared.player.mute();
+          this._needsUnmute = true;
+        }
+      } catch { /* yoksay */ }
+      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; } catch { /* yoksay */ }
+      this._scheduleAutoRetry();
+    },
+    // Oynat komutu iframe'e postMessage ile gittigi icin kullanici hareketi
+    // iframe'e tasinmaz ve ilk komut sessizce dusebilir. Burasi, kullanicinin
+    // ekrana ikinci kez dokunmasini beklemeden "oynat"a tekrar basan sistem:
+    // artan araliklarla birkac kez dener, calmaya baslayinca kendini durdurur.
+    _scheduleAutoRetry() {
+      this._clearAutoRetry();
+      const delays = [250, 600, 1100, 1800, 2800, 4000];
+      this._retryTimers = delays.map(delay => setTimeout(() => {
+        if (!this._isActive() || !this._wantPlay || this.ended || !this._paused) return;
+        if (!shared.ready || !shared.player) return;
+        let state = -1;
+        try { state = shared.player.getPlayerState?.() ?? -1; } catch { state = -1; }
+        // 1 = PLAYING, 3 = BUFFERING: komut zaten islemde, ustune basma.
+        if (state === 1 || state === 3) return;
+        try { shared.player.playVideo(); } catch { /* yoksay */ }
+      }, delay));
+    },
+    _clearAutoRetry() {
+      if (this._retryTimers) { this._retryTimers.forEach(clearTimeout); this._retryTimers = null; }
     },
     _emit(ev) { (this._listeners[ev] || []).forEach(fn => { try { fn({ type: ev, target: this }); } catch {} }); },
     addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
@@ -22641,10 +22677,10 @@ function createYouTubeAudio(youtubeId) {
         return Promise.resolve();
       }
       if (!this._everStarted) { this._startAutoplay(); }
-      else { try { shared.player.playVideo(); } catch {} }
+      else { try { shared.player.playVideo(); } catch {} this._scheduleAutoRetry(); }
       return Promise.resolve();
     },
-    pause() { this._wantPlay = false; if (shared.ready && shared.player && this._isActive()) { try { shared.player.pauseVideo(); } catch {} } },
+    pause() { this._wantPlay = false; this._clearAutoRetry(); if (shared.ready && shared.player && this._isActive()) { try { shared.player.pauseVideo(); } catch {} } },
     get paused() { return this._paused; },
     get duration() { try { return (this._isActive() && shared.player?.getDuration) ? (shared.player.getDuration() || 0) : 0; } catch { return 0; } },
     get currentTime() { try { return (this._isActive() && shared.player?.getCurrentTime) ? (shared.player.getCurrentTime() || 0) : 0; } catch { return 0; } },
@@ -22654,6 +22690,7 @@ function createYouTubeAudio(youtubeId) {
     get muted() { return this._vol === 0; },
     set muted(flag) { try { if (shared.player && this._isActive()) flag ? shared.player.mute() : shared.player.unMute(); } catch {} }
   };
+  if (shared.active && shared.active !== adapter) { try { shared.active._clearAutoRetry?.(); } catch {} }
   shared.active = adapter;
   if (shared.ready && shared.player) adapter._onReady();
   return adapter;
