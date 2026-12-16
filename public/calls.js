@@ -21,8 +21,22 @@
     : `<span class="cgc-avatar cgc-avatar-ph ${cls}">${esc(String(user?.nickname || user?.username || '?').charAt(0).toLocaleUpperCase('tr-TR'))}</span>`;
   const nameOf = user => user?.nickname || user?.username || 'Kullanıcı';
 
+  // Ses efekti (ses filtresi) yetkisi. Yonetim panelindeki
+  // "call_voice_effects_scope" ayari belirler:
+  //   founder  -> yalnizca Kurucu hesabinda gorunur (varsayilan)
+  //   everyone -> herkeste gorunur
+  //   off      -> hic kimsede gorunmez
+  function voiceEffectsAllowed() {
+    const scope = String(window.callVoiceEffectsScope || 'founder').toLowerCase();
+    if (scope === 'off') return false;
+    if (scope === 'everyone') return true;
+    try { return Boolean(window.currentUser?.is_founder ?? currentUser?.is_founder); }
+    catch { return false; }
+  }
+
   let socket = null;
   let call = null; // aktif arama durumu
+  let lastRenderKey = null; // ekranin yapisal imzasi: degismediyse yeniden cizilmez
   let incoming = null; // çalan arama
   let ringer = null;
 
@@ -183,7 +197,7 @@
     if (!Ctx) return;
     call.effect = effectId;
     try { localStorage.setItem('cigcig_call_effect', effectId); } catch { /* yoksay */ }
-    if (effectId === 'none' && !call.effectCtx) { renderCall(); return; }
+    if (effectId === 'none' && !call.effectCtx) { syncCallChrome(); return; }
     if (!call.effectCtx) {
       call.effectCtx = new Ctx();
       call.effectSource = call.effectCtx.createMediaStreamSource(call.rawStream);
@@ -203,12 +217,14 @@
     const { output, extra } = buildEffectChain(call.effectCtx, call.effectSource, effectId);
     output.connect(call.effectDest);
     call.effectNodes = extra;
-    renderCall();
+    // Yalnizca dugme durumlari guncellenir: ekran yeniden cizilirse acik olan
+    // efekt listesi kapanir ve arama ekrani bir an "gidip gelir".
+    syncCallChrome();
   }
 
   function renderEffectSheet() {
     const root = document.getElementById('cgc-root');
-    if (!root || !call) return;
+    if (!root || !call || !voiceEffectsAllowed()) return;
     const existing = root.querySelector('.cgc-fx-sheet');
     if (existing) { existing.remove(); return; }
     const sheet = document.createElement('div');
@@ -284,18 +300,84 @@
       <div class="cgc-controls">
         <button type="button" class="cgc-round is-ghost${call.speaker ? ' is-on' : ''}" data-act="speaker" aria-label="Hoparlör" ${call.canPickSpeaker ? '' : 'hidden'}><i class="fas fa-volume-high"></i></button>
         <button type="button" class="cgc-round is-ghost${call.muted ? ' is-on' : ''}" data-act="mute" aria-label="${call.muted ? 'Mikrofonu aç' : 'Sessize al'}"><i class="fas fa-microphone${call.muted ? '-slash' : ''}"></i></button>
-        <button type="button" class="cgc-round is-ghost${call.effect && call.effect !== 'none' ? ' is-on' : ''}" data-act="fx" aria-label="Ses efekti"><i class="fas fa-wand-magic-sparkles"></i></button>
+        ${voiceEffectsAllowed() ? `<button type="button" class="cgc-round is-ghost${call.effect && call.effect !== 'none' ? ' is-on' : ''}" data-act="fx" aria-label="Ses efekti"><i class="fas fa-wand-magic-sparkles"></i></button>` : ''}
         <button type="button" class="cgc-round is-decline" data-act="hangup" aria-label="Aramayı bitir"><i class="fas fa-phone-slash"></i></button>
       </div>
     </section>
     <button type="button" class="cgc-pill${call.minimized ? ' is-visible' : ''}" data-act="restore" aria-label="Aramaya dön"><i class="fas fa-phone"></i><span>${esc(title)}</span><b data-status-pill></b></button>`;
-    root.querySelector('[data-act="minimize"]').addEventListener('click', () => { call.minimized = true; renderCall(); });
-    root.querySelector('[data-act="restore"]').addEventListener('click', () => { call.minimized = false; renderCall(); });
+    root.querySelector('[data-act="minimize"]').addEventListener('click', () => { call.minimized = true; syncCallChrome(); });
+    root.querySelector('[data-act="restore"]').addEventListener('click', () => { call.minimized = false; syncCallChrome(); });
     root.querySelector('[data-act="mute"]').addEventListener('click', toggleMute);
     root.querySelector('[data-act="hangup"]').addEventListener('click', () => hangup());
     root.querySelector('[data-act="speaker"]')?.addEventListener('click', toggleSpeaker);
     root.querySelector('[data-act="fx"]')?.addEventListener('click', renderEffectSheet);
+    lastRenderKey = callStructureKey();
     updateStatus();
+  }
+
+  // Ekranin yapisal imzasi. Yalnizca bu degisince (katilimci girip cikinca,
+  // arama turu degisince) tum ekran yeniden cizilir.
+  function callStructureKey() {
+    if (!call) return '';
+    return [call.type, [...call.peers.keys()].sort().join(','), call.remoteUser?.id || '', call.groupName || ''].join('|');
+  }
+
+  // Dugmeleri, durum siniflarini ve efekt listesini yerinde gunceller:
+  // innerHTML yeniden yazilmadigi icin ekran gidip gelmez.
+  function syncCallChrome() {
+    const root = document.getElementById('cgc-root');
+    const screen = root?.querySelector('.cgc-active');
+    if (!root || !call || !screen) return;
+    screen.classList.toggle('is-minimized', !!call.minimized);
+    root.querySelector('.cgc-pill')?.classList.toggle('is-visible', !!call.minimized);
+    const mute = root.querySelector('[data-act="mute"]');
+    if (mute) {
+      mute.classList.toggle('is-on', !!call.muted);
+      mute.setAttribute('aria-label', call.muted ? 'Mikrofonu aç' : 'Sessize al');
+      const icon = mute.querySelector('i');
+      if (icon) icon.className = `fas fa-microphone${call.muted ? '-slash' : ''}`;
+    }
+    const speaker = root.querySelector('[data-act="speaker"]');
+    if (speaker) {
+      speaker.hidden = !call.canPickSpeaker;
+      speaker.classList.toggle('is-on', !!call.speaker);
+    }
+    const fx = root.querySelector('[data-act="fx"]');
+    if (fx) fx.classList.toggle('is-on', !!(call.effect && call.effect !== 'none'));
+    root.querySelectorAll('.cgc-fx-sheet [data-fx]').forEach(button => {
+      button.classList.toggle('is-on', (call.effect || 'none') === button.dataset.fx);
+    });
+    const meTile = root.querySelector('.cgc-tile.is-me');
+    if (meTile) {
+      meTile.classList.toggle('is-muted', !!call.muted);
+      const mark = meTile.querySelector('.cgc-tile-mute');
+      if (call.muted && !mark) meTile.insertAdjacentHTML('beforeend', '<i class="fas fa-microphone-slash cgc-tile-mute"></i>');
+      if (!call.muted && mark) mark.remove();
+    }
+    // Secici yerine dataset karsilastirmasi: socket kimligi secicide kacis gerektirebilir.
+    root.querySelectorAll('.cgc-tile[data-peer]').forEach(tile => {
+      const peer = call.peers.get(tile.dataset.peer);
+      if (!peer) return;
+      tile.classList.toggle('is-speaking', !!peer.speaking);
+      tile.classList.toggle('is-muted', !!peer.muted);
+      const mark = tile.querySelector('.cgc-tile-mute');
+      if (peer.muted && !mark) tile.insertAdjacentHTML('beforeend', '<i class="fas fa-microphone-slash cgc-tile-mute"></i>');
+      if (!peer.muted && mark) mark.remove();
+    });
+    const pulse = root.querySelector('.cgc-hero .cgc-pulse');
+    if (pulse) {
+      pulse.classList.toggle('is-connected', !!call.connectedAt);
+      if (call.type === 'direct') pulse.classList.toggle('is-speaking', !![...call.peers.values()][0]?.speaking);
+    }
+    updateStatus();
+  }
+
+  // Yapisal bir degisiklik yoksa yerinde guncelle; yoksa bir kez yeniden ciz.
+  function refreshCall() {
+    if (!call) return;
+    const root = document.getElementById('cgc-root');
+    if (!root?.querySelector('.cgc-active') || callStructureKey() !== lastRenderKey) renderCall();
+    else syncCallChrome();
   }
 
   function statusText() {
@@ -346,7 +428,7 @@
       if (pc.connectionState === 'failed') {
         try { pc.restartIce(); } catch { /* yoksay */ }
       }
-      renderCall();
+      refreshCall();
     };
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'disconnected') {
@@ -582,7 +664,7 @@
     call.stream.getAudioTracks().forEach(track => { track.enabled = !call.muted; });
     call.rawStream?.getAudioTracks().forEach(track => { track.enabled = !call.muted; });
     socket?.emit('call:mute', { callId: call.id, muted: call.muted });
-    renderCall();
+    syncCallChrome();
   }
 
   async function toggleSpeaker() {
@@ -597,7 +679,7 @@
       call.speaker = next.deviceId !== 'default';
       for (const peer of call.peers.values()) await peer.audio?.setSinkId?.(call.sinkId).catch(() => {});
       toast(next.label || 'Ses çıkışı değişti', 'success');
-      renderCall();
+      syncCallChrome();
     } catch { /* yoksay */ }
   }
 
@@ -622,17 +704,17 @@
       // Mevcut katılımcı yeni gelen kişiye teklif başlatır.
       const peer = createPeer(payload.socketId, payload.user);
       peer.initiator = true;
-      renderCall();
+      refreshCall();
     });
     socket.on('call:participant-left', payload => {
       if (!call || payload.callId !== call.id) return;
       closePeer(payload.socketId);
-      renderCall();
+      refreshCall();
     });
     socket.on('call:signal', handleSignal);
     socket.on('call:mute', payload => {
       const peer = call?.peers.get(payload.socketId);
-      if (peer) { peer.muted = !!payload.muted; renderCall(); }
+      if (peer) { peer.muted = !!payload.muted; syncCallChrome(); }
     });
     socket.on('call:ended', payload => {
       if (incoming && payload.callId === incoming.callId) {

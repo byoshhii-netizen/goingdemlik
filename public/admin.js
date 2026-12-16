@@ -6618,6 +6618,23 @@ async function renderSettings(main) {
         </div>
       </div>
       <div class="card">
+        <div class="card-header"><span><i class="fas fa-phone" style="color:var(--red2);margin-right:8px"></i>Sesli Arama</span></div>
+        <div class="card-body">
+          <div class="adm-feature-copy"><strong>Ses efekti (ses filtresi)</strong><p>Arama ekranındaki sihirli değnek düğmesi; sesi kalınlaştırma, inceltme, robot, yankı, telsiz. Kimlerde görüneceğini buradan seçin. "Yalnızca Kurucu" seçiliyken düğme diğer kullanıcıların arama ekranında hiç çizilmez.</p></div>
+          <div class="form-group">
+            <label>Ses efekti kimlerde görünsün?</label>
+            <select id="s-call-voice-fx">
+              <option value="founder" ${(settings['call_voice_effects_scope'] || 'founder') === 'founder' ? 'selected' : ''}>Yalnızca Kurucu</option>
+              <option value="everyone" ${settings['call_voice_effects_scope'] === 'everyone' ? 'selected' : ''}>Herkes</option>
+              <option value="off" ${settings['call_voice_effects_scope'] === 'off' ? 'selected' : ''}>Hiç kimse (tamamen kapalı)</option>
+            </select>
+            <small style="display:block;margin-top:6px;color:var(--text-muted)">Değişiklik kullanıcıların bir sonraki sayfa yenilemesinde geçerli olur.</small>
+          </div>
+          <button class="btn btn-primary" id="s-call-save" style="width:100%;justify-content:center"><i class="fas fa-save"></i> Kaydet</button>
+          <div id="s-call-msg" class="form-error mt-4"></div>
+        </div>
+      </div>
+      <div class="card">
         <div class="card-header"><span><i class="fas fa-bolt" style="color:var(--red2);margin-right:8px"></i>Reals</span></div>
         <div class="card-body">
           <div class="adm-feature-copy"><strong>Medya akışında Reals</strong><p>Kapalı olduğunda Reals videoları Medya ve Medya Keşfet akışlarından kaldırılır. Reals sayfası ve diğer video bölümleri etkilenmez.</p></div>
@@ -7108,6 +7125,18 @@ async function renderSettings(main) {
       toast('Video ayarları kaydedildi');
       msg.style.color='var(--green)'; msg.textContent='✓ Kaydedildi';
     } catch (e) { msg.textContent=e.message; }
+  });
+
+  // Sesli arama ayarlari
+  document.getElementById('s-call-save')?.addEventListener('click', async () => {
+    const msg = document.getElementById('s-call-msg');
+    msg.textContent = '';
+    const value = document.getElementById('s-call-voice-fx').value;
+    if (!await saveSetting('call_voice_effects_scope', value, msg, false)) return;
+    const labels = { founder: 'yalnızca Kurucu', everyone: 'herkes', off: 'hiç kimse' };
+    toast(`Ses efekti artık ${labels[value] || value} için açık`);
+    msg.style.color = 'var(--green)';
+    msg.textContent = '✓ Sesli arama ayarı kaydedildi';
   });
 
   // Reals reminder save

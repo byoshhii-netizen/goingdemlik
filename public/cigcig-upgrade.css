@@ -1638,3 +1638,443 @@ a[hidden] { display: none !important; }
 }
 #mobile-notif-badge:empty,
 #nav-notif-badge:empty { display: none; }
+
+/* ==================================================================
+ * GÖNDERİ GALERİSİ · PARMAKLA KAYDIRMA
+ * Çoklu fotoğraflı gönderilerde tek <img>'in kaynağı değiştiriliyordu:
+ * kaydırarak geçilemiyor, görsel değişirken boş kare görünüyordu. Artık
+ * tüm kareler yan yana duran bir şeritte; parmakla (ya da trackpad'le)
+ * kaydırılır, hizalama kendiliğinden oturur. Oklar ve noktalar da aynı
+ * şeridi sürer.
+ * ================================================================== */
+.photo-native-link.has-gallery { touch-action: pan-y; }
+.photo-gallery-track {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  margin: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.photo-gallery-track::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.photo-gallery-slide {
+  /* Yukseklik verilmez: besleme kartinda esnek kutu kendisi gerer, fotograf
+     detay sayfasinda ise gorselin kendi yuksekligi belirler. */
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+.photo-gallery-counter {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: #fff;
+  background: rgba(12, 13, 16, .72);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .3);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  line-height: 1.5;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+.photo-gallery-counter b { font-weight: 800; }
+/* Başta/sonda ilgili ok kaybolsun (Instagram'daki gibi). */
+.photo-gallery-arrow.is-hidden { opacity: 0; pointer-events: none; }
+.photo-gallery-arrow { transition: opacity .18s ease, transform .18s ease, background .18s ease; }
+/* Dokunmatikte ok yok: kaydırma zaten var, oklar görseli kapatıyordu. */
+@media (hover: none) and (pointer: coarse) {
+  .photo-gallery-arrow { display: none; }
+  .photo-gallery-dots { bottom: 10px; }
+}
+.photo-gallery-dots { padding: 5px 9px; border-radius: 999px; background: rgba(12, 13, 16, .4); backdrop-filter: blur(6px); }
+.media-explore-page .photo-gallery-counter { top: 8px; right: 8px; padding: 2px 7px; font-size: 10px; }
+
+/* ==================================================================
+ * PAYLAŞIM EKRANLARI (FOTOĞRAF · HİKAYE · REALS)
+ * Önceki hâlinde boş önizleme kocaman ölü bir kutuydu ve "ekle" düğmesi
+ * ondan kopuk duruyordu; seçenekler tarayıcının mavi varsayılan onay
+ * kutularıyla çiziliyor, açıklama kutusunun köşesinde boyutlandırma
+ * tutamağı duruyordu. Burada üçü de tek bir dile getiriliyor.
+ * ================================================================== */
+
+/* --- Bırakma alanı: çerçevenin tamamı tıklanabilir --- */
+.social-compose-dropzone {
+  position: absolute;
+  inset: 0;
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  border-radius: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease;
+}
+.social-compose-dropzone.hidden { display: none !important; }
+.social-compose-preview-frame:not(.has-media) {
+  border: 1px dashed rgba(255, 255, 255, .17) !important;
+  background: linear-gradient(160deg, rgba(255, 255, 255, .035), rgba(255, 255, 255, 0) 62%), #0b0c0f !important;
+}
+.social-compose-preview-frame:not(.has-media):hover { border-color: rgba(var(--accent-rgb), .45) !important; }
+.social-compose-preview-frame.is-dragover {
+  border-color: rgba(var(--accent-rgb), .75) !important;
+  background: rgba(var(--accent-rgb), .09) !important;
+}
+.social-compose-preview-frame.is-dragover .social-compose-dropzone { background: transparent; }
+/* Boşken köşedeki küçük "ekle" hapı gizlenir: tek bir çağrı kalır. */
+.social-compose-preview-frame:not(.has-media) .social-compose-pick {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.social-compose-dropzone > i {
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  border: 1px solid rgba(var(--accent-rgb), .3);
+  border-radius: 20px;
+  color: var(--accent-red2);
+  background: rgba(var(--accent-rgb), .1);
+  font-size: 22px;
+}
+.social-compose-dropzone strong { color: var(--text-primary); font-size: 15px; font-weight: 700; line-height: 1.35; }
+.social-compose-dropzone > span:not(.social-compose-empty-cta) {
+  max-width: 260px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.social-compose-empty-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin-top: 4px;
+  padding: 0 18px;
+  border-radius: 999px;
+  color: #111318;
+  background: var(--grad-red, #d8b878);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .32);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+.social-compose-empty-cta i { font-size: 11px; }
+.social-compose-dropzone:hover .social-compose-empty-cta { filter: brightness(1.07); }
+
+/* --- Seçilen fotoğrafların küçük görsel şeridi --- */
+.photo-compose-filmstrip {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 2px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.photo-compose-filmstrip[hidden] { display: none; }
+.photo-compose-filmstrip::-webkit-scrollbar { height: 0; display: none; }
+.photo-compose-thumb {
+  position: relative;
+  flex: 0 0 auto;
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: #15161a;
+  cursor: pointer;
+  transition: border-color .16s ease, transform .16s ease;
+}
+.photo-compose-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-compose-thumb.is-active { border-color: var(--accent-red2, #d8b878); transform: translateY(-2px); }
+.photo-compose-thumb-order {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: #fff;
+  background: rgba(0, 0, 0, .62);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+/* --- Alanlar: daha derli toplu --- */
+.social-compose-fields .form-group label:not(.checkbox-label) {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .5px;
+  text-transform: uppercase;
+}
+.social-compose-fields textarea {
+  resize: none;                       /* köşedeki tutamak kaldırıldı */
+  min-height: 88px;
+  line-height: 1.5;
+}
+.social-compose-fields input,
+.social-compose-fields textarea { font-size: 14px; }
+.social-compose-fields input:focus,
+.social-compose-fields textarea:focus {
+  border-color: rgba(var(--accent-rgb), .55) !important;
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .12);
+  outline: none;
+}
+
+/* --- Seçenekler: tarayıcının mavi onay kutusu yerine kendi anahtarımız --- */
+.social-compose-options { gap: 2px; padding: 4px 2px; border: 0; background: none; }
+.social-compose-options .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  margin: 0;
+  padding: 0 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, .055);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.social-compose-options .checkbox-label:last-of-type { border-bottom: 0; }
+.social-compose-options .checkbox-label input[type="checkbox"] {
+  flex: 0 0 auto;
+  order: 2;
+  width: 44px;
+  height: 26px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #2a2b30;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08);
+  cursor: pointer;
+  transition: background .18s ease;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.social-compose-options .checkbox-label input[type="checkbox"]::after {
+  content: "";
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 3px;
+  border-radius: 50%;
+  background: #f3f3f3;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+  transition: transform .18s ease;
+}
+.social-compose-options .checkbox-label input[type="checkbox"]:checked { background: var(--grad-red, #d8b878); box-shadow: none; }
+/* Açık renkli ray üzerinde beyaz topuz okunmuyordu: açıkken topuz koyu olur. */
+.social-compose-options .checkbox-label input[type="checkbox"]:checked::after { transform: translateX(18px); background: #111318; }
+.social-compose-options .checkbox-label input[type="checkbox"]:focus-visible { outline: 2px solid rgba(var(--accent-rgb), .6); outline-offset: 2px; }
+.social-compose-options .close-friends-toggle { margin-top: 6px; }
+
+/* --- Gelişmiş bölüm başlığı --- */
+.social-compose-advanced {
+  border: 1px solid rgba(255, 255, 255, .07);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .02);
+}
+.social-compose-advanced summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px !important;
+  color: var(--text-primary);
+  font-size: 13px !important;
+}
+.social-compose-advanced summary i { color: var(--accent-red2); }
+.social-compose-advanced summary::after {
+  content: "\f078";
+  margin-left: auto;
+  color: var(--text-muted);
+  font-family: "Font Awesome 6 Free";
+  font-size: 11px;
+  font-weight: 900;
+  transition: transform .18s ease;
+}
+.social-compose-advanced[open] summary::after { transform: rotate(180deg); }
+.social-compose-advanced .social-compose-advanced-fields { padding: 0 14px 14px; }
+
+@media (max-width: 768px) {
+  .social-compose-dropzone > i { width: 50px; height: 50px; font-size: 19px; }
+  .social-compose-dropzone strong { font-size: 14px; }
+  .photo-compose-filmstrip { padding: 2px 14px 8px; }
+}
+
+/* ==================================================================
+ * SOHBETTEKİ ARAMA KAYDI
+ * Arama bitince sohbete düşen satır: ne zaman arandı, ne kadar sürdü,
+ * cevapsız mı reddedildi mi. Sağdaki düğmeyle doğrudan geri aranır.
+ * ================================================================== */
+.dm-call-log {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: fit-content;
+  max-width: min(420px, 86%);
+  margin: 6px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, .07);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .035);
+}
+.dm-call-log.is-outgoing { margin-left: auto; border-bottom-right-radius: 6px; }
+.dm-call-log.is-incoming { margin-right: auto; border-bottom-left-radius: 6px; }
+.dm-call-log-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, .08);
+  font-size: 13px;
+}
+.dm-call-log.is-unanswered .dm-call-log-icon { color: #ff6b6b; background: rgba(255, 107, 107, .14); }
+.dm-call-log-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dm-call-log-copy strong { color: var(--text-primary); font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+.dm-call-log.is-unanswered .dm-call-log-copy strong { color: #ff8585; }
+.dm-call-log-copy small { color: var(--text-muted); font-size: 11.5px; line-height: 1.4; }
+.dm-call-log-back {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  margin-left: 6px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 50%;
+  color: var(--text-secondary);
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color .16s ease, border-color .16s ease, background .16s ease;
+}
+.dm-call-log-back:hover {
+  color: var(--text-primary);
+  border-color: rgba(var(--accent-rgb), .5);
+  background: rgba(var(--accent-rgb), .1);
+}
+
+/* ==================================================================
+ * MESAJLARDAKİ FOTOĞRAFLAR · WHATSAPP DÜZENİ
+ * Önceki hâlinde tek fotoğraf 200×180 piksellik bir küçük resimdi; ne
+ * gönderilen görsel okunuyordu ne de çoklu gönderi düzgün diziliyordu.
+ * Artık balon görselin kendi oranını alır, çoklu gönderi albüm olur ve
+ * yalnızca fotoğraf gönderildiyse balon çerçevesi kalkıp saat görselin
+ * üzerine biner.
+ * ================================================================== */
+.dm-photo-album {
+  display: grid;
+  gap: 3px;
+  width: min(320px, 74vw);
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .04);
+}
+.dm-photo-album[data-count="1"] {
+  aspect-ratio: var(--dm-ar, 1.33);
+  grid-template-columns: 1fr;
+}
+.dm-photo-album[data-count="2"] { grid-template-columns: 1fr 1fr; aspect-ratio: 1.6; }
+.dm-photo-album[data-count="3"],
+.dm-photo-album[data-count="4"] { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; aspect-ratio: 1; }
+.dm-photo-album[data-count="3"] .dm-photo-cell:first-child { grid-row: span 2; }
+.dm-photo-cell {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  min-width: 0;
+  background: #14151a;
+}
+.dm-photo-cell .dm-message-image {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: cover;
+  object-position: center;
+  border-radius: 0;
+  cursor: zoom-in;
+}
+/* Oran ölçülene kadar görsel görünmesin: akış zıplamaz. */
+.dm-photo-album[data-count="1"]:not(.is-ready) .dm-message-image { opacity: 0; }
+.dm-photo-album.is-ready .dm-message-image { opacity: 1; transition: opacity .18s ease; }
+.dm-photo-more {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgba(0, 0, 0, .55);
+  font-size: 23px;
+  font-weight: 700;
+  pointer-events: none;           /* tıklama alttaki görsele geçsin */
+  backdrop-filter: blur(1px);
+}
+
+/* Fotoğraflı mesajda balon çerçevesi daralır; açıklama görselin altında kalır. */
+.dm-msg-wrap.dm-has-photo .dm-msg-bubble { padding: 4px; border-radius: 14px; }
+.dm-msg-wrap.dm-has-photo .dm-msg-bubble > span { display: block; padding: 4px 8px 2px; }
+.dm-msg-wrap.dm-photo-only .dm-msg-bubble {
+  padding: 0;
+  border: 0 !important;
+  background: none !important;
+  background-image: none !important;
+  overflow: hidden;
+}
+/* Yalnızca fotoğraf: saat ve okundu bilgisi görselin sağ alt köşesine biner. */
+.dm-msg-wrap.dm-photo-only .dm-msg-content { position: relative; }
+.dm-msg-wrap.dm-photo-only .dm-msg-meta {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .52);
+  backdrop-filter: blur(4px);
+}
+.dm-msg-wrap.dm-photo-only .dm-msg-meta .dm-msg-time,
+.dm-msg-wrap.dm-photo-only .dm-msg-meta .dm-read-status { color: #f3f4f6; }
+.dm-msg-wrap.dm-photo-only .dm-msg-meta .dm-msg-menu-btn { color: #e5e7eb !important; }
+
+@media (max-width: 768px) {
+  .dm-photo-album { width: min(300px, 78vw); border-radius: 11px; }
+  .dm-photo-album[data-count="1"] { max-height: 56svh; }
+  .dm-msg-wrap.dm-has-photo .dm-msg-content { max-width: 82% !important; }
+}

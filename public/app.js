@@ -5041,44 +5041,129 @@ async function renderHome(app) {
     } catch {}
   }
 
+  // Ana sayfa medya akisi: sayfa artik 6 kartta kesilmiyor. Tum gonderiler
+  // (fotograf + Reals) karisik olarak, asagi kaydirdikca parca parca yuklenir.
+  // Reals bakimda / kapaliysa ya da yonetimden "medyada Reals" kapatildiysa
+  // ana sayfaya hic Reals dusmez.
   async function renderPhotosSection() {
     const html = `<div class="section home-media-section"><div id="home-stories-bar"></div><div id="home-photos" class="photos-feed"></div></div>`;
     const container = $('#home-sections'); container.insertAdjacentHTML('beforeend', html);
     loadStoriesBar($('#home-stories-bar'));
+    const el = $('#home-photos');
+    if (!el) return;
+
+    const HOME_FEED_PAGE_SIZE = 12;
+    let realsAllowed = true;
     try {
-      const [photos, reals] = await Promise.all([
-        api('/photos?limit=20'),
-        api('/reals').catch(error => {
-          console.warn('Ana sayfa Reals içerikleri yüklenemedi:', error.message || error);
-          return [];
-        })
-      ]);
-      // Fotoğraf ağırlıklı karışık akış: en çok 2 Reals, gerisi fotoğraf.
-      const FEED_TOTAL = 6;
-      const FEED_MAX_REALS = 2;
-      const photoItems = shuffleArray(photos.map(photo => ({ type: 'photo', content: photo })));
-      const realsItems = shuffleArray(reals.map(real => ({ type: 'reals', content: real })));
-      const pickedReals = realsItems.slice(0, FEED_MAX_REALS);
-      const pickedPhotos = photoItems.slice(0, Math.max(0, FEED_TOTAL - pickedReals.length));
-      // Fotoğraf yetmiyorsa kalan yeri Reals doldursun
-      if (pickedPhotos.length + pickedReals.length < FEED_TOTAL) {
-        pickedReals.push(...realsItems.slice(pickedReals.length, pickedReals.length + (FEED_TOTAL - pickedPhotos.length - pickedReals.length)));
-      }
-      // Reals'ler baştan ve sondan değil, aranın içine girsin
-      const media = pickedPhotos.slice();
-      pickedReals.forEach((item, index) => {
-        media.splice(Math.min(media.length, 2 + index * 3), 0, item);
-      });
-      media.length = Math.min(media.length, FEED_TOTAL);
-      const el = $('#home-photos');
-      el.innerHTML = media.length
-        ? media.map(item => item.type === 'reals' ? realsMediaCardHTML(item.content) : photoCardHTML(item.content)).join('')
-        : '<div class="empty-state"><i class="fas fa-images"></i><p>Henüz fotoğraf veya Reals yok.</p></div>';
-      bindPhotoFeed(el);
-      if (photos.length) setupPhotoAudio(el);
+      const realsSettings = await api('/reals-settings');
+      window.__realsFullyDisabled = !!realsSettings.fullyDisabled;
+      realsAllowed = !realsSettings.fullyDisabled && !realsSettings.maintenanceEnabled && realsSettings.mediaEnabled !== false;
     } catch (error) {
-      const el = $('#home-photos');
-      if (el) el.innerHTML = `<div class="empty-state"><p>${escHtml(error.message || 'Medya yüklenemedi.')}</p></div>`;
+      console.warn('Reals durumu okunamadı, ana sayfada Reals gösterilmiyor:', error.message || error);
+      realsAllowed = false;
+    }
+
+    const sources = {
+      photo: { offset: 0, hasMore: true, path: offset => `/photos?limit=${HOME_FEED_PAGE_SIZE}&offset=${offset}` },
+      reals: { offset: 0, hasMore: realsAllowed, path: offset => `/reals?source=media&limit=${HOME_FEED_PAGE_SIZE}&offset=${offset}` }
+    };
+    const hasMore = () => Object.values(sources).some(source => source.hasMore);
+    const seenKeys = new Set();
+    let loading = false;
+    let loadedAny = false;
+    let pageIndex = 0;
+
+    const sentinel = document.createElement('div');
+    sentinel.className = 'media-explore-sentinel';
+    sentinel.innerHTML = '<div class="media-explore-sentinel-spinner spinner" aria-hidden="true"></div>';
+    el.innerHTML = '';
+    el.appendChild(sentinel);
+
+    const fetchSource = async type => {
+      const source = sources[type];
+      if (!source.hasMore) return [];
+      try {
+        const batch = await api(source.path(source.offset));
+        const rows = Array.isArray(batch) ? batch : [];
+        source.offset += rows.length;
+        if (rows.length < HOME_FEED_PAGE_SIZE) source.hasMore = false;
+        return rows.map(content => ({ type, content }));
+      } catch (error) {
+        // Reals bakimdayken uc nokta 503 doner: o kaynak sessizce kapanir.
+        source.hasMore = false;
+        console.warn(`Ana sayfada ${type} içerikleri yüklenemedi:`, error.message || error);
+        return [];
+      }
+    };
+
+    const loadNextPage = async () => {
+      if (loading || !hasMore() || !el.isConnected) return false;
+      loading = true;
+      sentinel.classList.add('is-loading');
+      try {
+        const batches = await Promise.all(Object.keys(sources).map(fetchSource));
+        const items = batches.flat()
+          .filter(item => {
+            const key = `${item.type}:${item.content?.id}`;
+            if (seenKeys.has(key)) return false;
+            seenKeys.add(key);
+            return true;
+          })
+          .sort((a, b) => new Date(b.content.created_at || 0) - new Date(a.content.created_at || 0));
+        if (items.length) {
+          const batch = document.createElement('div');
+          batch.className = 'media-explore-batch home-media-batch';
+          // Her parti kendi icinde karisik gorunsun (Reals ile gonderi ic ice).
+          batch.innerHTML = seededShuffle(items, (MEDIA_EXPLORE_SEED + pageIndex) >>> 0)
+            .map(item => item.type === 'reals' ? realsMediaCardHTML(item.content) : photoCardHTML(item.content))
+            .join('');
+          el.insertBefore(batch, sentinel);
+          bindPhotoFeed(batch, el);
+          setupPhotoAudio(batch, { observerScope: el });
+          loadedAny = true;
+        }
+        pageIndex += 1;
+        sentinel.hidden = !hasMore();
+        if (!loadedAny && !hasMore()) {
+          el.querySelector('.home-media-empty')?.remove();
+          el.insertAdjacentHTML('afterbegin', '<div class="empty-state home-media-empty"><i class="fas fa-images"></i><p>Henüz gönderi yok.</p></div>');
+        }
+        return true;
+      } finally {
+        loading = false;
+        sentinel.classList.remove('is-loading');
+        sentinel.hidden = !hasMore();
+      }
+    };
+
+    const fillViewport = async () => {
+      let guard = 0;
+      while (hasMore() && el.isConnected && guard++ < 60) {
+        const box = sentinel.getBoundingClientRect();
+        if (box.top > window.innerHeight + 600) break;
+        if (!await loadNextPage()) break;
+      }
+    };
+
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(entries => {
+        if (!el.isConnected) { observer.disconnect(); return; }
+        if (entries.some(entry => entry.isIntersecting)) fillViewport();
+      }, { rootMargin: '800px 0px' });
+      observer.observe(sentinel);
+    }
+    const onScroll = () => {
+      if (!el.isConnected) { window.removeEventListener('scroll', onScroll); return; }
+      if (!hasMore() || loading) return;
+      if (sentinel.getBoundingClientRect().top <= window.innerHeight + 800) fillViewport();
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+
+    try {
+      await loadNextPage();
+      await fillViewport();
+    } catch (error) {
+      el.insertAdjacentHTML('beforeend', `<div class="empty-state"><p>${escHtml(error.message || 'Medya yüklenemedi.')}</p></div>`);
     }
   }
 
@@ -9844,7 +9929,7 @@ async function renderGroupDetail(app, slug) {
     chatEl?.querySelectorAll('.dm-msg-cb-wrap').forEach(wrap => { wrap.style.display = 'flex'; });
     updateSelectionToolbar();
   };
-  installMessageSelectionGestures(chatEl, '.dm-msg-wrap', selectGroupMessage, '.group-message-image-open');
+  installMessageSelectionGestures(chatEl, '.dm-msg-wrap', selectGroupMessage, '.dm-photo-cell, .dm-message-image, .group-message-image-open');
   chatEl.addEventListener('contextmenu', event => {
     if (!(event.target instanceof Element)) return;
     const row = event.target.closest('.dm-msg-wrap');
@@ -10172,12 +10257,34 @@ async function renderGroupDetail(app, slug) {
       const uploadStatus = $('#group-img-upload-status');
       if (sendButton) sendButton.disabled = true;
       try {
-        const image_urls = [];
-        for (const [index, item] of pendingGroupImages.entries()) {
-          const fd = new FormData(); fd.append('image', item.file);
-          if (uploadStatus) uploadStatus.textContent = `Fotoğraf yükleniyor ${index + 1}/${pendingGroupImages.length}`;
-          const uploaded = await apiForm('/group/' + groupSlugPath + '/upload', fd);
-          image_urls.push(uploaded.url);
+        // Telefon fotograflari once kucultulur (WhatsApp gibi), sonra en fazla
+        // uc tanesi ayni anda yuklenir: mobil baglantida gonderi cok hizlanir.
+        const groupTotal = pendingGroupImages.length;
+        const image_urls = new Array(groupTotal);
+        if (groupTotal) {
+          if (uploadStatus) uploadStatus.textContent = groupTotal > 1 ? `${groupTotal} fotoğraf hazırlanıyor…` : 'Fotoğraf hazırlanıyor…';
+          const groupFiles = await Promise.all(pendingGroupImages.map(item => downscaleImageFile(item.file).catch(() => item.file)));
+          let groupDone = 0;
+          let groupNext = 0;
+          const setGroupProgress = () => {
+            if (!uploadStatus) return;
+            uploadStatus.textContent = groupTotal > 1
+              ? `Fotoğraf yükleniyor ${Math.min(groupDone + 1, groupTotal)}/${groupTotal}`
+              : 'Fotoğraf yükleniyor…';
+          };
+          setGroupProgress();
+          const groupWorker = async () => {
+            while (groupNext < groupTotal) {
+              const index = groupNext++;
+              const fd = new FormData();
+              fd.append('image', groupFiles[index]);
+              const uploaded = await apiForm('/group/' + groupSlugPath + '/upload', fd);
+              image_urls[index] = uploaded.url;
+              groupDone += 1;
+              setGroupProgress();
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(3, groupTotal) }, groupWorker));
         }
         const msg = await api('/group/' + groupSlugPath + '/messages', {
           method: 'POST',
@@ -10355,13 +10462,10 @@ async function renderGroupDetail(app, slug) {
   groupMessagesEl?.addEventListener('pointerup', cancelGroupReactionPress, { passive: true });
   groupMessagesEl?.addEventListener('pointercancel', cancelGroupReactionPress, { passive: true });
   groupMessagesEl?.addEventListener('click', async e => {
-    const imageButton = e.target.closest('.group-message-image-open');
-    if (imageButton) {
-      const messageRow = imageButton.closest('.dm-msg-wrap');
-      const imageUrls = [...(messageRow?.querySelectorAll('.group-message-image-open') || [])]
-        .map(button => button.dataset.imageUrl)
-        .filter(Boolean);
-      showDmImageViewer(imageUrls.length ? imageUrls : [imageButton.dataset.imageUrl]);
+    const groupImage = e.target.closest('.dm-message-image');
+    if (groupImage) {
+      const imageUrls = dmAlbumUrls(groupImage);
+      showDmImageViewer(imageUrls.length ? imageUrls : [groupImage.dataset.dmImageUrl || groupImage.src]);
       return;
     }
     const reactionPill = e.target.closest('.dm-reaction-pill');
@@ -10748,8 +10852,10 @@ function chatMsgHTML(m, canModerate = false, canReply = false, previousMessage =
     ? `<img src="${escHtml(m.avatar)}" class="avatar-sm" style="flex-shrink:0" alt="" />`
     : `<div class="avatar-sm avatar-placeholder" style="flex-shrink:0"><i class="fas fa-user"></i></div>`;
 
+  const groupPhotoOnly = imageUrls.length > 0 && !String(m.content || '').trim() && !m.voice_url
+    && !m.shared_gif_url && !m.shared_song_id;
   const bubbleContent = `${m.voice_url && window.CigCigVoice ? window.CigCigVoice.bubbleHTML(m, isOwn) : ''}
-    ${imageUrls.length ? `<div class="group-message-image-grid dm-message-image-grid" data-image-count="${imageUrls.length}">${imageUrls.map((url, index) => `<button type="button" class="group-message-image-open" data-image-url="${escHtml(url)}" aria-label="Fotoğrafı görüntüle"><img src="${escHtml(url)}" class="chat-msg-img dm-message-image" alt="Mesaj fotoğrafı ${index + 1}" loading="lazy" decoding="async" /></button>`).join('')}</div>` : ''}
+    ${dmPhotoAlbumHTML(imageUrls)}
     ${m.shared_gif_url ? `<img class="dm-shared-gif" src="${escHtml(m.shared_gif_url)}" alt="GIF" loading="lazy" decoding="async" />` : ''}
     ${m.shared_song_id ? `<div class="dm-shared-song">
       <span class="dm-shared-song-art">${m.song_cover_url ? `<img src="${escHtml(m.song_cover_url)}" alt="" loading="lazy" />` : '<i class="fas fa-music" aria-hidden="true"></i>'}</span>
@@ -10761,7 +10867,7 @@ function chatMsgHTML(m, canModerate = false, canReply = false, previousMessage =
     ${dmMessageReactionsHTML(m.reactions, currentUser?.id)}
     ${m.edited_at ? '<i class="fas fa-pen dm-msg-edited-mark" title="Düzenlendi"></i>' : ''}`;
 
-  return `<div class="dm-msg-wrap${isOwn ? ' dm-own' : ''}${isContinued ? ' dm-continued' : ''}${m.voice_url ? ' dm-has-voice' : ''}${groupChatSelection.has(String(m.id)) ? ' dm-msg-selected' : ''}" data-message-id="${m.id}" data-id="${m.id}" data-user-id="${escHtml(senderId)}" data-content="${escHtml(m.content || '')}" data-reactions="${escHtml(JSON.stringify(Array.isArray(m.reactions) ? m.reactions : []))}">
+  return `<div class="dm-msg-wrap${isOwn ? ' dm-own' : ''}${isContinued ? ' dm-continued' : ''}${m.voice_url ? ' dm-has-voice' : ''}${imageUrls.length ? ' dm-has-photo' : ''}${groupPhotoOnly ? ' dm-photo-only' : ''}${groupChatSelection.has(String(m.id)) ? ' dm-msg-selected' : ''}" data-message-id="${m.id}" data-id="${m.id}" data-user-id="${escHtml(senderId)}" data-content="${escHtml(m.content || '')}" data-reactions="${escHtml(JSON.stringify(Array.isArray(m.reactions) ? m.reactions : []))}">
     <div class="dm-msg-cb-wrap" style="display:${groupChatSelectionMode ? 'flex' : 'none'};align-items:center">
       <input type="checkbox" class="dm-msg-cb chat-msg-select" data-id="${m.id}" aria-label="Mesajı seç" ${groupChatSelection.has(String(m.id)) ? 'checked' : ''} />
     </div>
@@ -11294,7 +11400,7 @@ async function showNewVideoModal(existing = null, forceReals = false) {
         <div class="social-compose-preview-frame social-compose-video-frame${!simplifiedRealsComposer ? ' is-landscape' : ''}${existing?.video_url ? ' has-media' : ''}">
           <video id="video-upload-preview" controls muted playsinline preload="metadata"></video>
           ${existing?.video_url ? `<video class="social-compose-existing-preview" src="${escHtml(getVideoPlaybackUrl(existing.video_url))}" controls muted playsinline preload="metadata"></video>` : ''}
-          <div class="social-compose-preview-empty${existing?.video_url ? ' hidden' : ''}" id="video-preview-empty"><i class="fas fa-circle-play"></i><strong>Videonu seç</strong><span>Önizlemen burada görünecek</span></div>
+          <label class="social-compose-preview-empty social-compose-dropzone${existing?.video_url ? ' hidden' : ''}" id="video-preview-empty" for="video-file"><i class="fas fa-circle-play"></i><strong>${forceReals ? 'Reals videonu buraya sürükle' : 'Videonu buraya sürükle'}</strong><span>${forceReals ? 'Dikey video · en fazla 3 dakika, 500 MB' : 'MP4, MOV, WEBM · en fazla 500 MB'}</span><span class="social-compose-empty-cta"><i class="fas fa-plus"></i> ${forceReals ? 'Reals videosu seç' : 'Video seç'}</span></label>
           <label class="social-compose-pick"><i class="fas fa-plus"></i> ${forceReals ? 'Reals videosu seç' : 'Video seç'}<input type="file" id="video-file" accept="video/mp4,video/quicktime,video/webm,video/ogg,.mp4,.m4v,.mov,.webm,.ogv" /></label>
         </div>
         <div class="social-compose-upload-hint"><i class="fas fa-mobile-screen"></i><span>${forceReals ? 'En fazla 3 dakikalık ve 500 MB boyutunda Reals paylaşabilirsin.' : 'En fazla 500 MB boyutunda videolar paylaşabilirsin.'}</span></div>
@@ -11324,6 +11430,7 @@ async function showNewVideoModal(existing = null, forceReals = false) {
     </div>
   `, 'social-compose-modal');
 
+  bindComposerDropzone('.social-compose-video-frame', 'video-file');
   const descriptionField = $('#video-description');
   setupHashtagAutocomplete(descriptionField);
   api('/video-settings').then(settings => {
@@ -16004,6 +16111,10 @@ async function init() {
     if (ps.light_primary_color) document.documentElement.style.setProperty('--light-accent', ps.light_primary_color);
     if (ps.light_background_color) document.documentElement.style.setProperty('--light-bg', ps.light_background_color);
     window.otherSongsEnabled = ps.other_songs_enabled !== '0';
+    // Aramadaki ses efekti (ses filtresi) kimlerde gorunsun: founder | everyone | off
+    window.callVoiceEffectsScope = ['founder', 'everyone', 'off'].includes(ps.call_voice_effects_scope)
+      ? ps.call_voice_effects_scope
+      : 'founder';
     window.founderUsername = ps.founder_username || '';
     window.founderColor = /^#[0-9a-f]{6}$/i.test(ps.founder_color || '') ? ps.founder_color : '#e11d48';
     // Kitap arka plan rengi CSS değişkeni olarak ayarla
@@ -18069,6 +18180,14 @@ async function renderDMChat(username) {
     if (!window.CigCigCall) { toast('Sesli arama yüklenemedi', 'error'); return; }
     window.CigCigCall.startDirect(other.username);
   });
+  // Sohbetteki arama kaydindan dogrudan geri arama.
+  document.getElementById('dm-messages')?.addEventListener('click', event => {
+    if (!event.target.closest('[data-dm-call-back]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!window.CigCigCall) { toast('Sesli arama yüklenemedi', 'error'); return; }
+    window.CigCigCall.startDirect(other.username);
+  });
   const layout = document.querySelector('.dm-layout');
   if (layout) layout.classList.add('dm-mobile-chat-open');
 
@@ -18415,14 +18534,37 @@ async function renderDMChat(username) {
     if (sendBtn) sendBtn.disabled = true;
 
     try {
-      const imageUrls = [];
+      // Telefonda cekilen fotograflar 4-12 MB olabiliyor; oldugu gibi yuklemek
+      // mobil baglantida gonderiyi dakikalara cikariyordu. Once uzun kenar
+      // kuculup JPEG'e cevriliyor (WhatsApp'in yaptigi gibi), sonra en fazla
+      // uc dosya ayni anda yukleniyor; sira beklemeye gerek kalmiyor.
       const uploadStatus = document.getElementById('dm-img-upload-status');
-      for (const [index, item] of pendingImgs.entries()) {
-        const fd = new FormData();
-        fd.append('image', item.file);
-        if (uploadStatus) uploadStatus.textContent = `Fotoğraf yükleniyor ${index + 1}/${pendingImgs.length}`;
-        const uploadRes = await apiForm('/upload-image', fd);
-        imageUrls.push(uploadRes.url);
+      const total = pendingImgs.length;
+      const imageUrls = new Array(total);
+      if (total) {
+        if (uploadStatus) uploadStatus.textContent = total > 1 ? `${total} fotoğraf hazırlanıyor…` : 'Fotoğraf hazırlanıyor…';
+        const files = await Promise.all(pendingImgs.map(item => downscaleImageFile(item.file).catch(() => item.file)));
+        let done = 0;
+        let next = 0;
+        const setProgress = () => {
+          if (!uploadStatus) return;
+          uploadStatus.textContent = total > 1
+            ? `Fotoğraf yükleniyor ${Math.min(done + 1, total)}/${total}`
+            : 'Fotoğraf yükleniyor…';
+        };
+        setProgress();
+        const worker = async () => {
+          while (next < total) {
+            const index = next++;
+            const fd = new FormData();
+            fd.append('image', files[index]);
+            const uploadRes = await apiForm('/upload-image', fd);
+            imageUrls[index] = uploadRes.url;
+            done += 1;
+            setProgress();
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(3, total) }, worker));
       }
       const payload = {
         content: content || '',
@@ -18680,9 +18822,7 @@ async function renderDMChat(username) {
     const messageImage = e.target.closest('.dm-message-image');
     if (messageImage) {
       e.preventDefault();
-      const imageUrls = [...(messageImage.closest('.dm-msg-wrap')?.querySelectorAll('.dm-message-image') || [])]
-        .map(image => image.dataset.dmImageUrl || image.src)
-        .filter(Boolean);
+      const imageUrls = dmAlbumUrls(messageImage);
       showDmImageViewer(imageUrls.length ? imageUrls : [messageImage.dataset.dmImageUrl || messageImage.src]);
       return;
     }
@@ -19950,11 +20090,117 @@ function playSharedMessageSong(button) {
   audio.play().catch(error => toast(error.message || 'Müzik oynatılamadı.', 'error'));
 }
 
+// Sohbete dusen arama kaydi (Instagram'daki gibi): ne zaman arandi, ne kadar
+// surdu, cevapsiz mi reddedildi mi. Yanitlanamaz/tepkilenemez, bu yuzden
+// normal mesaj balonundan once ele alinir.
+function dmCallEventOf(message) {
+  let event = message?.call_event;
+  if (!event) return null;
+  if (typeof event === 'string') {
+    try { event = JSON.parse(event); } catch { return null; }
+  }
+  return event && typeof event === 'object' ? event : null;
+}
+
+function dmCallDurationText(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (total >= 3600) return `${Math.floor(total / 3600)} sa ${Math.floor((total % 3600) / 60)} dk`;
+  if (total >= 60) return `${Math.floor(total / 60)} dk ${total % 60} sn`;
+  return `${total} sn`;
+}
+
+function dmCallLogHTML(m, myId, previousMessage) {
+  const event = dmCallEventOf(m);
+  if (!event) return '';
+  const outgoing = String(m.sender_id) === String(myId);
+  const status = String(event.status || 'completed');
+  const answered = status === 'completed';
+  const titles = {
+    completed: outgoing ? 'Sesli arama' : 'Sesli arama',
+    missed: outgoing ? 'Yanıt verilmedi' : 'Cevapsız sesli arama',
+    declined: outgoing ? 'Arama reddedildi' : 'Aramayı reddettin',
+    busy: outgoing ? 'Kullanıcı meşguldü' : 'Meşguldün',
+    cancelled: outgoing ? 'Aramayı iptal ettin' : 'Cevapsız sesli arama'
+  };
+  const icons = { completed: outgoing ? 'fa-phone-volume' : 'fa-phone', missed: 'fa-phone-slash', declined: 'fa-phone-slash', busy: 'fa-phone-slash', cancelled: 'fa-phone-slash' };
+  const detail = [dmClockTime(m.created_at), answered ? dmCallDurationText(event.duration_seconds) : (outgoing ? 'Sen aradın' : 'Seni aradı')]
+    .filter(Boolean).join(' · ');
+  return `${dmDaySeparatorHTML(m, previousMessage)}<div class="dm-call-log${outgoing ? ' is-outgoing' : ' is-incoming'}${answered ? ' is-answered' : ' is-unanswered'}" data-id="${m.id}" data-created-at="${escHtml(String(m.created_at || ''))}">
+    <span class="dm-call-log-icon" aria-hidden="true"><i class="fas ${icons[status] || 'fa-phone'}"></i></span>
+    <span class="dm-call-log-copy"><strong>${escHtml(titles[status] || titles.completed)}</strong><small>${escHtml(detail)}</small></span>
+    <button type="button" class="dm-call-log-back" data-dm-call-back aria-label="Geri ara" title="Geri ara"><i class="fas fa-phone" aria-hidden="true"></i></button>
+  </div>`;
+}
+
+// WhatsApp tarzi fotograf balonu.
+// Eskiden tek fotograf 200x180 piksellik bir kucuk resim olarak cizildigi icin
+// gonderilen gorsel neredeyse hic gorunmuyordu. Artik balon gorselin kendi en-boy
+// oranini alir, coklu gonderiler albumleser, 4'ten fazlasi "+N" ile gosterilir.
+window.__dmFitPhoto = image => {
+  const album = image?.closest?.('.dm-photo-album');
+  if (!album || album.dataset.count !== '1') return;
+  const width = image.naturalWidth || 4;
+  const height = image.naturalHeight || 3;
+  // Cok uzun/cok genis gorseller sohbeti dagitmasin: oran sinirlanir, kalani
+  // tam ekran goruntuleyicide gorulur (WhatsApp da boyle yapar).
+  const ratio = Math.min(1.78, Math.max(0.62, width / height));
+  album.style.setProperty('--dm-ar', String(Math.round(ratio * 1000) / 1000));
+  album.classList.add('is-ready');
+};
+
+// Sohbet balonundaki gorsel en fazla ~320 piksel genisliginde cizilir; tam boy
+// dosyayi indirmek telefonda bosuna veri ve bekleme demek. Cloudinary'de duran
+// gorseller icin kucuk bir surum istenir, tam ekran goruntuleyici orijinali acar.
+function chatPhotoThumbUrl(value, width) {
+  const source = String(value || '');
+  if (!source) return source;
+  try {
+    const url = new URL(source, location.origin);
+    if (url.hostname.toLowerCase() !== 'res.cloudinary.com' || !url.pathname.includes('/image/upload/')) return source;
+    if (/\/image\/upload\/[^/]*(?:f_auto|q_auto|w_\d+)/.test(url.pathname)) return source;
+    if (/\/s--[^/]+--\//.test(url.pathname)) return source;
+    url.pathname = url.pathname.replace('/image/upload/', `/image/upload/f_auto,q_auto,w_${width},c_limit/`);
+    return url.href;
+  } catch {
+    return source;
+  }
+}
+
+// Bir fotograf balonundaki tum gorsel adresleri (gizlenenler dahil).
+function dmAlbumUrls(node) {
+  const album = node?.closest?.('.dm-photo-album');
+  if (album?.dataset.dmAll) {
+    try {
+      const parsed = JSON.parse(album.dataset.dmAll);
+      if (Array.isArray(parsed) && parsed.length) return parsed;
+    } catch { /* asagidaki yonteme dus */ }
+  }
+  return [...(node?.closest?.('.dm-msg-wrap')?.querySelectorAll('.dm-message-image') || [])]
+    .map(image => image.dataset.dmImageUrl || image.getAttribute('src'))
+    .filter(Boolean);
+}
+
+function dmPhotoAlbumHTML(urls) {
+  const list = (urls || []).filter(Boolean);
+  if (!list.length) return '';
+  const shown = list.slice(0, 4);
+  const extra = list.length - shown.length;
+  const count = shown.length;
+  const thumbWidth = count === 1 ? 720 : 480;
+  // Dortten fazla fotograf varsa yalnizca dordu cizilir; tam listeyi burada
+  // saklayip goruntuleyiciye veriyoruz, boylece "+N" dokununca hepsi aciliyor.
+  return `<div class="dm-photo-album${count === 1 ? '' : ' is-ready'}" data-count="${count}" data-dm-all="${escHtml(JSON.stringify(list))}">${shown.map((url, index) => `<span class="dm-photo-cell">
+      <img src="${escHtml(chatPhotoThumbUrl(url, thumbWidth))}" class="dm-message-image" alt="Mesaj fotoğrafı ${index + 1}" data-dm-image-url="${escHtml(url)}" loading="lazy" decoding="async" draggable="false" onload="window.__dmFitPhoto&&window.__dmFitPhoto(this)" onerror="this.closest('.dm-photo-cell')?.remove()" />
+      ${index === 3 && extra > 0 ? `<span class="dm-photo-more" aria-hidden="true">+${extra}</span>` : ''}
+    </span>`).join('')}</div>`;
+}
+
 function dmMessageHTML(m, myId, selMode, previousMessage = null) {
   if (m.deleted_for_all) return '';
   const isOwn = m.sender_id == myId;
   const hiddenForMe = isOwn ? m.deleted_by_sender : m.deleted_by_receiver;
   if (hiddenForMe) return '';
+  if (dmCallEventOf(m)) return dmCallLogHTML(m, myId, previousMessage);
   const messageText = String(m.content || '');
   const senderName = m.sender_nickname || m.sender_username || 'Silinmiş kullanıcı';
   const senderProfile = m.sender_username ? profileRoute(m.sender_username) : '#';
@@ -19966,15 +20212,16 @@ function dmMessageHTML(m, myId, selMode, previousMessage = null) {
     && Number.isFinite(messageTime)
     && Number.isFinite(previousTime)
     && Math.abs(messageTime - previousTime) <= 60_000;
+  const showsPhotoAlbum = imageUrls.length > 0 && !(Number(m.image_view_limit) > 0 && !isOwn);
+  // Yalnizca fotograf varsa balon cercevesi kalkar ve saat gorselin uzerine biner.
+  const photoOnlyMessage = showsPhotoAlbum && !messageText.trim() && !m.voice_url && !m.shared_gif_url
+    && !m.shared_song_id && !m.shared_forum_id && !m.shared_book_id && !m.shared_photo_id
+    && !m.shared_video_id && !m.shared_story_id && !m.shared_newspaper_id;
   const messageBubbleContent = `${m.voice_url && window.CigCigVoice ? window.CigCigVoice.bubbleHTML(m, isOwn) : ''}${Number(m.image_view_limit) > 0 && !isOwn
       ? Number(m.image_view_count) >= Number(m.image_view_limit)
         ? `<span class="dm-ephemeral-expired"><i class="fas fa-eye-slash"></i> Fotoğrafın görüntüleme hakkı doldu</span>`
         : `<button type="button" class="dm-ephemeral-open" data-message-id="${m.id}" data-view-limit="${Number(m.image_view_limit)}" data-view-count="${Number(m.image_view_count) || 0}" aria-label="Sınırlı görüntülemeli fotoğrafı aç"><i class="fas fa-eye"></i><span>Fotoğraf</span><small>${Number(m.image_view_limit) - (Number(m.image_view_count) || 0)} görüntüleme</small></button>`
-      : imageUrls.length === 1
-        ? `<img src="${escHtml(imageUrls[0])}" class="dm-message-image" alt="Mesaj fotoğrafı" data-dm-image-url="${escHtml(imageUrls[0])}" loading="lazy" decoding="async" draggable="false" onerror="this.remove()" />`
-        : imageUrls.length > 1
-          ? `<div class="dm-message-image-grid" data-image-count="${imageUrls.length}">${imageUrls.map((url, index) => `<img src="${escHtml(url)}" class="dm-message-image" alt="Mesaj fotoğrafı ${index + 1}" data-dm-image-url="${escHtml(url)}" loading="lazy" decoding="async" draggable="false" onerror="this.remove()" />`).join('')}</div>`
-          : ''}
+      : dmPhotoAlbumHTML(imageUrls)}
     ${m.shared_gif_url ? `<img class="dm-shared-gif" src="${escHtml(m.shared_gif_url)}" alt="GIF" loading="lazy" decoding="async" />` : ''}
     ${m.shared_song_id ? `<div class="dm-shared-song">
       <span class="dm-shared-song-art">${m.song_cover_url ? `<img src="${escHtml(m.song_cover_url)}" alt="" loading="lazy" />` : '<i class="fas fa-music" aria-hidden="true"></i>'}</span>
@@ -20020,7 +20267,7 @@ function dmMessageHTML(m, myId, selMode, previousMessage = null) {
     ${dmMessageReactionsHTML(m.reactions, myId)}
     ${m.edited_at ? '<i class="fas fa-pen dm-msg-edited-mark" title="Düzenlendi"></i>' : ''}`;
 
-  return `${dmDaySeparatorHTML(m, previousMessage)}<div class="dm-msg-wrap${isOwn ? ' dm-own' : ''}${isContinued ? ' dm-continued' : ''}${m.voice_url ? ' dm-has-voice' : ''}${m.starred ? ' is-starred' : ''}${dmSelectedIds.has(String(m.id)) ? ' dm-msg-selected' : ''}" data-id="${m.id}" data-starred="${m.starred ? 'true' : 'false'}" data-sender-id="${escHtml(String(m.sender_id))}" data-created-at="${escHtml(String(m.created_at || ''))}" data-content="${escHtml(messageText)}" data-reactions="${escHtml(JSON.stringify(Array.isArray(m.reactions) ? m.reactions : []))}">
+  return `${dmDaySeparatorHTML(m, previousMessage)}<div class="dm-msg-wrap${isOwn ? ' dm-own' : ''}${isContinued ? ' dm-continued' : ''}${m.voice_url ? ' dm-has-voice' : ''}${showsPhotoAlbum ? ' dm-has-photo' : ''}${photoOnlyMessage ? ' dm-photo-only' : ''}${m.starred ? ' is-starred' : ''}${dmSelectedIds.has(String(m.id)) ? ' dm-msg-selected' : ''}" data-id="${m.id}" data-starred="${m.starred ? 'true' : 'false'}" data-sender-id="${escHtml(String(m.sender_id))}" data-created-at="${escHtml(String(m.created_at || ''))}" data-content="${escHtml(messageText)}" data-reactions="${escHtml(JSON.stringify(Array.isArray(m.reactions) ? m.reactions : []))}">
     <div class="dm-msg-cb-wrap" style="display:${selMode ? 'flex' : 'none'};align-items:center">
       <input type="checkbox" class="dm-msg-cb" data-id="${m.id}" ${dmSelectedIds.has(String(m.id)) ? 'checked' : ''} />
     </div>
@@ -22412,8 +22659,7 @@ function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
     if (Number.isFinite(audio.duration)) {
       const duration = document.getElementById('music-ad-dur');
       if (duration) duration.textContent = formatTime(audio.duration);
-      if (requestedStart !== null && Number.isFinite(requestedStart)) audio.currentTime = startAt;
-      else if (startAt > 0 && startAt < audio.duration) audio.currentTime = startAt;
+      if (startAt > 0 && startAt < audio.duration) audio.currentTime = startAt;
     }
   });
   audio.addEventListener('timeupdate', () => {
@@ -23204,6 +23450,51 @@ async function openAddToPlaylistMenu(songId) {
 }
 window.openAddToPlaylistMenu = openAddToPlaylistMenu;
 
+// ---------------------------------------------------------------------------
+// Oynatma cubugu icin ortak ilerleme hesabi.
+// YouTube disindaki dosyalarda (ozellikle degisken bit hizli mp3) tarayici
+// "duration" degerini calarken revize edebiliyor; ayrica artik aktif olmayan
+// eski bir <audio> nesnesi hala olay yayiyorsa ayni cubuga yaziyordu. Ikisi de
+// cubugun ileri geri "dans etmesine" yol aciyordu. Burada sure sabitlenir ve
+// yuzde, kullanici atlama yapmadikca geri gitmez.
+// ---------------------------------------------------------------------------
+function createMediaProgress(audio) {
+  let stableDuration = 0;
+  let lastPercent = -1;
+  let lastTime = 0;
+  const readDuration = () => {
+    let value = Number(audio.duration);
+    if (!Number.isFinite(value) || value <= 0) {
+      try {
+        if (audio.seekable && audio.seekable.length) value = Number(audio.seekable.end(audio.seekable.length - 1));
+      } catch { value = 0; }
+    }
+    if (!Number.isFinite(value) || value <= 0) return stableDuration;
+    if (value > stableDuration) stableDuration = value;
+    return stableDuration;
+  };
+  const reset = () => { stableDuration = 0; lastPercent = -1; lastTime = 0; };
+  audio.addEventListener('loadstart', reset);
+  audio.addEventListener('emptied', reset);
+  audio.addEventListener('durationchange', readDuration);
+  audio.addEventListener('seeking', () => { lastPercent = -1; });
+  readDuration();
+  return {
+    duration: readDuration,
+    percent() {
+      const duration = readDuration();
+      const time = Number(audio.currentTime) || 0;
+      if (!duration) return Math.max(0, lastPercent);
+      let percent = Math.min(100, Math.max(0, (time / duration) * 100));
+      const jumped = Math.abs(time - lastTime) > 1.5;
+      if (lastPercent >= 0 && !jumped && percent < lastPercent) percent = lastPercent;
+      lastTime = time;
+      lastPercent = percent;
+      return percent;
+    }
+  };
+}
+
 function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   if (listeningRoom && !listeningInternalOpen) {
     if (listeningRoom.isOwner) {
@@ -23217,16 +23508,26 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   // Zorunlu reklam önce kontrol edilir; yenileme veya şarkı değiştirme reklamı atlatmaz.
   const __isYouTubeSong = !!(song?.youtube_id || song?.source === 'youtube' || parseYouTubeIdFromUrl(audioUrl));
   if (!options.skipPendingAd && currentUser && !listeningRoomAdsDisabled() && !musicAdBypass && !song?.is_music_ad && !__isYouTubeSong) {
-    const previousAudio = currentAudio;
+    // Reklam kontrolu ag uzerinden geliyor; onu bekleyip sonra play() cagirinca
+    // tarayicinin "kullanici baslatti" izni dusuyor ve ses sessizce hic
+    // baslamiyordu (iOS/Safari basta olmak uzere). Bu yuzden sarki hemen,
+    // dokunusun icinde baslatilir; reklam varsa hemen devreye girer.
+    const startSong = (extra = {}) => {
+      musicAdBypass = true;
+      try { openMiniPlayer(audioUrl, slug, song, queue, queueIndex, { ...options, ...extra, skipPendingAd: true }); }
+      finally { musicAdBypass = false; }
+    };
+    startSong();
+    const startedAudio = currentAudio;
     api('/music-ads/pending').then(result => {
-      if (result?.ad) return playQueuedMusicAds(result.ad, () => {
-        stopMusicAdTracking(previousAudio);
-        musicAdBypass = true;
-        openMiniPlayer(audioUrl, slug, song, queue, queueIndex, { ...options, skipPendingAd: true });
-        musicAdBypass = false;
-      });
-      musicAdBypass = true; openMiniPlayer(audioUrl, slug, song, queue, queueIndex, { ...options, skipPendingAd: true }); musicAdBypass = false;
-    }).catch(() => { musicAdBypass = true; openMiniPlayer(audioUrl, slug, song, queue, queueIndex, { ...options, skipPendingAd: true }); musicAdBypass = false; });
+      if (!result?.ad) return;
+      // Kullanici bu arada baska bir seye gectiyse reklamla bolme.
+      if (currentAudio !== startedAudio) return;
+      const resumeAt = Number(startedAudio?.currentTime) || 0;
+      stopMusicAdTracking(startedAudio);
+      try { startedAudio?.pause(); } catch { /* yoksay */ }
+      playQueuedMusicAds(result.ad, () => startSong({ startAt: resumeAt, countPlay: false }));
+    }).catch(() => { /* reklam alinamadi: sarki zaten caliyor */ });
     return;
   }
   // If queue provided, update global queue state
@@ -23368,17 +23669,28 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
 
   function fmtTime(s) { const m=Math.floor(s/60); return m+':'+(Math.floor(s%60)+'').padStart(2,'0'); }
 
+  const miniProgress = createMediaProgress(audio);
+  const syncMiniDuration = () => {
+    const el = document.getElementById('gp-dur');
+    const duration = miniProgress.duration();
+    if (el && duration > 0) el.textContent = fmtTime(duration);
+  };
+  audio.addEventListener('durationchange', () => { if (currentAudio === audio) syncMiniDuration(); });
   audio.addEventListener('loadedmetadata', () => {
-    const el=document.getElementById('gp-dur');
-    if(el) el.textContent = fmtTime(audio.duration);
+    syncMiniDuration();
     const requestedStart = Number(options.startAt) || Number(song?.start_seconds) || 0;
-    if (requestedStart > 0 && requestedStart < audio.duration) audio.currentTime = requestedStart;
+    const duration = miniProgress.duration();
+    if (requestedStart > 0 && duration > 0 && requestedStart < duration) audio.currentTime = requestedStart;
   });
   audio.addEventListener('timeupdate', () => {
-    const pct = audio.duration ? (audio.currentTime/audio.duration)*100 : 0;
+    // Bu ses artik aktif degilse ortak cubuga yazma: eski ve yeni parca ayni
+    // cubugu guncelleyince cubuk ileri geri zipliyordu.
+    if (currentAudio !== audio) return;
+    const pct = miniProgress.percent();
     const fill = document.getElementById('gp-fill'); if(fill) fill.style.width = pct+'%';
     const seek = document.getElementById('gp-seek'); if(seek && !listeningSeekDragging) seek.value = pct;
     const cur = document.getElementById('gp-cur'); if(cur) cur.textContent = fmtTime(audio.currentTime);
+    syncMiniDuration();
     if (lyricsPanel?.classList.contains('open')) updateLyricsHighlight(document.getElementById('gp-lyrics-content'), audio.currentTime);
   });
 
@@ -23457,7 +23769,8 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       listeningSeekDragging = !!listeningRoom.isOwner;
       return;
     }
-    if (audio.duration) audio.currentTime = (parseFloat(e.target.value)/100)*audio.duration;
+    const seekDuration = miniProgress.duration();
+    if (seekDuration > 0) audio.currentTime = (parseFloat(e.target.value)/100)*seekDuration;
     saveMusicPlayback(audio, true);
   });
   globalSeek.addEventListener('change', e => {
@@ -23592,8 +23905,9 @@ function getNextQueueIndex(dir) { // dir: +1 ileri, -1 geri
 
 function playQueueTrack(index) {
   const song = currentQueue[index];
-  if (!song?.audio_url || !song.slug) return;
-  openMiniPlayer(song.audio_url, song.slug, song, currentQueue, index);
+  if (!song?.audio_url) return;
+  currentQueueIndex = index;
+  openMiniPlayer(song.audio_url, song.slug || '', song, currentQueue, index);
 }
 
 async function renderMusicDetail(app, slug) {
@@ -23694,14 +24008,20 @@ async function renderMusicDetail(app, slug) {
     </div>
   `;
 
+  // Sarkinin kendi sayfasinda <audio src="youtube.com/watch?v=..."> hicbir
+  // tarayicida calmaz; YouTube kaynakli sarkilar icin ortak YouTube adaptorunu
+  // kullaniyoruz (mini oynaticidaki ile ayni).
+  const detailYoutubeId = song.youtube_id || parseYouTubeIdFromUrl(song.audio_url || '') || '';
   const detailAudioPlaceholder = document.getElementById('detail-audio');
   const resumedAudio = currentAudio?.musicResume?.type === 'song' && currentAudio.musicResume.slug === song.slug
     ? currentAudio
     : null;
-  if (resumedAudio) {
+  if (resumedAudio && typeof resumedAudio.replaceWith === 'function' && detailAudioPlaceholder?.isConnected) {
     detailAudioPlaceholder.replaceWith(resumedAudio);
     resumedAudio.id = 'detail-audio';
-    resumedAudio.style.display = 'none';
+    if (resumedAudio.style) resumedAudio.style.display = 'none';
+  } else if (detailYoutubeId && detailAudioPlaceholder) {
+    detailAudioPlaceholder.removeAttribute('src');
   }
   // Baska bir sarki CALIYORKEN bu sayfaya girmek onu durdurmaz ve alttaki oynatici
   // bu sarkiya gecmez. Devralma yalnizca asagidaki takeOverPlayback() ile olur:
@@ -23712,7 +24032,14 @@ async function renderMusicDetail(app, slug) {
     stopMusicAdTracking(currentAudio);
     currentAudio.pause();
   }
-  const audio = trackMediaAudio(resumedAudio || detailAudioPlaceholder);
+  const audio = trackMediaAudio(
+    resumedAudio || (detailYoutubeId ? createYouTubeAudio(detailYoutubeId) : detailAudioPlaceholder)
+  );
+  // YouTube'da sure ancak ayri bir olcumle geldigi icin cubugun ve sure
+  // etiketinin calisabilmesi adina sureyi onceden olcuyoruz.
+  if (audio.youtubeId && typeof probeSongDuration === 'function') {
+    probeSongDuration(song, song.audio_url).then(seconds => audio.setProbedDuration?.(seconds)).catch(() => {});
+  }
   if (!otherTrackPlaying) {
     currentAudio = audio;
     currentSlug = song.slug;
@@ -23743,7 +24070,7 @@ async function renderMusicDetail(app, slug) {
     && [originalAudioUrl, remasteredAudioUrl].includes(savedPlayback.audio_url)
     ? savedPlayback
     : null;
-  if (!resumedAudio && savedDetailPlayback) audio.src = savedDetailPlayback.audio_url;
+  if (!resumedAudio && !detailYoutubeId && savedDetailPlayback) audio.src = savedDetailPlayback.audio_url;
   let activeVariant = audio.src === remasteredAudioUrl || savedDetailPlayback?.audio_url === remasteredAudioUrl ? 'remastered' : 'original';
   audio.musicResume = {
     type: 'song',
@@ -23807,11 +24134,12 @@ async function renderMusicDetail(app, slug) {
   const applySongStart = () => {
     if (messagePlaybackApplied) return;
     messagePlaybackApplied = true;
-    if (durEl) durEl.textContent = fmt(audio.duration);
+    const totalDuration = Number(audio.duration) || 0;
+    if (durEl && totalDuration > 0) durEl.textContent = fmt(totalDuration);
     const startAt = requestedStart !== null && Number.isFinite(requestedStart)
-      ? Math.min(Math.max(0, requestedStart), Math.max(0, audio.duration - 0.05))
+      ? Math.min(Math.max(0, requestedStart), Math.max(0, totalDuration - 0.05))
       : Number(savedDetailPlayback?.currentTime) || 0;
-    if (startAt > 0 && startAt < audio.duration) audio.currentTime = startAt;
+    if (startAt > 0 && totalDuration > 0 && startAt < totalDuration) audio.currentTime = startAt;
     if (autoplayFromMessage) {
       // Paylasilan baglantidan gelindi: baslatma istegi acikca var.
       takeOverPlayback();
@@ -23824,13 +24152,22 @@ async function renderMusicDetail(app, slug) {
   };
   audio.addEventListener('loadedmetadata', applySongStart);
   if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) applySongStart();
+  const detailProgress = createMediaProgress(audio);
+  const syncDetailDuration = () => {
+    const duration = detailProgress.duration();
+    if (durEl && duration > 0) durEl.textContent = fmt(duration);
+  };
+  audio.addEventListener('durationchange', syncDetailDuration);
+  syncDetailDuration();
   audio.addEventListener('timeupdate', () => {
+    if (currentAudio !== audio) return;
     audio.musicResume.audio_url = audio.currentSrc || audio.src;
     audio.musicResume.song.audio_url = audio.musicResume.audio_url;
-    const pct = audio.duration ? (audio.currentTime/audio.duration)*100 : 0;
+    const pct = detailProgress.percent();
     if(fill) fill.style.width = pct + '%';
     if(seek && !detailSeekDragging) seek.value = pct;
     if(curEl) curEl.textContent = fmt(audio.currentTime);
+    syncDetailDuration();
     if (timedLyrics.length) updateLyricsHighlight(document.getElementById('detail-lyrics'), audio.currentTime);
   });
   audio.addEventListener('ended', () => {
@@ -23861,18 +24198,27 @@ async function renderMusicDetail(app, slug) {
       return;
     }
     if (audio.paused) {
-      if (currentUser) {
-        const pending = await api('/music-ads/pending').catch(() => null);
-        if (!listeningRoomAdsDisabled() && pending?.ad) return playQueuedMusicAds(pending.ad, () => {
-          takeOverPlayback();
-          audio.play().catch(() => {});
-          playBtn.innerHTML = '<i class="fas fa-pause"></i>';
-        });
-      }
       // Oynat tusuna basildi: alttaki sarki artik durur, yerini bu alir.
+      // Reklam sorgusunu beklersek tarayicinin "kullanici baslatti" izni duser
+      // ve play() sessizce reddedilir; bu yuzden once baslatip sonra soruyoruz.
       takeOverPlayback();
-      audio.play();
+      const started = audio.play();
+      if (started?.catch) started.catch(() => toast('Oynatmak için tekrar dokun.', 'error'));
       playBtn.innerHTML = '<i class="fas fa-pause"></i>';
+      if (currentUser && !listeningRoomAdsDisabled()) {
+        const pending = await api('/music-ads/pending').catch(() => null);
+        if (pending?.ad && currentAudio === audio) {
+          const resumeAt = Number(audio.currentTime) || 0;
+          stopMusicAdTracking(audio);
+          try { audio.pause(); } catch { /* yoksay */ }
+          playQueuedMusicAds(pending.ad, () => {
+            takeOverPlayback();
+            if (resumeAt > 0) { try { audio.currentTime = resumeAt; } catch { /* yoksay */ } }
+            audio.play()?.catch?.(() => {});
+            playBtn.innerHTML = '<i class="fas fa-pause"></i>';
+          });
+        }
+      }
     } else {
       audio.pause();
       playBtn.innerHTML = '<i class="fas fa-play"></i>';
@@ -23891,7 +24237,8 @@ async function renderMusicDetail(app, slug) {
       detailSeekDragging = !!listeningRoom.isOwner;
       return;
     }
-    if (audio.duration) audio.currentTime = (parseFloat(e.target.value) / 100) * audio.duration;
+    const seekDuration = detailProgress.duration();
+    if (seekDuration > 0) audio.currentTime = (parseFloat(e.target.value) / 100) * seekDuration;
     saveMusicPlayback(audio, true);
   });
   seek?.addEventListener('change', e => {
@@ -24647,7 +24994,7 @@ function showStoryUploadModal() {
     <section class="social-compose-preview-pane">
       <div class="social-compose-preview-frame social-compose-story-frame">
         <div id="story-media-preview" class="story-media-preview" hidden></div>
-        <div class="social-compose-preview-empty" id="story-preview-empty"><i class="fas fa-circle-plus"></i><strong>Hikayeni oluştur</strong><span>Fotoğrafını veya videonu buraya ekle</span></div>
+        <label class="social-compose-preview-empty social-compose-dropzone" id="story-preview-empty" for="story-media"><i class="fas fa-circle-plus"></i><strong>Hikayeni buraya sürükle</strong><span>1-3 fotoğraf veya bir video</span><span class="social-compose-empty-cta"><i class="fas fa-plus"></i> Medya seç</span></label>
         <label class="social-compose-pick"><i class="fas fa-plus"></i><span id="story-media-pick-label">1-3 fotoğraf veya bir video seç</span><input id="story-media" type="file" accept="image/*,video/*" multiple /></label>
       </div>
       <div class="social-compose-upload-hint"><i class="fas fa-clock"></i><span>Hikayen seçtiğin süre boyunca yayında kalır.</span></div>
@@ -24674,6 +25021,7 @@ function showStoryUploadModal() {
   </div>`, 'social-compose-modal');
   let songs = [], selectedSong = null, selectedStoryFiles = pendingStoryFiles, selectedStoryFilters = pendingStoryFilters;
   let selectedStoryDefaultFilter = savedDraft?.filter || 'none';
+  bindComposerDropzone('.social-compose-story-frame', 'story-media');
   const mediaInput = $('#story-media'), preview = $('#story-media-preview'), songList = $('#story-song-list');
   let storyPreviewUrls = [];
   let activeStoryPreviewIndex = 0;
@@ -25506,7 +25854,8 @@ async function renderMediaExplore(app) {
       search.value = initialDate;
     }
     // Sitedeki tüm medya aşağı kaydırdıkça parça parça yüklenir; hiçbir içerik atlanmaz.
-    const MEDIA_EXPLORE_PAGE_SIZE = 24;
+    const MEDIA_EXPLORE_PAGE_SIZE = 30;
+    const seenMediaKeys = new Set();
     const mediaSources = {
       photo: { offset: 0, hasMore: true, path: offset => `/photos?limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` },
       reals: { offset: 0, hasMore: true, path: offset => `/reals?source=media&limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` },
@@ -25528,17 +25877,30 @@ async function renderMediaExplore(app) {
     const fetchMediaSource = async type => {
       const source = mediaSources[type];
       if (!source.hasMore) return [];
-      try {
-        const batch = await api(source.path(source.offset));
-        const rows = Array.isArray(batch) ? batch : [];
-        source.offset += rows.length;
-        if (rows.length < MEDIA_EXPLORE_PAGE_SIZE) source.hasMore = false;
-        return rows.map(content => ({ type, content }));
-      } catch (error) {
-        source.hasMore = false;
-        console.warn(`Medya keşfette ${type} içerikleri yüklenemedi:`, error.message || error);
-        return [];
+      let rows = null;
+      // Ilk sayfa gecici bir ag hatasiyla bos donerse tum kaynak kapanip
+      // "hic icerik yok" gorunuyordu; bir kez daha deniyoruz.
+      for (let attempt = 0; attempt < 2 && rows === null; attempt += 1) {
+        try {
+          const batch = await api(source.path(source.offset));
+          rows = Array.isArray(batch) ? batch : [];
+        } catch (error) {
+          const retriable = source.offset === 0 && attempt === 0;
+          console.warn(`Medya keşfette ${type} içerikleri yüklenemedi:`, error.message || error);
+          if (!retriable) { source.hasMore = false; return []; }
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
       }
+      if (rows === null) { source.hasMore = false; return []; }
+      source.offset += rows.length;
+      if (rows.length < MEDIA_EXPLORE_PAGE_SIZE) source.hasMore = false;
+      // Ayni icerik iki kez listelenmesin (silme/ekleme sayfalamayi kaydirabilir).
+      return rows.filter(content => {
+        const key = `${type}:${content?.id}`;
+        if (seenMediaKeys.has(key)) return false;
+        seenMediaKeys.add(key);
+        return true;
+      }).map(content => ({ type, content }));
     };
 
     const mediaResultHTML = item => {
@@ -25788,7 +26150,16 @@ async function showPhotoLikes(photoId) {
 function photoCardHTML(p, showSave = false) {
   const imageUrls = photoImageUrls(p);
   const dateKey = mediaDateKey(p.created_at);
-  const galleryControls = imageUrls.length > 1 ? `<div class="photo-gallery-controls" aria-label="Fotoğraf galerisi"><button type="button" class="photo-gallery-arrow photo-gallery-prev" data-gallery-step="-1" aria-label="Önceki fotoğraf"><i class="fas fa-chevron-left"></i></button><div class="photo-gallery-dots">${imageUrls.map((_, index) => `<button type="button" class="photo-gallery-dot${index === 0 ? ' active' : ''}" data-gallery-go="${index}" aria-label="${index + 1}. fotoğraf" aria-current="${index === 0 ? 'true' : 'false'}"></button>`).join('')}</div><button type="button" class="photo-gallery-arrow photo-gallery-next" data-gallery-step="1" aria-label="Sonraki fotoğraf"><i class="fas fa-chevron-right"></i></button></div>` : '';
+  const hasGallery = imageUrls.length > 1;
+  const galleryControls = hasGallery ? `<div class="photo-gallery-controls" aria-label="Fotoğraf galerisi"><button type="button" class="photo-gallery-arrow photo-gallery-prev" data-gallery-step="-1" aria-label="Önceki fotoğraf"><i class="fas fa-chevron-left"></i></button><div class="photo-gallery-dots">${imageUrls.map((_, index) => `<button type="button" class="photo-gallery-dot${index === 0 ? ' active' : ''}" data-gallery-go="${index}" aria-label="${index + 1}. fotoğraf" aria-current="${index === 0 ? 'true' : 'false'}"></button>`).join('')}</div><button type="button" class="photo-gallery-arrow photo-gallery-next" data-gallery-step="1" aria-label="Sonraki fotoğraf"><i class="fas fa-chevron-right"></i></button></div>` : '';
+  const galleryCounter = hasGallery ? `<span class="photo-gallery-counter" aria-hidden="true"><b>1</b>/${imageUrls.length}</span>` : '';
+  const filterCss = escHtml(mediaFilterCss(p.media_filter));
+  const altText = escHtml(p.title || p.caption || '');
+  // Tek gorsel: eski yapi. Coklu gorsel: yatay kaydirmali, parmakla gecilebilen
+  // serit (Instagram'daki gibi). Her kare tam genislikte ve kaydirma hizalamali.
+  const mediaInner = hasGallery
+    ? `<div class="photo-gallery-track" data-gallery-track>${imageUrls.map((url, index) => `<div class="photo-gallery-slide"><img src="${escHtml(url)}" class="photo-native" alt="${altText}" draggable="false" loading="${index === 0 ? 'eager' : 'lazy'}" decoding="async" style="filter:${filterCss}"/></div>`).join('')}</div>`
+    : `<img src="${escHtml(imageUrls[0])}" class="photo-native" alt="${altText}" draggable="false" loading="lazy" decoding="async" style="filter:${filterCss}"/>`;
   const isOwnPost = currentUser && currentUser.id === p.user_id;
   const songBlock = p.song_title && p.song_id
     ? `<div class="photo-song-row ig-post-song-row"><button class="photo-song photo-song-card ig-post-song${p.song_status === 'active' ? '' : ' is-unavailable'}" data-audio="${escHtml(p.song_audio_url || '')}" data-song-slug="${escHtml(p.song_slug || '')}" data-song-status="${escHtml(p.song_status || 'unavailable')}" data-start="${Number(p.song_start_seconds) || 0}" type="button"><i class="fas fa-music" aria-hidden="true"></i><span><strong>${escHtml(p.song_title)}</strong>${p.song_artist ? `<small class="photo-song-artist">${escHtml(p.song_artist)}</small>` : ''}<small class="photo-song-unavailable"${p.song_status === 'active' ? ' hidden' : ''}>Müzik kullanımda değil</small></span></button></div>`
@@ -25807,7 +26178,8 @@ function photoCardHTML(p, showSave = false) {
     </div>
     <div class="photo-media-wrap ig-post-media">
       <div class="photo-media-backdrop" style="background-image:url('${escHtml(imageUrls[0])}')"></div>
-      <div class="photo-native-link" data-photo-open="${p.id}"><img src="${escHtml(imageUrls[0])}" class="photo-native" alt="${escHtml(p.title || p.caption || '')}" draggable="false" loading="lazy" decoding="async" style="filter:${escHtml(mediaFilterCss(p.media_filter))}"/></div>
+      <div class="photo-native-link${hasGallery ? ' has-gallery' : ''}" data-photo-open="${p.id}">${mediaInner}</div>
+      ${galleryCounter}
       ${galleryControls}
       ${p.song_title && p.song_id ? `<div class="photo-audio-controls"><button class="photo-audio-toggle" type="button" title="Müziği aç" aria-label="Müziği aç"><i class="fas fa-volume-off"></i></button><input class="photo-volume" type="range" min="0" max="100" value="${Math.round(getMediaVolume() * 100)}" aria-label="Ses seviyesi" title="Ses seviyesi" /></div>` : ''}
     </div>
@@ -25824,6 +26196,39 @@ function photoCardHTML(p, showSave = false) {
     </div>
   </article>`;
 }
+// Paylasim ekranlarinda onizleme cercevesinin tamami birakma alani olsun:
+// dosyayi suruklemek de, uzerine tiklamak da ayni secimi acar.
+function bindComposerDropzone(frameSelector, inputId) {
+  const frame = document.querySelector(frameSelector);
+  const input = document.getElementById(inputId);
+  if (!frame || !input || frame.dataset.dropzoneBound === '1') return;
+  frame.dataset.dropzoneBound = '1';
+  const stop = event => { event.preventDefault(); event.stopPropagation(); };
+  ['dragenter', 'dragover'].forEach(type => frame.addEventListener(type, event => {
+    stop(event);
+    frame.classList.add('is-dragover');
+  }));
+  ['dragleave', 'dragend'].forEach(type => frame.addEventListener(type, event => {
+    if (type === 'dragleave' && frame.contains(event.relatedTarget)) return;
+    frame.classList.remove('is-dragover');
+  }));
+  frame.addEventListener('drop', event => {
+    stop(event);
+    frame.classList.remove('is-dragover');
+    const files = [...(event.dataTransfer?.files || [])].filter(file => file && file.size >= 0);
+    if (!files.length) return;
+    try {
+      const transfer = new DataTransfer();
+      (input.multiple ? files : files.slice(0, 1)).forEach(file => transfer.items.add(file));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (error) {
+      console.warn('Sürüklenen dosya alınamadı:', error.message || error);
+      toast('Dosya sürüklenerek eklenemedi, seçerek deneyin.', 'error');
+    }
+  });
+}
+
 function photoImageUrls(photo) {
   let urls = photo?.image_urls;
   if (typeof urls === 'string') {
@@ -25831,20 +26236,42 @@ function photoImageUrls(photo) {
   }
   return Array.isArray(urls) && urls.length ? urls.filter(url => typeof url === 'string' && url) : (photo?.url ? [photo.url] : []);
 }
-function setPhotoGalleryIndex(card, index) {
+// Coklu fotograf gonderilerinde aktif kareyi guncelle. Serit varsa kaydirarak
+// gecer (parmakla kaydirmayla ayni yol), yoksa eski src degistirme yontemine duser.
+function syncPhotoGalleryUi(card, index) {
   const urls = photoImageUrls({ image_urls: card.dataset.galleryImages, url: card.dataset.photoUrl });
   if (!urls.length) return;
-  const nextIndex = (index + urls.length) % urls.length;
+  const nextIndex = Math.min(Math.max(index, 0), urls.length - 1);
   card.dataset.galleryIndex = String(nextIndex);
-  const image = card.querySelector('.photo-native');
   const backdrop = card.querySelector('.photo-media-backdrop');
-  if (image) image.src = urls[nextIndex];
-  if (backdrop) backdrop.style.backgroundImage = `url("${urls[nextIndex].replace(/["\\]/g, '\\$&')}")`;
+  if (backdrop) backdrop.style.backgroundImage = `url("${String(urls[nextIndex]).replace(/["\\]/g, '\\$&')}")`;
   card.querySelectorAll('.photo-gallery-dot').forEach((dot, dotIndex) => {
     const active = dotIndex === nextIndex;
     dot.classList.toggle('active', active);
     dot.setAttribute('aria-current', active ? 'true' : 'false');
   });
+  const counter = card.querySelector('.photo-gallery-counter b');
+  if (counter) counter.textContent = String(nextIndex + 1);
+  const prev = card.querySelector('.photo-gallery-prev');
+  const next = card.querySelector('.photo-gallery-next');
+  if (prev) prev.classList.toggle('is-hidden', nextIndex === 0);
+  if (next) next.classList.toggle('is-hidden', nextIndex === urls.length - 1);
+}
+
+function setPhotoGalleryIndex(card, index) {
+  const urls = photoImageUrls({ image_urls: card.dataset.galleryImages, url: card.dataset.photoUrl });
+  if (!urls.length) return;
+  const track = card.querySelector('[data-gallery-track]');
+  if (track) {
+    const nextIndex = Math.min(Math.max(index, 0), urls.length - 1);
+    track.scrollTo({ left: nextIndex * track.clientWidth, behavior: 'smooth' });
+    syncPhotoGalleryUi(card, nextIndex);
+    return;
+  }
+  const nextIndex = (index + urls.length) % urls.length;
+  const image = card.querySelector('.photo-native');
+  if (image) image.src = urls[nextIndex];
+  syncPhotoGalleryUi(card, nextIndex);
 }
 function photoAdCardHTML(a) { return `<article class="photo-card photo-ad-card" data-ad-id="${a.id}" style="padding:0;overflow:hidden;cursor:pointer"><div class="photo-card-head" style="padding:12px"><div style="width:34px;height:34px;border-radius:50%;background:var(--accent-red);display:grid;place-items:center;color:#fff"><i class="fas fa-bullhorn"></i></div><b>Reklam</b><small style="color:var(--text-muted)">Sponsorlu</small></div><div class="photo-media-wrap"><div class="photo-media-backdrop" style="background-image:url('${escHtml(a.image_url)}')"></div><img src="${escHtml(a.image_url)}" class="photo-native" alt="${escHtml(a.title)}"/></div><div style="padding:12px"><h3>${escHtml(a.title)}</h3>${descriptionPreviewHTML(a.description, 'photo-ad-description', 140)}</div></article>`; }
 // feed: dinleyicilerin bağlanacağı kapsam (sonsuz kaydırmada yalnızca yeni gelen parti).
@@ -25882,6 +26309,29 @@ function bindPhotoFeed(feed, observerScope = feed) {
       if (event.target.closest('a, button')) return;
       navigate(card.dataset.realsRoute);
     });
+  });
+  feed.querySelectorAll('[data-gallery-track]').forEach(track => {
+    const card = track.closest('[data-photo-id]');
+    if (!card) return;
+    let scrollTimer = 0;
+    const syncFromScroll = () => {
+      const width = track.clientWidth || 1;
+      syncPhotoGalleryUi(card, Math.round(track.scrollLeft / width));
+    };
+    track.addEventListener('scroll', () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(syncFromScroll, 60);
+    }, { passive: true });
+    // Yatay kaydirma bittiginde gelen tiklama fotografi acmasin.
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+    track.addEventListener('pointerdown', event => { startX = event.clientX; startY = event.clientY; moved = false; }, { passive: true });
+    track.addEventListener('pointermove', event => {
+      if (Math.abs(event.clientX - startX) > 8 && Math.abs(event.clientX - startX) > Math.abs(event.clientY - startY)) moved = true;
+    }, { passive: true });
+    track.addEventListener('click', event => { if (moved) { event.stopPropagation(); event.preventDefault(); moved = false; } }, true);
+    syncPhotoGalleryUi(card, Number(card.dataset.galleryIndex || 0));
   });
   feed.querySelectorAll('.photo-gallery-controls').forEach(controls => {
     const card = controls.closest('[data-photo-id]');
@@ -26015,14 +26465,22 @@ function bindPhotoFeed(feed, observerScope = feed) {
               video.muted = false;
             }
           }).catch(error => {
-            if (error.name !== 'AbortError') {
-              const retryButton = entry.target.querySelector('.reals-media-retry');
-              if (retryButton) {
-                retryButton.querySelector('span').textContent = 'Videoyu başlatmak için dokun';
-                retryButton.hidden = false;
-              }
-              console.warn('Reals önizlemesi başlatılamadı:', error);
+            if (error.name === 'AbortError') return;
+            if (error.name === 'NotAllowedError') {
+              // iOS / dusuk guc modu: sessiz video bile dokunmadan baslamiyor.
+              // Dugme gostermek yerine ilk dokunusta kendiliginden baslat.
+              video.muted = true;
+              onMediaAutoplayUnlock(() => {
+                if (video.isConnected && video.classList.contains('is-visible')) video.play().catch(() => {});
+              });
+              return;
             }
+            const retryButton = entry.target.querySelector('.reals-media-retry');
+            if (retryButton) {
+              retryButton.querySelector('span').textContent = 'Videoyu başlatmak için dokun';
+              retryButton.hidden = false;
+            }
+            console.warn('Reals önizlemesi başlatılamadı:', error);
           });
         } else {
           clearTimeout(video._stallTimer);
@@ -26946,10 +27404,11 @@ function showPhotoUploadModal() {
           </div>
           <button type="button" id="photo-crop-current" class="photo-compose-action photo-compose-crop" title="Fotoğrafı düzenle" aria-label="Seçili fotoğrafı düzenle" hidden><i class="fas fa-crop-simple"></i></button>
           <button type="button" id="photo-remove-current" class="photo-compose-action photo-compose-remove" title="Fotoğrafı kaldır" aria-label="Seçili fotoğrafı kaldır" hidden><i class="fas fa-trash"></i></button>
-          <div class="social-compose-preview-empty" id="photo-preview-empty"><i class="fas fa-image"></i><strong>Fotoğrafını ekle</strong><span>Paylaşım önizlemen burada görünür</span></div>
+          <label class="social-compose-preview-empty social-compose-dropzone" id="photo-preview-empty" for="photo-file"><i class="fas fa-image"></i><strong>Fotoğraflarını buraya sürükle</strong><span>Ya da cihazından seç · tek gönderide 10 fotoğrafa kadar</span><span class="social-compose-empty-cta"><i class="fas fa-plus"></i> Fotoğraf seç</span></label>
           <label class="social-compose-pick"><i class="fas fa-plus"></i> Fotoğraf ekle<input id="photo-file" type="file" accept="image/*" multiple /></label>
         </div>
-        <div class="social-compose-upload-hint"><i class="fas fa-images"></i><span>Tek bir gönderide en fazla 10 fotoğraf paylaş. Seçili görseli kırpmak için düzenleme simgesine dokun.</span></div>
+        <div class="photo-compose-filmstrip" id="photo-compose-filmstrip" hidden></div>
+        <div class="social-compose-upload-hint"><i class="fas fa-images"></i><span>Seçili görseli kırpmak için düzenleme simgesine dokun; sırayı değiştirmek için küçük görselleri sürükle.</span></div>
       </section>
       <section class="social-compose-fields">
         <div class="form-group"><label>Başlık</label><input id="photo-title" maxlength="120" placeholder="Paylaşımına bir başlık ekle…" /></div>
@@ -27011,6 +27470,16 @@ function showPhotoUploadModal() {
   const galleryControls = document.querySelector('.photo-compose-gallery-controls');
   const photoCropButton = document.getElementById('photo-crop-current');
   const photoRemoveButton = document.getElementById('photo-remove-current');
+  const filmstrip = document.getElementById('photo-compose-filmstrip');
+  const renderPhotoFilmstrip = () => {
+    if (!filmstrip) return;
+    filmstrip.hidden = selectedPhotoFiles.length < 2;
+    filmstrip.innerHTML = selectedPhotoFiles.map((item, index) => `<button type="button" class="photo-compose-thumb${index === activePhotoIndex ? ' is-active' : ''}" data-thumb-index="${index}" aria-label="${index + 1}. fotoğraf" aria-current="${index === activePhotoIndex ? 'true' : 'false'}"><img src="${escHtml(item.previewUrl)}" alt="" /><span class="photo-compose-thumb-order">${index + 1}</span></button>`).join('');
+    filmstrip.querySelectorAll('[data-thumb-index]').forEach(button => button.addEventListener('click', () => {
+      activePhotoIndex = Number(button.dataset.thumbIndex);
+      renderPhotoComposerGallery();
+    }));
+  };
   const renderPhotoComposerGallery = () => {
     const hasPhotos = selectedPhotoFiles.length > 0;
     document.querySelector('.social-compose-photo-frame')?.classList.toggle('has-media', hasPhotos);
@@ -27034,7 +27503,9 @@ function showPhotoUploadModal() {
         renderPhotoComposerGallery();
       };
     });
+    renderPhotoFilmstrip();
   };
+  bindComposerDropzone('.social-compose-photo-frame', 'photo-file');
   document.getElementById('photo-file')?.addEventListener('change', event => {
     const newFiles = [...(event.target.files || [])];
     event.target.value = '';

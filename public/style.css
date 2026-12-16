@@ -1912,6 +1912,10 @@ label { display: block; font-size: 13px; font-weight: 500; color: var(--text-sec
 
 /* Fotoğraf kartlarında medya alanı sabit kalır; görsel kendi oranında sığdırılır. */
 .photos-feed { display:flex; flex-direction:column; gap:18px; width:100%; max-width:680px; margin:0 auto; }
+/* Ana sayfa medya akisi parca parca yukleniyor; sarmalayici duzeni bozmasin. */
+.home-media-batch { display: contents; }
+.photos-feed > .media-explore-sentinel { width: 100%; grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 10px 0 22px; }
+.photos-feed > .media-explore-sentinel[hidden] { display: none !important; }
 .photos-feed { max-width:1120px; }
 .photo-card { break-inside: avoid; scroll-snap-align: start; margin: 0 0 16px; padding: 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); }
 .photo-card-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; font-size:13px; font-weight:700; }
@@ -5062,10 +5066,10 @@ pre, .page-reader-content { font-family: 'Inter', sans-serif; }
 .gplayer-btn:hover { color: var(--text-primary); }
 .gplayer-play { background: var(--accent-red); color: #fff !important; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 50%; }
 .gplayer-progress-wrap { flex: 1; display: flex; align-items: center; gap: 10px; }
-.gplayer-time { font-size: 11px; color: var(--text-muted); flex-shrink: 0; min-width: 32px; }
+.gplayer-time { font-size: 11px; color: var(--text-muted); flex-shrink: 0; min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; white-space: nowrap; }
 .gplayer-bar-wrap { flex: 1; position: relative; }
 .gplayer-bar-bg { height: 4px; background: var(--border); border-radius: 4px; position: relative; }
-.gplayer-bar-fill { height: 100%; background: var(--accent-red); border-radius: 4px; transition: width 0.1s; }
+.gplayer-bar-fill { height: 100%; background: var(--accent-red); border-radius: 4px; transition: width 0.28s linear; will-change: width; }
 .gplayer-seek { position: absolute; top: 50%; left: 0; width: 100%; transform: translateY(-50%); opacity: 0; cursor: pointer; height: 16px; margin: 0; padding: 0; }
 .gplayer-close { background: none; border: none; color: var(--text-muted); font-size: 16px; cursor: pointer; padding: 6px; margin-left: 8px; }
 .gplayer-close:hover { color: var(--text-primary); }
@@ -5377,9 +5381,9 @@ body.music-list-page .music-search-bar { margin-bottom: 14px !important; }
 .sdp-together-btn { display:inline-flex;min-height:38px;align-items:center;justify-content:center;gap:8px;padding:0 13px;border:1px solid rgba(var(--accent-rgb),.45);border-radius:11px;background:rgba(var(--accent-rgb),.08);color:var(--accent-red2);font-size:12px;font-weight:700;cursor:pointer; }
 .sdp-together-btn:hover { background:rgba(var(--accent-rgb),.16); }
 .sdp-progress-wrap { flex:1; display:flex; align-items:center; gap:8px; min-width:0; }
-.sdp-time { font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.sdp-time { font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums; font-feature-settings:"tnum" 1; white-space:nowrap; min-width:34px; text-align:center; flex:none; }
 .sdp-bar-bg { flex:1; height:5px; background:rgba(255,255,255,0.1); border-radius:5px; position:relative; cursor:pointer; }
-.sdp-bar-fill { height:100%; background:var(--accent-red); border-radius:5px; pointer-events:none; transition:width 0.1s; }
+.sdp-bar-fill { height:100%; background:var(--accent-red); border-radius:5px; pointer-events:none; transition:width 0.28s linear; will-change:width; }
 .sdp-seek { position:absolute; top:50%; left:0; width:100%; transform:translateY(-50%); opacity:0; cursor:pointer; height:18px; margin:0; padding:0; }
 .sdp-vol-wrap { min-height:42px; display:flex; align-items:center; gap:9px; flex-shrink:0; padding:0 11px 0 7px; border:1px solid rgba(255,255,255,.1); border-radius:999px; background:linear-gradient(135deg,rgba(255,255,255,.065),rgba(255,255,255,.025)); }
 .sdp-vol-btn { width:30px; height:30px; display:grid; place-items:center; flex:0 0 30px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--text-secondary); font-size:15px; cursor:pointer; transition:background .16s ease,color .16s ease; }

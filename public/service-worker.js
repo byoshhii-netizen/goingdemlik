@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cigcig-app-shell-v39';
+const CACHE_NAME = 'cigcig-app-shell-v43';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',

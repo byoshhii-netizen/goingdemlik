@@ -1318,10 +1318,77 @@ function callSnapshot(call) {
     participants: [...call.participants.values()].map(p => ({ socketId: p.socketId, user: p.user, muted: !!p.muted }))
   };
 }
+// Birebir arama bitince sohbete bir arama kaydi dusurur (Instagram'daki gibi):
+// "Sesli arama · 2:14", "Cevapsiz arama", "Arama reddedildi" vb.
+async function logDirectCallEvent(call, reason) {
+  try {
+    if (!call || call.type !== 'direct' || call.callLogged) return;
+    call.callLogged = true;
+    const callerId = Number(call.caller?.id);
+    const otherId = [...call.invitedUserIds].map(Number).find(id => id !== callerId);
+    if (!callerId || !otherId) return;
+    const connectedAt = call.connectedAt ? Date.parse(call.connectedAt) : 0;
+    const duration = connectedAt ? Math.max(0, Math.round((Date.now() - connectedAt) / 1000)) : 0;
+    let status = 'completed';
+    if (!connectedAt) {
+      if (reason === 'declined') status = 'declined';
+      else if (reason === 'busy') status = 'busy';
+      else if (reason === 'cancelled') status = 'cancelled';
+      else status = 'missed';
+    }
+    const labels = {
+      completed: `Sesli arama · ${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}`,
+      missed: 'Cevapsız sesli arama',
+      declined: 'Sesli arama reddedildi',
+      busy: 'Kullanıcı meşguldü',
+      cancelled: 'Sesli arama iptal edildi'
+    };
+    const u1 = Math.min(callerId, otherId);
+    const u2 = Math.max(callerId, otherId);
+    let { rows: convRows } = await query('SELECT id FROM dm_conversations WHERE user1_id=$1 AND user2_id=$2', [u1, u2]);
+    if (!convRows.length) {
+      const created = await query('INSERT INTO dm_conversations (user1_id,user2_id) VALUES ($1,$2) ON CONFLICT (user1_id,user2_id) DO NOTHING RETURNING id', [u1, u2]);
+      convRows = created.rows.length ? created.rows
+        : (await query('SELECT id FROM dm_conversations WHERE user1_id=$1 AND user2_id=$2', [u1, u2])).rows;
+    }
+    if (!convRows.length) return;
+    const conversationId = convRows[0].id;
+    const event = {
+      kind: 'voice',
+      status,
+      duration_seconds: duration,
+      caller_id: callerId,
+      started_at: call.startedAt,
+      connected_at: call.connectedAt || null,
+      ended_at: new Date().toISOString()
+    };
+    const { rows: inserted } = await query(
+      'INSERT INTO dm_messages (conversation_id,sender_id,content,call_event) VALUES ($1,$2,$3,$4::jsonb) RETURNING *',
+      [conversationId, callerId, labels[status] || labels.completed, JSON.stringify(event)]
+    );
+    await query('UPDATE dm_conversations SET last_message_at=NOW() WHERE id=$1', [conversationId]);
+    const { rows: people } = await query('SELECT id,username,nickname,avatar,avatar_removed FROM users WHERE id=ANY($1)', [[callerId, otherId]]);
+    const caller = people.find(row => Number(row.id) === callerId);
+    const other = people.find(row => Number(row.id) === otherId);
+    if (!caller || !other) return;
+    // Arama kaydi bildirim/push uretmez: zil zaten calmisti.
+    io.to([`user:${callerId}`, `user:${otherId}`]).emit('dm:message', {
+      conversationId,
+      messageId: inserted[0].id,
+      senderId: callerId,
+      usernames: [caller.username, other.username],
+      preview: inserted[0].content
+    });
+  } catch (error) {
+    console.warn('[call] Arama kaydı sohbete yazılamadı:', error.message || error);
+  }
+}
+
 function endCall(call, reason = 'ended') {
   if (!activeCalls.has(call.id)) return;
   clearTimeout(call.ringTimer);
   activeCalls.delete(call.id);
+  if (call.type === 'direct') logDirectCallEvent(call, reason);
   if (call.groupId && activeGroupCalls.get(String(call.groupId)) === call.id) activeGroupCalls.delete(String(call.groupId));
   const rooms = new Set([...call.invitedUserIds].map(id => `user:${id}`));
   for (const participant of call.participants.values()) rooms.add(participant.socketId);
@@ -11352,6 +11419,12 @@ app.post('/api/admin/settings', adminMiddleware, async (req, res) => {
     }
     value = boolValue(value) ? '1' : '0';
   }
+  if (key === 'call_voice_effects_scope') {
+    if (!['founder', 'everyone', 'off'].includes(String(value))) {
+      return res.status(400).json({ error: 'Ses efekti yetkisi founder, everyone veya off olmalı' });
+    }
+    value = String(value);
+  }
   if (key === 'dark_theme_style') {
     if (!['classic', 'instagram'].includes(String(value))) {
       return res.status(400).json({ error: 'Geçerli bir koyu tema seçin' });
@@ -13106,7 +13179,7 @@ app.get('/api/settings/public', async (req, res) => {
     'photo_song_clip_seconds','music_page_tagline','level_system_enabled','badge_system_enabled','other_songs_enabled','beta_mode_enabled','newspaper_left_quote','newspaper_right_quote','newspaper_author',
     'newspaper_flag_url','newspaper_background_url','loading_screen_title','loading_screen_tagline','loading_screen_status','default_avatar_url','default_avatar_size',
     'dm_wallpaper_enabled','dm_wallpaper_url','dm_wallpaper_opacity','dm_wallpaper_size','dm_wallpaper_tint',
-    'nsfw_protection_enabled','nsfw_blur_enabled','onboarding_interests_enabled'
+    'nsfw_protection_enabled','nsfw_blur_enabled','onboarding_interests_enabled','call_voice_effects_scope'
   ];
   const { rows } = await query('SELECT key, value FROM settings WHERE key = ANY($1)', [keys]);
   const obj = {};
@@ -15329,6 +15402,7 @@ app.get('/api/conversation/:username', authMiddleware, async (req, res) => {
       CASE WHEN m.deleted_for_all=1 THEN '' ELSE m.voice_url END AS voice_url,
       CASE WHEN m.deleted_for_all=1 THEN 0 ELSE m.voice_duration END AS voice_duration,
       CASE WHEN m.deleted_for_all=1 THEN '[]'::jsonb ELSE m.voice_waveform END AS voice_waveform,
+      m.call_event,
       EXISTS(SELECT 1 FROM dm_message_stars dms WHERE dms.message_id=m.id AND dms.user_id=$3) AS starred,
       m.voice_listened_at,
       CASE WHEN m.deleted_for_all=1 THEN NULL ELSE m.reply_to_id END AS reply_to_id,
@@ -16267,7 +16341,7 @@ app.post('/api/conversation/:username/messages', authMiddleware, upload.single('
     query('UPDATE dm_conversations SET last_message_at=NOW() WHERE id=$1', [conv.id]),
     query(`
     SELECT m.id, m.conversation_id, m.sender_id, m.content, m.image_url, m.image_urls, m.image_view_limit,m.image_view_count,m.shared_forum_id, m.shared_video_id, m.shared_book_id, m.shared_photo_id, m.shared_story_id, m.shared_newspaper_id,m.shared_song_id,m.song_start_seconds,m.shared_gif_url,
-      m.voice_url, m.voice_duration, m.voice_waveform, m.voice_listened_at,
+      m.voice_url, m.voice_duration, m.voice_waveform, m.voice_listened_at, m.call_event,
       false AS starred,
       m.reply_to_id, m.deleted_by_sender, m.deleted_by_receiver, m.deleted_for_all, m.created_at, m.read_at, m.edited_at,
       u.username as sender_username, u.nickname as sender_nickname, u.avatar as sender_avatar, u.avatar_removed as sender_avatar_removed, u.name_color as sender_name_color,

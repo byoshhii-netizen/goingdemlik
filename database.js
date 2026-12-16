@@ -1316,6 +1316,9 @@ async function initDb() {
     ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS voice_waveform JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS voice_listened_at TIMESTAMPTZ;
     ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS image_urls JSONB NOT NULL DEFAULT '[]'::jsonb;
+    -- Sohbete dusen arama kaydi (Instagram'daki gibi): ne zaman arandi,
+    -- ne kadar surdu, cevapsiz mi reddedildi mi.
+    ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS call_event JSONB;
     ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS deleted_by_sender_at TIMESTAMP;
     ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS deleted_by_receiver_at TIMESTAMP;
     ALTER TABLE dm_messages ADD COLUMN IF NOT EXISTS deleted_for_all_at TIMESTAMP;
