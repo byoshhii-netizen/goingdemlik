@@ -2092,6 +2092,15 @@ function navigate(path, push = true) {
     });
     return;
   }
+  // Zaten bulunulan sekmeye tekrar dokunmak (Instagram'daki gibi) akisi tazeler
+  // ve basa sarar; diger tum gecislerde sayfa oldugu gibi korunur.
+  const currentFullPath = location.pathname + location.search;
+  if (push && path === currentFullPath && CACHEABLE_ROUTES.has(path.split('?')[0])) {
+    clearRouteViewCache(path.split('?')[0]);
+    renderRoute(path);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
   if (push) history.pushState({}, '', path);
   // path içindeki query string'i renderRoute'a geçir
   renderRoute(path);
@@ -2261,6 +2270,55 @@ document.addEventListener('focusin', event => {
 let previousRenderedRoutePath = null;
 let dmSuggestionsReturningFromProfile = false;
 
+// ---------------------------------------------------------------------------
+// Sayfa onbellegi
+// Ana sayfa ve medya akislari her gecis/geri donuste sifirdan kuruluyordu:
+// akis bastan yukleniyor, kaydirma konumu kayboluyordu ("mesajlara gecince
+// anasayfa yenileniyor"). Artik bu rotalarin DOM'u oldugu gibi saklanip geri
+// takiliyor. DOM'dan ayrilan dugum bellekte kaldigi icin tum olay dinleyicileri
+// ve gozlemcileri de yasamaya devam eder; yani hicbir sey yeniden baglanmaz.
+// Icerik yalnizca sayfa gercekten yenilenince (F5) veya kullanici zaten o
+// sayfadayken sekmeye tekrar dokununca tazelenir.
+// ---------------------------------------------------------------------------
+const CACHEABLE_ROUTES = new Set(['/', '/medyakesfet', '/fotograflar']);
+const routeViewCache = new Map(); // yol -> { node, scrollY, title }
+
+function stashRouteView(path, app) {
+  if (!CACHEABLE_ROUTES.has(path)) return;
+  const node = app?.firstElementChild;
+  if (!node) return;
+  routeViewCache.set(path, {
+    node,
+    scrollY: window.scrollY || document.documentElement.scrollTop || 0,
+    title: document.title
+  });
+  node.remove(); // innerHTML ile yok edilmesin: referans bizde kaliyor
+}
+
+function restoreRouteView(path, app) {
+  const cached = routeViewCache.get(path);
+  if (!cached?.node) return false;
+  app.replaceChildren(cached.node);
+  if (cached.title) document.title = cached.title;
+  // Yonlendirici her rota degisiminde fotograf-muzik gozlemcisini kapatiyor;
+  // geri donuste yalnizca gozlemciyi yeniden kuruyoruz (dugme dinleyicileri
+  // zaten dugumle birlikte korundu, tekrar baglanirsa cift tetiklenirdi).
+  const feed = cached.node.querySelector('#home-photos, #media-explore-feed, #photos-feed');
+  if (feed) {
+    try { setupPhotoAudio(feed, { observerScope: feed, bindControls: false }); }
+    catch (error) { console.warn('Akış sesi yeniden kurulamadı:', error.message || error); }
+  }
+  requestAnimationFrame(() => window.scrollTo(0, cached.scrollY || 0));
+  return true;
+}
+
+// Yeni gonderi, silme vb. sonrasinda akisin tazelenmesi gerekiyorsa cagrilir.
+function clearRouteViewCache(path) {
+  if (path) routeViewCache.delete(path);
+  else routeViewCache.clear();
+}
+window.__clearRouteViewCache = clearRouteViewCache;
+
 function renderRoute(fullPath) {
   dmChatRenderGeneration++;
   window.__profileMenuCleanup?.();
@@ -2368,11 +2426,13 @@ function renderRoute(fullPath) {
   }
   const app = $('#app');
   const segs = path.split('/').filter(Boolean);
+  if (previousPath && previousPath !== path) stashRouteView(previousPath, app);
 
   if (path === '/') {
     if (mobileHomeAuthRequired && !currentUser && window.matchMedia('(max-width: 768px)').matches) {
       return renderRegister(app);
     }
+    if (restoreRouteView('/', app)) return;
     return renderHome(app);
   }
   if (path === '/gazeteler') return renderNewspaperList(app);
@@ -2397,8 +2457,14 @@ function renderRoute(fullPath) {
   if (path.startsWith('/kitap/') && segs[2] === 'yaz' && (segs.length === 3 || segs.length === 4)) return renderBookPageEditor(app, segs[1], segs[3] || null);
   if (path.startsWith('/kitap/') && segs.length === 4 && segs[2] === 'sayfa') return renderPageReader(app, segs[1], segs[3]);
   if (path === '/gruplar') return renderGroupList(app);
-  if (path === '/fotograflar') return renderPhotos(app);
-  if (path === '/medyakesfet') return renderMediaExplore(app);
+  if (path === '/fotograflar') {
+    if (restoreRouteView('/fotograflar', app)) return;
+    return renderPhotos(app);
+  }
+  if (path === '/medyakesfet') {
+    if (restoreRouteView('/medyakesfet', app)) return;
+    return renderMediaExplore(app);
+  }
   if (path === '/bildir') return renderReportPage(app, queryStr || '');
   if (path === '/csam') return renderChildSafetyPage(app);
   if (path.startsWith('/hikaye/')) {
@@ -5145,16 +5211,17 @@ async function renderHome(app) {
       }
     };
 
+    // Sayfa onbellege alinip DOM'dan ayrildiginda dinleyiciler kapatilmaz:
+    // geri donuldugunde sonsuz akis kaldigi yerden devam etsin.
     if ('IntersectionObserver' in window) {
       const observer = new IntersectionObserver(entries => {
-        if (!el.isConnected) { observer.disconnect(); return; }
+        if (!el.isConnected) return;
         if (entries.some(entry => entry.isIntersecting)) fillViewport();
       }, { rootMargin: '800px 0px' });
       observer.observe(sentinel);
     }
     const onScroll = () => {
-      if (!el.isConnected) { window.removeEventListener('scroll', onScroll); return; }
-      if (!hasMore() || loading) return;
+      if (!el.isConnected || !hasMore() || loading) return;
       if (sentinel.getBoundingClientRect().top <= window.innerHeight + 800) fillViewport();
     };
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -25976,7 +26043,7 @@ async function renderMediaExplore(app) {
     let mediaExploreObserver = null;
     if ('IntersectionObserver' in window) {
       mediaExploreObserver = new IntersectionObserver(entries => {
-        if (!feed.isConnected) { mediaExploreObserver.disconnect(); return; }
+        if (!feed.isConnected) return; // onbellekteyken bekle, geri donunce devam et
         if (entries.some(entry => entry.isIntersecting)) fillViewport();
       }, { rootMargin: '800px 0px' });
     }
@@ -25992,8 +26059,7 @@ async function renderMediaExplore(app) {
       }
     };
     const onScrollLoadMore = () => {
-      if (!feed.isConnected) { window.removeEventListener('scroll', onScrollLoadMore); return; }
-      if (!hasMoreMedia() || loadingMediaPage) return;
+      if (!feed.isConnected || !hasMoreMedia() || loadingMediaPage) return;
       const box = sentinel.getBoundingClientRect();
       if (box.top <= window.innerHeight + 800) fillViewport();
     };
@@ -26786,6 +26852,8 @@ function bindPhotoFeed(feed, observerScope = feed) {
     if (await CigCigDialogs.confirm('Fotoğraf silinsin mi?')) {
       await api('/photos/' + c.dataset.photoId, { method: 'DELETE' });
       c.remove();
+      // Onbellege alinmis akislarda silinen gonderi kalmasin.
+      window.__clearRouteViewCache?.();
     }
   });
 
@@ -26984,7 +27052,7 @@ async function renderPhotoDetail(app, photoId) {
   }
 }
 
-function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed } = {}) {
+function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed, bindControls = true } = {}) {
   // Fotoğraflar sessiz başlar. Ses yalnızca kullanıcının düğmeye
   // tıklamasıyla açılır; seçilen yerden itibaren yönetici sınırına kadar çalar.
   photoAudioObserver?.disconnect();
@@ -27088,13 +27156,13 @@ function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed }
       }
     }, 15000);
   }
-  feed.querySelectorAll('.photo-audio-toggle:not(.reals-media-sound-toggle)').forEach(button=>button.addEventListener('click',event=>{
+  if (bindControls) feed.querySelectorAll('.photo-audio-toggle:not(.reals-media-sound-toggle)').forEach(button=>button.addEventListener('click',event=>{
     event.preventDefault();
     event.stopPropagation();
     const card=button.closest('[data-photo-id]');
     if (card) { visibleCard = card; play(card, true); }
   }));
-  feed.querySelectorAll('.photo-volume').forEach(slider => {
+  if (bindControls) feed.querySelectorAll('.photo-volume').forEach(slider => {
     slider.addEventListener('input', event => {
       event.preventDefault();
       event.stopPropagation();
@@ -27682,6 +27750,8 @@ function showPhotoUploadModal() {
       selectedPhotoFiles.forEach(item => URL.revokeObjectURL(item.previewUrl));
       hideModal();
       toast('Fotoğraf paylaşıldı');
+      // Yeni gonderi akislarda gorunsun: onbellege alinmis sayfalar atilir.
+      window.__clearRouteViewCache?.();
       renderRoute('/fotograflar');
     } catch (err) {
       save.disabled = false;

@@ -1647,8 +1647,11 @@ a[hidden] { display: none !important; }
  * kaydırılır, hizalama kendiliğinden oturur. Oklar ve noktalar da aynı
  * şeridi sürer.
  * ================================================================== */
-.photo-native-link.has-gallery { touch-action: pan-y; }
+/* touch-action burada pan-y YAPILMAZ: ust ogeye pan-y verilirse tarayici
+   serit uzerindeki yatay kaydirmayi da engelliyor ve fotograflar arasinda
+   parmakla gecilemiyor. Serit kendi kaydirmasini yonetir. */
 .photo-gallery-track {
+  touch-action: pan-x pan-y;
   display: flex;
   align-items: stretch;
   width: 100%;
