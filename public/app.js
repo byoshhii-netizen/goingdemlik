@@ -9442,8 +9442,8 @@ async function renderPageReader(app, bookSlug, pageSlug) {
     <div class="ebook-layout">
       <!-- Sol: İçindekiler -->
       <div class="ebook-toc" id="ebook-toc" style="display:none">
-        <div style="padding:12px 16px;border-bottom:1px solid rgba(220,38,38,0.15);font-size:13px;font-weight:600;color:var(--text-secondary)">
-          <i class="fas fa-list" style="color:var(--accent-red)"></i> İçindekiler
+        <div class="ebook-toc-head">
+          <i class="fas fa-list"></i> <span>İçindekiler</span>
         </div>
         <div style="overflow-y:auto;max-height:600px">
           ${tocHTML || '<div style="padding:16px;font-size:13px;color:var(--text-muted)">Sayfa yok</div>'}
@@ -9451,7 +9451,7 @@ async function renderPageReader(app, bookSlug, pageSlug) {
       </div>
 
       <!-- Sağ: Okuyucu -->
-      <div class="ebook-reader" style="flex:1">
+      <div class="ebook-reader">
         <!-- Toolbar -->
         <div class="ebook-toolbar">
           <button class="btn btn-ghost btn-sm" id="toc-toggle" title="İçindekiler">

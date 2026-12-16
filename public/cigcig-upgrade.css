@@ -2081,3 +2081,64 @@ a[hidden] { display: none !important; }
   .dm-photo-album[data-count="1"] { max-height: 56svh; }
   .dm-msg-wrap.dm-has-photo .dm-msg-content { max-width: 82% !important; }
 }
+
+/* ==================================================================
+ * KİTAP · SABİT SAYFA ENİ VE ROMAN TİPOGRAFİSİ
+ * Önceden okuyucu `flex:1` olduğu için İçindekiler kapatılınca sayfa
+ * 680px'den 920px'e kadar açılıyordu; yazma ekranı da 840px'di, yani
+ * okurken gördüğün en ile yazarkenki en tutmuyordu. Artık ikisi de
+ * tek bir ölçüden besleniyor.
+ * ================================================================== */
+:root {
+  --ebook-page-width: 680px;        /* kitap sayfasının eni (okuma + yazma) */
+  --ebook-page-padding: 32px 36px;  /* sayfa iç boşluğu (okuma + yazma) */
+  --ebook-toc-width: 240px;
+}
+
+.ebook-layout { align-items: flex-start; }
+.ebook-toc {
+  flex: 0 0 var(--ebook-toc-width) !important;
+  width: var(--ebook-toc-width) !important;
+  max-width: 100%;
+}
+/* İçindekiler açık da olsa kapalı da olsa sayfa eni değişmez; kapalıyken
+   kalan boşluğu otomatik kenar boşlukları yutar ve sayfa ortalanır. */
+.ebook-reader {
+  flex: 0 0 var(--ebook-page-width) !important;
+  width: 100% !important;
+  max-width: var(--ebook-page-width) !important;
+  margin-inline: auto;
+}
+.ebook-page-content { padding: var(--ebook-page-padding); }
+
+/* Yazma ekranı okuma ekranıyla birebir aynı ende ve aynı iç boşlukta. */
+.book-writing-main { width: min(calc(100% - 28px), var(--ebook-page-width)) !important; }
+.book-writing-paper { padding: var(--ebook-page-padding) !important; }
+.book-writing-error { max-width: var(--ebook-page-width); }
+
+/* İçindekiler artık arayüz yazı tipiyle değil, kitabın kendi yazı tipiyle
+   yazılıyor: okuduğun romanın harfleriyle aynı. */
+.ebook-toc-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 14px 16px;
+  border-bottom: 1px solid rgba(var(--accent-rgb), .16);
+  color: var(--text-primary);
+  font-family: var(--book-reader-font, 'Literata', Georgia, serif);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.ebook-toc-head i { color: var(--accent-red); font-size: 12px; }
+.ebook-toc-item { font-family: var(--book-reader-font, 'Literata', Georgia, serif) !important; }
+.ebook-toc-item > span:last-child { font-size: 14px; letter-spacing: .01em; }
+
+@media (max-width: 1024px) {
+  /* İçindekiler bu genişlikte zaten gizli; sayfa ortada ve aynı ende kalır. */
+  .ebook-reader { flex: 1 1 auto !important; }
+}
+@media (max-width: 600px) {
+  :root { --ebook-page-padding: 24px 20px; }
+  .book-writing-main { width: min(calc(100% - 20px), var(--ebook-page-width)) !important; }
+}
