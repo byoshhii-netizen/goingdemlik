@@ -2277,3 +2277,172 @@ a[hidden] { display: none !important; }
 @media (min-width: 1700px) {
   .container, .page { max-width: 1400px; }
 }
+
+/* ==================================================================
+ * "PROFİL FOTOĞRAFINI KALDIR" · UYGULAMANIN VARSAYILAN GÖRSELİ
+ * Fotoğrafı kaldırılan kullanıcılarda bazı yerler sadece kullanıcı
+ * ikonu çiziyordu; yönetimden seçilen varsayılan profil görseli yalnızca
+ * birkaç yerde çıkıyordu. Artık içinde fotoğraf olmayan her profil
+ * yuvarlağı aynı varsayılan görseli gösteriyor.
+ * ================================================================== */
+html.has-default-avatar .settings-avatar-placeholder,
+html.has-default-avatar .story-ring:not(:has(img)),
+html.has-default-avatar .story-visibility-avatar:not(:has(img)),
+html.has-default-avatar .story-visibility-preview-ring:not(:has(img)),
+html.has-default-avatar .book-user-option-avatar:not(:has(img)),
+html.has-default-avatar .dm-story-ring:not(:has(img)),
+html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) {
+  background-image: var(--default-avatar-image);
+  background-position: center;
+  background-size: var(--default-avatar-size, 100%);
+  background-repeat: no-repeat;
+  background-color: var(--bg-card2);
+}
+html.has-default-avatar .settings-avatar-placeholder > i,
+html.has-default-avatar .story-ring:not(:has(img)) > i,
+html.has-default-avatar .story-visibility-avatar:not(:has(img)) > i,
+html.has-default-avatar .story-visibility-preview-ring:not(:has(img)) > i,
+html.has-default-avatar .book-user-option-avatar:not(:has(img)) > i,
+html.has-default-avatar .dm-story-ring:not(:has(img)) > i,
+html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
+  visibility: hidden;
+}
+
+/* ==================================================================
+ * PANELLERDEKİ PROFİL FOTOĞRAFLARI YAMULMASIN
+ * style.css içinde telefon boyutunda "img { height: auto !important }"
+ * diye genel bir kural var; amacı büyük görsellerin taşmasını önlemek.
+ * Ama sınıfı olmayan avatar görsellerini de yakalıyordu: kutunun eni
+ * 40px'te kalıp boyu fotoğrafın kendi oranına göre uzuyor, yuvarlak da
+ * elips oluyordu. Beğenenler listesi, hikâye başlığı, tepki verenler,
+ * kitap yazar seçimi ve üye kartları bu yüzden bozuluyordu.
+ * ================================================================== */
+@media (max-width: 768px) {
+  .story-route-head > img,
+  .book-user-option img,
+  .book-user-selected-item img,
+  .photo-likes-person > img,
+  .story-hidden-user > img,
+  .vmb-member-card img,
+  .dm-peer-typing-avatar > img,
+  .dm-reaction-user > img,
+  .story-song-sticker-expanded > img {
+    aspect-ratio: 1 / 1 !important;
+    object-fit: cover !important;
+    object-position: center !important;
+  }
+  .story-route-head > img,
+  .book-user-option img,
+  .book-user-selected-item img { height: 34px !important; }
+  .photo-likes-person > img { height: 40px !important; }
+  .story-hidden-user > img,
+  .vmb-member-card img { height: 42px !important; }
+  .dm-peer-typing-avatar > img { height: 32px !important; }
+  .dm-reaction-user > img { height: 38px !important; }
+  .story-song-sticker-expanded > img { height: 118px !important; }
+}
+
+/* ==================================================================
+ * PLAYLISTLER SAYFASI
+ * /playlistlerim            -> sitedeki tüm herkese açık playlistler
+ * /playlistlerim/kutuphanem -> kendi listelerin + kütüphaneye eklediklerin
+ * ================================================================== */
+.pl-browse-header {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+}
+.pl-browse-title {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -.01em;
+}
+.pl-browse-title i { color: var(--accent-red); font-size: .85em; }
+.pl-library-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pl-library-btn, .pl-browse-back { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+
+.pl-browse-search { width: 100%; max-width: 560px; margin: 4px 0 18px; }
+
+.pl-browse-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 18px 16px;
+}
+.pl-browse-card {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 12px; border-radius: 14px;
+  background: var(--bg-card); color: inherit; text-decoration: none;
+  transition: background .18s ease, transform .18s ease;
+}
+.pl-browse-card:hover, .pl-browse-card:focus-visible { background: var(--bg-hover); transform: translateY(-2px); }
+.pl-browse-art {
+  position: relative; display: block; width: 100%;
+  aspect-ratio: 1 / 1; margin-bottom: 10px;
+  border-radius: 10px; overflow: hidden; background: var(--bg-card2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .28);
+}
+/* Telefonda genel "img { height:auto !important }" kuralı kapakları da
+   yakalayıp eziyordu; kapaklar kareliğini korumalı. */
+.pl-browse-art img, .pl-card-icon img, .pl-discover-art img {
+  width: 100% !important; height: 100% !important;
+  object-fit: cover !important; object-position: center; display: block;
+}
+.pl-browse-art .pl-cover-placeholder {
+  display: grid; place-items: center; width: 100%; height: 100%;
+  color: var(--text-muted); font-size: 26px;
+}
+.pl-browse-play {
+  position: absolute; right: 8px; bottom: 8px;
+  width: 38px; height: 38px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--grad-red); color: #111318; font-size: 13px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .4);
+  opacity: 0; transform: translateY(8px);
+  transition: opacity .18s ease, transform .18s ease;
+}
+.pl-browse-card:hover .pl-browse-play,
+.pl-browse-card:focus-visible .pl-browse-play { opacity: 1; transform: translateY(0); }
+.pl-browse-saved {
+  position: absolute; left: 8px; top: 8px;
+  width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: rgba(0, 0, 0, .55); color: #fff; font-size: 11px;
+  backdrop-filter: blur(4px);
+}
+.pl-browse-name {
+  font-weight: 700; font-size: 14.5px; line-height: 1.3;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+  /* İki satırlık sabit yükseklik: tek satırlık adlar yüzünden alt satır
+     kartlar arasında kaymasın. */
+  min-height: 2.6em;
+}
+.pl-browse-sub {
+  font-size: 12.5px; color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pl-browse-state { min-height: 40px; padding: 18px 0 8px; }
+.pl-browse-end { text-align: center; color: var(--text-muted); font-size: 13px; margin: 6px 0 0; }
+.pl-browse-sentinel { width: 100%; height: 1px; }
+
+.pl-lib-section { margin-bottom: 26px; }
+.pl-lib-section[hidden] { display: none; }
+.pl-lib-title {
+  display: flex; align-items: center; gap: 9px;
+  font-size: 16px; margin: 0 0 12px;
+}
+.pl-lib-title span {
+  font-size: 12px; font-weight: 600; color: var(--text-muted);
+  background: var(--bg-card2); border-radius: 999px; padding: 2px 9px;
+}
+
+@media (max-width: 600px) {
+  .pl-browse-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px 12px; }
+  .pl-browse-card { padding: 9px; border-radius: 12px; }
+  .pl-browse-name { font-size: 13.5px; }
+  .pl-browse-sub { font-size: 11.5px; }
+  .pl-browse-play { width: 34px; height: 34px; opacity: 1; transform: none; }
+  /* style.css telefonda .page-header'i alt alta diziyor (flex-direction:column).
+     Buton kendi satirina dustugu icin etiketi gizlemeye gerek yok. */
+  .pl-browse-header { gap: 10px; }
+  .pl-library-actions { width: 100%; }
+  .pl-library-btn, .pl-browse-back { flex: 1 1 auto; justify-content: center; }
+}

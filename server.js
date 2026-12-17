@@ -409,6 +409,49 @@ try {
 
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+
+// ---------------------------------------------------------------------------
+// "Profil fotoğrafını kaldır" açıkken fotoğrafın adresi kimseye gönderilmez.
+// Önceden fotoğraf veritabanında duruyor ve her yanıtta gidiyordu; gizlemeyi
+// yalnızca arayüz yapıyordu, yani bayrağı kontrol etmeyi atlayan tek bir yer
+// bile fotoğrafı gösteriyordu. Artık yanıt gövdesinde avatar alanı
+// boşaltılıyor; fotoğraf silinmiyor, sahibi istediğinde geri açabiliyor.
+// Yönetim uçları bundan etkilenmez.
+// ---------------------------------------------------------------------------
+function stripRemovedAvatars(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 8) return node;
+  if (Array.isArray(node)) {
+    for (const item of node) stripRemovedAvatars(item, depth + 1);
+    return node;
+  }
+  for (const key of Object.keys(node)) {
+    const value = node[key];
+    if (value && typeof value === 'object') stripRemovedAvatars(value, depth + 1);
+    // "avatar_removed", "sender_avatar_removed", "avatarRemoved" gibi her biçim.
+    const match = /^(.*)(avatar_removed|avatarRemoved)$/.exec(key);
+    if (!match) continue;
+    const removed = value === 1 || value === '1' || value === true;
+    if (!removed) continue;
+    const prefix = match[1];
+    // Sahibi de dahil herkeste gizlenir; fotoğrafın kendisi silinmediği için
+    // ayarlardaki geri açma akışı (current_avatar) çalışmaya devam eder.
+    for (const avatarKey of [`${prefix}avatar`, `${prefix}avatar_url`, `${prefix}Avatar`]) {
+      if (Object.prototype.hasOwnProperty.call(node, avatarKey)) node[avatarKey] = '';
+    }
+  }
+  return node;
+}
+
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/admin')) return next();
+  const sendJson = res.json.bind(res);
+  res.json = payload => {
+    try { stripRemovedAvatars(payload); }
+    catch (error) { console.warn('[avatar] Gizleme uygulanamadı:', error.message || error); }
+    return sendJson(payload);
+  };
+  next();
+});
 if (!USE_CLOUDINARY) {
   app.use('/uploads', express.static(UPLOAD_DIR, {
     maxAge: 24 * 60 * 60 * 1000,
@@ -12588,6 +12631,52 @@ app.get('/api/public-playlists', async (req, res) => {
 });
 
 // Playlist keşfi: başkalarının herkese açık listelerinde isme göre arama
+// Playlistler sayfasi: sitedeki TUM herkese acik playlistler, sayfali ve aranabilir.
+// Kaydedilen kopyalar (source_playlist_id dolu olanlar) listelenmez; yoksa ayni
+// playlist kaydeden her kisi icin bir kez daha gorunurdu.
+app.get('/api/playlists/browse', optionalAuth, async (req, res) => {
+  const search = String(req.query.q || '').trim().slice(0, 80);
+  const limit = Math.min(60, Math.max(1, parseInt(req.query.limit, 10) || 24));
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  const viewerId = Number(req.user?.id) || 0;
+  try {
+    const { rows } = await query(
+      `SELECT p.id, p.public_id, p.name, p.description, p.cover_url, p.created_at,
+              u.username AS owner_username, u.nickname AS owner_nickname,
+              u.avatar AS owner_avatar, u.avatar_removed AS owner_avatar_removed,
+              CAST(COUNT(ps.id) AS INTEGER) AS song_count,
+              CASE WHEN $1 > 0 AND p.user_id = $1 THEN 1 ELSE 0 END AS is_owner,
+              CASE WHEN $1 > 0 AND EXISTS (
+                SELECT 1 FROM playlists saved
+                 WHERE saved.user_id = $1 AND saved.source_playlist_id = p.id
+              ) THEN 1 ELSE 0 END AS is_saved
+         FROM playlists p
+         JOIN users u ON u.id = p.user_id AND COALESCE(u.is_deleted, 0) = 0
+         LEFT JOIN playlist_songs ps ON ps.playlist_id = p.id
+        WHERE COALESCE(p.is_public, 1) = 1
+          AND p.source_playlist_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM user_content_archive a
+             WHERE a.content_type = 'playlist' AND a.content_id = p.id::text
+          )
+          AND ($2 = '' OR p.name ILIKE '%' || $2 || '%'
+                       OR p.description ILIKE '%' || $2 || '%'
+                       OR u.username ILIKE '%' || $2 || '%'
+                       OR u.nickname ILIKE '%' || $2 || '%')
+        GROUP BY p.id, u.username, u.nickname, u.avatar, u.avatar_removed
+        ORDER BY ($2 <> '' AND LOWER(p.name) = LOWER($2)) DESC,
+                 song_count DESC, p.created_at DESC
+        LIMIT $3 OFFSET $4`,
+      [viewerId, search, limit + 1, offset]
+    );
+    const hasMore = rows.length > limit;
+    res.json({ playlists: hasMore ? rows.slice(0, limit) : rows, has_more: hasMore });
+  } catch (error) {
+    console.error('[playlists/browse] başarısız:', error.message);
+    res.status(500).json({ error: 'Playlistler yüklenemedi.' });
+  }
+});
+
 app.get('/api/playlists/discover', authMiddleware, async (req, res) => {
   const search = String(req.query.q || '').trim().slice(0, 80);
   if (search.length < 2) return res.json({ playlists: [] });

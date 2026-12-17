@@ -2514,7 +2514,8 @@ function renderRoute(fullPath) {
   if (path === '/artist-basvuru') return renderArtistApply(app);
   if (path === '/artist-panel') return renderArtistPanel(app);
   if (path === '/sarki-yukle') return renderShareSong(app);
-  if (path === '/playlistlerim') return renderMyPlaylists(app);
+  if (path === '/playlistlerim/kutuphanem') return renderPlaylistLibrary(app);
+  if (path === '/playlistlerim') return renderPlaylistBrowse(app);
   if (path.startsWith('/playlist/')) return renderPlaylistDetail(app, segs[1]);
     if (path === '/magaza') return renderStore(app);
   if (path === '/siparislerim') return renderMyOrders(app);
@@ -14142,7 +14143,7 @@ async function renderSettingsSection(section) {
               <div class="profile-avatar-file-status" id="avatar-file-status" role="status">Henüz fotoğraf seçilmedi</div>
             </div>
           </div>
-          <label class="profile-avatar-remove-option"><input type="checkbox" id="s-remove-avatar" ${currentUser.avatar_removed ? 'checked' : ''} /><span class="profile-avatar-remove-icon"><i class="fas fa-user-slash"></i></span><span><b>Profil fotoğrafını kaldır</b><small>Profilin fotoğrafsız görünsün; istediğin zaman tekrar yükleyebilirsin.</small></span></label>
+          <label class="profile-avatar-remove-option"><input type="checkbox" id="s-remove-avatar" ${currentUser.avatar_removed ? 'checked' : ''} /><span class="profile-avatar-remove-icon"><i class="fas fa-user-slash"></i></span><span><b>Profil fotoğrafını kaldır</b><small>Fotoğrafın kayıtlı kalır ama kimseye gösterilmez; her yerde uygulamanın varsayılan profil görseli çıkar. İstediğin an bu kutuyu kaldırıp geri açabilirsin.</small></span></label>
           <div class="form-group">
             <label for="s-nickname">Takma Ad</label>
             <div class="nickname-edit-row">
@@ -22174,7 +22175,7 @@ async function renderMusicList(app) {
   }
   app.innerHTML = `<div class="container page">
     ${currentUser ? `<div class="page-header music-page-header music-page-header--compact">
-      <a href="/playlistlerim" data-link class="music-playlists-link" aria-label="Playlistlerim">
+      <a href="/playlistlerim/kutuphanem" data-link class="music-playlists-link" aria-label="Kütüphanem">
         <span class="music-playlists-icon"><i class="fas fa-list-ul" aria-hidden="true"></i></span>
         <span class="music-playlists-copy"><strong>Playlistlerim</strong><small>Koleksiyonunu aç</small></span>
         <i class="fas fa-arrow-right music-playlists-arrow" aria-hidden="true"></i>
@@ -22205,7 +22206,7 @@ async function renderMusicList(app) {
           <span class="playlist-picker-empty-icon"><i class="fas fa-record-vinyl" aria-hidden="true"></i></span>
           <strong>Henüz playlistin yok</strong>
           <p>Bu şarkıyı ekleyebilmek için önce kendi playlistini oluştur.</p>
-          <a class="btn btn-primary" href="/playlistlerim" data-link id="playlist-picker-create"><i class="fas fa-plus"></i> Playlist oluştur</a>
+          <a class="btn btn-primary" href="/playlistlerim/kutuphanem" data-link id="playlist-picker-create"><i class="fas fa-plus"></i> Playlist oluştur</a>
         </div>`, 'playlist-picker-modal', { pauseMedia: false });
       document.getElementById('playlist-picker-create')?.addEventListener('click', hideModal);
       return;
@@ -23531,7 +23532,7 @@ async function openAddToPlaylistMenu(songId) {
         <span class="playlist-picker-empty-icon"><i class="fas fa-record-vinyl" aria-hidden="true"></i></span>
         <strong>Henüz playlistin yok</strong>
         <p>Bu şarkıyı ekleyebilmek için önce kendi playlistini oluştur.</p>
-        <a class="btn btn-primary" href="/playlistlerim" data-link id="gp-playlist-create"><i class="fas fa-plus"></i> Playlist oluştur</a>
+        <a class="btn btn-primary" href="/playlistlerim/kutuphanem" data-link id="gp-playlist-create"><i class="fas fa-plus"></i> Playlist oluştur</a>
       </div>`, 'playlist-picker-modal', { pauseMedia: false });
     document.getElementById('gp-playlist-create')?.addEventListener('click', hideModal);
     return;
@@ -27831,59 +27832,207 @@ function showPhotoUploadModal() {
   });
 }
 
-async function renderMyPlaylists(app) {
+// ---------------------------------------------------------------------------
+// PLAYLISTLER
+//  /playlistlerim            -> sitedeki tum herkese acik playlistler + arama
+//  /playlistlerim/kutuphanem -> kendi playlistlerin + kutuphaneye eklediklerin
+// ---------------------------------------------------------------------------
+
+function playlistCoverHTML(pl) {
+  return pl.cover_url
+    ? `<img src="${escHtml(pl.cover_url)}" alt="" loading="lazy" />`
+    : `<span class="pl-cover-placeholder"><i class="fas fa-music" aria-hidden="true"></i></span>`;
+}
+
+function playlistOwnerLabel(pl) {
+  return escHtml(pl.owner_nickname || pl.owner_username || 'Bilinmiyor');
+}
+
+// Tarayici kartlari: kapak ustte, ad ve sahibi altta. Spotify'daki gibi
+// tiklanabilir butun kart, uzerine gelince cal rozeti.
+function playlistBrowseCardHTML(pl) {
+  const id = escHtml(pl.public_id || pl.id);
+  return `<a class="pl-browse-card" href="/playlist/${id}" data-link data-playlist-name="${escHtml(pl.name)}">
+    <span class="pl-browse-art">
+      ${playlistCoverHTML(pl)}
+      <span class="pl-browse-play" aria-hidden="true"><i class="fas fa-play"></i></span>
+      ${Number(pl.is_saved) ? '<span class="pl-browse-saved" title="Kütüphanende"><i class="fas fa-bookmark"></i></span>' : ''}
+    </span>
+    <span class="pl-browse-name">${escHtml(pl.name)}</span>
+    <span class="pl-browse-sub">${Number(pl.song_count) || 0} şarkı · ${playlistOwnerLabel(pl)}</span>
+  </a>`;
+}
+
+async function renderPlaylistBrowse(app) {
+  document.title = 'Playlistler – ' + siteName;
+  app.innerHTML = `<div class="container page pl-browse-page">
+    <div class="page-header pl-browse-header">
+      <h1 class="pl-browse-title"><i class="fas fa-compact-disc" aria-hidden="true"></i> Playlistler</h1>
+      ${currentUser ? `<a href="/playlistlerim/kutuphanem" data-link class="btn btn-outline pl-library-btn">
+        <i class="fas fa-bookmark" aria-hidden="true"></i><span>Kütüphanem</span>
+      </a>` : ''}
+    </div>
+    <label class="pl-search pl-browse-search">
+      <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+      <input type="search" id="pl-browse-search" maxlength="80" placeholder="Playlist veya kullanıcı ara..." autocomplete="off" aria-label="Playlist ara" />
+      <button type="button" class="pl-search-clear" id="pl-browse-clear" hidden aria-label="Aramayı temizle"><i class="fas fa-xmark"></i></button>
+    </label>
+    <div id="pl-browse-grid" class="pl-browse-grid"></div>
+    <div id="pl-browse-state" class="pl-browse-state"><div class="loading-center"><div class="spinner"></div></div></div>
+  </div>`;
+
+  const grid = document.getElementById('pl-browse-grid');
+  const state = document.getElementById('pl-browse-state');
+  const input = document.getElementById('pl-browse-search');
+  const clearBtn = document.getElementById('pl-browse-clear');
+  const PAGE_SIZE = 24;
+
+  let term = '';
+  let offset = 0;
+  let hasMore = true;
+  let loading = false;
+  let requestId = 0;
+  let observer = null;
+
+  const stopObserver = () => { try { observer?.disconnect(); } catch { /* yoksay */ } observer = null; };
+
+  const armSentinel = () => {
+    stopObserver();
+    if (!hasMore) return;
+    const sentinel = document.createElement('div');
+    sentinel.className = 'pl-browse-sentinel';
+    state.appendChild(sentinel);
+    observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) loadPage(false);
+    }, { rootMargin: '600px 0px' });
+    observer.observe(sentinel);
+  };
+
+  const loadPage = async reset => {
+    if (loading) return;
+    if (!reset && !hasMore) return;
+    loading = true;
+    const activeRequest = ++requestId;
+    if (reset) {
+      stopObserver();
+      offset = 0;
+      hasMore = true;
+      grid.innerHTML = '';
+      state.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+    } else {
+      state.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+    }
+    try {
+      const params = new URLSearchParams({ q: term, limit: String(PAGE_SIZE), offset: String(offset) });
+      const page = await api(`/playlists/browse?${params}`);
+      if (activeRequest !== requestId || !grid.isConnected) return;
+      const items = page.playlists || [];
+      offset += items.length;
+      hasMore = Boolean(page.has_more);
+      grid.insertAdjacentHTML('beforeend', items.map(playlistBrowseCardHTML).join(''));
+      state.innerHTML = '';
+      if (!grid.children.length) {
+        state.innerHTML = term
+          ? `<div class="empty-state"><i class="fas fa-magnifying-glass"></i><p>"${escHtml(term)}" için playlist bulunamadı.</p></div>`
+          : '<div class="empty-state"><i class="fas fa-compact-disc"></i><p>Henüz herkese açık playlist yok.</p></div>';
+      } else if (!hasMore) {
+        state.innerHTML = '<p class="pl-browse-end">Hepsi bu kadar.</p>';
+      } else {
+        armSentinel();
+      }
+    } catch (error) {
+      if (activeRequest !== requestId || !state.isConnected) return;
+      state.innerHTML = `<div class="empty-state"><p>${escHtml(error.message || 'Playlistler yüklenemedi.')}</p></div>`;
+    } finally {
+      if (activeRequest === requestId) loading = false;
+    }
+  };
+
+  let searchTimer = 0;
+  input?.addEventListener('input', event => {
+    const value = String(event.target.value || '');
+    clearBtn.hidden = !value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      const next = value.trim();
+      if (next === term) return;
+      term = next;
+      loadPage(true);
+    }, 300);
+  });
+  clearBtn?.addEventListener('click', () => {
+    input.value = '';
+    clearBtn.hidden = true;
+    if (term) { term = ''; loadPage(true); }
+    input.focus();
+  });
+
+  loadPage(true);
+}
+
+async function renderPlaylistLibrary(app) {
   if (!currentUser) { navigate('/giris'); return; }
-  document.title = 'Playlistlerim – ' + siteName;
-  app.innerHTML = `<div class="container page">
-    <div class="page-header my-playlists-header">
-      <div class="page-title my-playlists-title">
-        <i class="fas fa-list" aria-hidden="true"></i> Playlistlerim
+  document.title = 'Kütüphanem – ' + siteName;
+  app.innerHTML = `<div class="container page pl-library-page">
+    <div class="page-header pl-browse-header">
+      <h1 class="pl-browse-title"><i class="fas fa-bookmark" aria-hidden="true"></i> Kütüphanem</h1>
+      <div class="pl-library-actions">
+        <a href="/playlistlerim" data-link class="btn btn-ghost pl-browse-back"><i class="fas fa-compact-disc" aria-hidden="true"></i><span>Tüm playlistler</span></a>
+        <button class="btn btn-primary" id="pl-create-btn"><i class="fas fa-plus"></i><span>Oluştur</span></button>
       </div>
     </div>
-    <div class="pl-toolbar">
-      <label class="pl-search">
-        <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-        <input type="search" id="pl-search-input" maxlength="80" placeholder="Playlistlerinde ara..." autocomplete="off" aria-label="Playlist ara" />
-        <button type="button" class="pl-search-clear" id="pl-search-clear" hidden aria-label="Aramayı temizle"><i class="fas fa-xmark"></i></button>
-      </label>
-      <button class="btn btn-primary my-playlists-create" id="pl-create-btn" aria-label="Yeni playlist oluştur" title="Yeni playlist oluştur"><i class="fas fa-plus"></i><span>Oluştur</span></button>
-    </div>
-    <section id="pl-discover" class="pl-discover" hidden>
-      <h2 class="pl-discover-title">Keşfedebilecekleriniz</h2>
-      <div id="pl-discover-list" class="pl-discover-list"></div>
-    </section>
+    <label class="pl-search pl-browse-search">
+      <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+      <input type="search" id="pl-lib-search" maxlength="80" placeholder="Kütüphanende ara..." autocomplete="off" aria-label="Kütüphanede ara" />
+      <button type="button" class="pl-search-clear" id="pl-lib-clear" hidden aria-label="Aramayı temizle"><i class="fas fa-xmark"></i></button>
+    </label>
     <div id="pl-list"><div class="loading-center"><div class="spinner"></div></div></div>
   </div>`;
+
+  const normalizeTerm = value => String(value || '')
+    .trim()
+    .replace(/[\u0130\u0131I]/g, 'i')
+    .toLocaleLowerCase('tr-TR')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const cardHTML = pl => `
+    <div class="pl-card" data-id="${escHtml(pl.public_id || pl.id)}" data-playlist-name="${escHtml(pl.name)} ${escHtml(pl.owner_username || '')}" style="cursor:pointer">
+      <div class="pl-card-icon">${playlistCoverHTML(pl)}</div>
+      <div class="pl-card-body">
+        <div class="pl-card-name">${escHtml(pl.name)}</div>
+        <div class="pl-card-meta"><span>${pl.song_count} şarkı</span><span class="pl-visibility ${pl.is_public ? 'is-public' : ''}"><i class="fas fa-${pl.is_public ? 'globe' : 'lock'}"></i> ${pl.is_public ? 'Herkese açık' : 'Gizli'}</span></div>
+        ${descriptionPreviewHTML(pl.description, 'pl-card-desc', 100)}
+        <div class="pl-card-owner"><i class="fas fa-user"></i> ${escHtml(pl.owner_username || currentUser.username || 'Bilinmiyor')}</div>
+      </div>
+      <div class="pl-card-actions">
+        ${!pl.source_playlist_id ? `<button class="btn btn-ghost btn-sm pl-edit-btn" data-id="${pl.id}" title="Düzenle"><i class="fas fa-edit"></i></button>` : ''}
+        <button class="btn btn-ghost btn-sm pl-del-btn" data-id="${pl.id}" title="${pl.source_playlist_id ? 'Kütüphaneden çıkar' : 'Sil'}" style="color:var(--accent-red2)"><i class="fas fa-${pl.source_playlist_id ? 'bookmark' : 'trash'}"></i></button>
+      </div>
+    </div>`;
+
+  const sectionHTML = (title, icon, items) => items.length
+    ? `<section class="pl-lib-section">
+         <h2 class="pl-lib-title"><i class="fas fa-${icon}" aria-hidden="true"></i> ${title} <span>${items.length}</span></h2>
+         <div class="pl-grid">${items.map(cardHTML).join('')}</div>
+       </section>`
+    : '';
 
   const renderList = async () => {
     const el = document.getElementById('pl-list');
     if (!el) return;
     try {
       const playlists = await api('/playlists');
+      if (!el.isConnected) return;
       if (!playlists.length) {
-        el.innerHTML = `<div class="empty-state"><i class="fas fa-list"></i><p>Henüz playlist yok.</p><p style="font-size:13px;color:var(--text-muted)">Yeni bir playlist oluşturun ve şarkılar ekleyin.</p></div>`;
+        el.innerHTML = `<div class="empty-state"><i class="fas fa-bookmark"></i><p>Kütüphanen henüz boş.</p><p style="font-size:13px;color:var(--text-muted)">Kendi playlistini oluştur ya da Playlistler sayfasından beğendiklerini kütüphanene ekle.</p></div>`;
         return;
       }
-      el.innerHTML = `<div class="pl-grid">
-        ${playlists.map(pl => `
-          <div class="pl-card" data-id="${escHtml(pl.public_id || pl.id)}" data-playlist-name="${escHtml(pl.name)}" style="cursor:pointer">
-            <div class="pl-card-icon">
-              ${pl.cover_url
-                ? `<img src="${escHtml(pl.cover_url)}" alt="" />`
-                : `<span class="pl-cover-placeholder"><i class="fas fa-image" aria-hidden="true"></i></span>`}
-            </div>
-            <div class="pl-card-body">
-              <div class="pl-card-name">${escHtml(pl.name)}</div>
-              <div class="pl-card-meta"><span>${pl.song_count} şarkı</span><span class="pl-visibility ${pl.is_public ? 'is-public' : ''}"><i class="fas fa-${pl.is_public ? 'globe' : 'lock'}"></i> ${pl.is_public ? 'Herkese açık' : 'Gizli'}</span></div>
-              ${descriptionPreviewHTML(pl.description, 'pl-card-desc', 100)}
-              <div class="pl-card-owner"><i class="fas fa-user"></i> ${escHtml(pl.owner_username || currentUser.username || 'Bilinmiyor')}</div>
-            </div>
-            <div class="pl-card-actions">
-              ${!pl.source_playlist_id ? `<button class="btn btn-ghost btn-sm pl-edit-btn" data-id="${pl.id}" title="Düzenle"><i class="fas fa-edit"></i></button>` : ''}
-              <button class="btn btn-ghost btn-sm pl-del-btn" data-id="${pl.id}" title="Sil" style="color:var(--accent-red2)"><i class="fas fa-trash"></i></button>
-            </div>
-          </div>`).join('')}
-      </div>`;
+      const mine = playlists.filter(pl => !pl.source_playlist_id);
+      const saved = playlists.filter(pl => pl.source_playlist_id);
+      el.innerHTML = sectionHTML('Kendi playlistlerim', 'list', mine)
+        + sectionHTML('Kütüphaneme eklediklerim', 'bookmark', saved);
+
       const playlistById = new Map(playlists.map(pl => [String(pl.id), pl]));
       el.querySelectorAll('.pl-card').forEach(card => {
         card.addEventListener('click', e => {
@@ -27900,100 +28049,65 @@ async function renderMyPlaylists(app) {
         });
       });
       el.querySelectorAll('.pl-del-btn').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
+        btn.addEventListener('click', async e => {
           e.stopPropagation();
           const pl = playlistById.get(String(btn.dataset.id));
-          if (!pl || !await CigCigDialogs.confirm(`"${pl.name}" playlistini silmek istediğinize emin misiniz?`)) return;
+          if (!pl) return;
+          const question = pl.source_playlist_id
+            ? `"${pl.name}" kütüphanenden çıkarılsın mı?`
+            : `"${pl.name}" playlistini silmek istediğinize emin misiniz?`;
+          if (!await CigCigDialogs.confirm(question)) return;
           try {
             await api('/playlists/' + btn.dataset.id, { method: 'DELETE' });
-            toast('Playlist silindi');
+            toast(pl.source_playlist_id ? 'Kütüphaneden çıkarıldı' : 'Playlist silindi');
             renderList();
-          } catch(err) { toast(err.message, 'error'); }
+          } catch (err) { toast(err.message, 'error'); }
         });
       });
-    } catch(err) { el.innerHTML = `<div class="empty-state"><p>${escHtml(err.message)}</p></div>`; }
+      applyFilter(document.getElementById('pl-lib-search')?.value || '');
+    } catch (err) {
+      el.innerHTML = `<div class="empty-state"><p>${escHtml(err.message)}</p></div>`;
+    }
   };
 
-  renderList();
-
-  // ----- Playlist arama: kendi listelerinde süz, benzerlerini keşfet olarak öner -----
-  const playlistSearchInput = document.getElementById('pl-search-input');
-  const playlistSearchClear = document.getElementById('pl-search-clear');
-  const discoverBox = document.getElementById('pl-discover');
-  const discoverList = document.getElementById('pl-discover-list');
-  let discoverTimer = 0;
-  let discoverRequest = 0;
-
-  const normalizePlaylistTerm = value => String(value || '')
-    .trim()
-    .replace(/[\u0130\u0131I]/g, 'i')
-    .toLocaleLowerCase('tr-TR')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-
-  const filterOwnPlaylists = term => {
-    const needle = normalizePlaylistTerm(term);
-    const cards = document.querySelectorAll('#pl-list [data-playlist-name]');
+  const applyFilter = value => {
+    const needle = normalizeTerm(value);
+    const el = document.getElementById('pl-list');
+    if (!el) return;
     let shown = 0;
-    cards.forEach(card => {
-      const haystack = normalizePlaylistTerm(card.dataset.playlistName);
-      const match = !needle || haystack.includes(needle);
+    el.querySelectorAll('[data-playlist-name]').forEach(card => {
+      const match = !needle || normalizeTerm(card.dataset.playlistName).includes(needle);
       card.hidden = !match;
       if (match) shown += 1;
     });
-    const emptyNote = document.getElementById('pl-no-match');
-    if (needle && !shown && cards.length) {
-      if (!emptyNote) {
-        document.getElementById('pl-list')?.insertAdjacentHTML('beforeend',
-          '<p id="pl-no-match" class="pl-no-match">Bu isimde bir playlistin yok.</p>');
-      }
-    } else emptyNote?.remove();
+    // Tamamen bosalan bolum basliklari da gizlensin.
+    el.querySelectorAll('.pl-lib-section').forEach(section => {
+      section.hidden = !section.querySelector('[data-playlist-name]:not([hidden])');
+    });
+    let note = document.getElementById('pl-no-match');
+    if (needle && !shown) {
+      if (!note) el.insertAdjacentHTML('beforeend', '<p id="pl-no-match" class="pl-no-match">Kütüphanende bu isimde bir playlist yok.</p>');
+    } else note?.remove();
   };
 
-  const loadDiscover = async term => {
-    const current = ++discoverRequest;
-    if (normalizePlaylistTerm(term).length < 2) {
-      discoverBox.hidden = true;
-      discoverList.innerHTML = '';
-      return;
-    }
-    try {
-      const data = await api('/playlists/discover?q=' + encodeURIComponent(term.trim()));
-      if (current !== discoverRequest || !discoverList.isConnected) return;
-      const items = data.playlists || [];
-      discoverBox.hidden = !items.length;
-      discoverList.innerHTML = items.map(item => `
-        <a class="pl-discover-card" href="/playlist/${encodeURIComponent(item.public_id || item.id)}" data-link>
-          <span class="pl-discover-art">${item.cover_url ? `<img src="${escHtml(item.cover_url)}" alt="" loading="lazy" />` : escHtml(item.emoji || '🎵')}</span>
-          <span class="pl-discover-copy">
-            <strong>${escHtml(item.name)}</strong>
-            <small>${Number(item.song_count) || 0} şarkı · @${escHtml(item.owner_username)}</small>
-          </span>
-          <i class="fas fa-chevron-right" aria-hidden="true"></i>
-        </a>`).join('');
-    } catch {
-      if (current === discoverRequest) { discoverBox.hidden = true; discoverList.innerHTML = ''; }
-    }
-  };
-
-  playlistSearchInput?.addEventListener('input', event => {
-    const value = event.target.value;
-    playlistSearchClear.hidden = !value;
-    filterOwnPlaylists(value);
-    clearTimeout(discoverTimer);
-    discoverTimer = setTimeout(() => loadDiscover(value), 320);
+  const input = document.getElementById('pl-lib-search');
+  const clearBtn = document.getElementById('pl-lib-clear');
+  input?.addEventListener('input', event => {
+    clearBtn.hidden = !event.target.value;
+    applyFilter(event.target.value);
   });
-  playlistSearchClear?.addEventListener('click', () => {
-    playlistSearchInput.value = '';
-    playlistSearchClear.hidden = true;
-    filterOwnPlaylists('');
-    loadDiscover('');
-    playlistSearchInput.focus();
+  clearBtn?.addEventListener('click', () => {
+    input.value = '';
+    clearBtn.hidden = true;
+    applyFilter('');
+    input.focus();
   });
 
   document.getElementById('pl-create-btn')?.addEventListener('click', () => {
     showCreatePlaylistModal('create', null, '', '', true, renderList, '');
   });
+
+  renderList();
 }
 
 function showCreatePlaylistModal(mode, plId, name, desc, isPublic = true, onSave, coverUrl = '') {
@@ -28141,7 +28255,7 @@ async function renderPlaylistDetail(app, plId) {
 
   const render = () => {
     app.innerHTML = `<div class="container page playlist-detail-page">
-      <a href="${playlist.is_owner ? '/playlistlerim' : '/'}" data-link class="pl-back-link"><i class="fas fa-chevron-left"></i> ${playlist.is_owner ? 'Playlistlerim' : 'CigCig ana sayfa'}</a>
+      <a href="${playlist.is_owner ? '/playlistlerim/kutuphanem' : '/playlistlerim'}" data-link class="pl-back-link"><i class="fas fa-chevron-left"></i> ${playlist.is_owner ? 'Kütüphanem' : 'Playlistler'}</a>
       <div class="pl-detail-hero">
         <div class="pl-detail-cover">
           ${playlist.cover_url ? `<img src="${escHtml(playlist.cover_url)}" alt="" />` : '<span class="pl-cover-placeholder"><i class="fas fa-image" aria-hidden="true"></i></span>'}
@@ -28268,7 +28382,7 @@ async function renderPlaylistDetail(app, plId) {
       try {
         await api('/playlists/' + plId + '/save', { method: 'POST' });
         toast('Playlist kaydedildi');
-        navigate('/playlistlerim');
+        navigate('/playlistlerim/kutuphanem');
       } catch(err) { toast(err.message, 'error'); }
     });
 
