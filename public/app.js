@@ -16047,11 +16047,11 @@ function renderForgotPassword(app) {
 
 function renderNotFound(app) {
   document.title = 'Sayfa Bulunamadı - ' + siteName;
-  app.innerHTML = `<div class="container page" style="text-align:center;padding:80px 20px">
-    <div style="font-size:72px;font-weight:900;color:var(--accent-red);opacity:0.3">404</div>
-    <div style="font-size:24px;font-weight:700;margin-bottom:12px">Sayfa Bulunamadı</div>
-    <p style="color:var(--text-secondary);margin-bottom:24px">O sayfa taze bitti abim, veremmi başkasını?</p>
-    <a href="/" data-link class="btn btn-primary">Ana Sayfaya Dön</a>
+  app.innerHTML = `<div class="container page not-found-page">
+    <div class="not-found-code" aria-hidden="true">404</div>
+    <h1 class="not-found-title">Sayfa Bulunamadı</h1>
+    <p class="not-found-text">O sayfa taze bitti abim, vereyim mi başkasını?</p>
+    <a href="/" data-link class="btn btn-primary not-found-btn"><i class="fas fa-house" aria-hidden="true"></i> Ana Sayfaya Dön</a>
   </div>`;
 }
 
