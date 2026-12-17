@@ -7127,6 +7127,7 @@ app.get('/api/profile/:username', optionalAuth, async (req, res) => {
           AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.owner_id=$1
             AND a.content_type=CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END AND a.content_id=v.id::text)) AS video_count,
         (SELECT COUNT(*) FROM songs s WHERE s.uploader_id=$1 AND s.status='active'
+          AND s.song_type = 'own' AND COALESCE(s.source, 'file') <> 'youtube'
           AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.owner_id=$1 AND a.content_type='song' AND a.content_id=s.id::text)) AS song_count`,
       [user.id]);
     const contentCount = Number(user.forum_count || 0) + Number(user.book_count || 0) + Number(user.comment_count || 0)
@@ -7165,6 +7166,7 @@ app.get('/api/profile/:username', optionalAuth, async (req, res) => {
       ORDER BY v.created_at DESC LIMIT 50`, [user.id]).then(r => r.rows),
     query(`SELECT s.*, u.username, u.avatar FROM songs s LEFT JOIN users u ON u.id=s.uploader_id
       WHERE s.uploader_id=$1 AND s.status='active'
+        AND s.song_type = 'own' AND COALESCE(s.source, 'file') <> 'youtube'
         AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.owner_id=$1 AND a.content_type='song' AND a.content_id=s.id::text)
       ORDER BY s.published_at DESC LIMIT 50`, [user.id]).then(r => r.rows),
     query(`SELECT
@@ -7177,6 +7179,7 @@ app.get('/api/profile/:username', optionalAuth, async (req, res) => {
       (SELECT COUNT(*) FROM videos v WHERE v.user_id=$1
         AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.owner_id=$1 AND a.content_type=CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END AND a.content_id=v.id::text)) AS video_count,
       (SELECT COUNT(*) FROM songs s WHERE s.uploader_id=$1 AND s.status='active'
+        AND s.song_type = 'own' AND COALESCE(s.source, 'file') <> 'youtube'
         AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.owner_id=$1 AND a.content_type='song' AND a.content_id=s.id::text)) AS song_count`, [user.id, req.user?.id || 0]).then(r => r.rows[0]),
     query('SELECT id,image_url,created_at FROM profile_avatar_archive WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20', [user.id]).then(r => r.rows),
   ]);
@@ -12668,7 +12671,10 @@ app.get('/api/playlists/browse', optionalAuth, async (req, res) => {
               CASE WHEN $1 > 0 AND EXISTS (
                 SELECT 1 FROM playlists saved
                  WHERE saved.user_id = $1 AND saved.source_playlist_id = p.id
-              ) THEN 1 ELSE 0 END AS is_saved
+              ) THEN 1 ELSE 0 END AS is_saved,
+              (SELECT COALESCE(SUM(ps2.play_count), 0) FROM playlist_songs ps2
+                WHERE ps2.playlist_id = p.id) AS total_plays,
+              (SELECT COUNT(*) FROM playlists c WHERE c.source_playlist_id = p.id) AS library_count
          FROM playlists p
          JOIN users u ON u.id = p.user_id AND COALESCE(u.is_deleted, 0) = 0
          LEFT JOIN playlist_songs ps ON ps.playlist_id = p.id
@@ -12683,7 +12689,13 @@ app.get('/api/playlists/browse', optionalAuth, async (req, res) => {
                        OR u.username ILIKE '%' || $2 || '%'
                        OR u.nickname ILIKE '%' || $2 || '%')
         GROUP BY p.id, u.username, u.nickname, u.avatar, u.avatar_removed
+        -- Listelenmek icin ucten fazla sarki sarti: bos ve yari dolu
+        -- playlistler herkese acik olsa bile burada yer almaz.
+        HAVING COUNT(ps.id) > 3
+        -- Siralama: en cok dinlenen once. Dinlenme esitse (henuz veri
+        -- birikmemisken) kutuphaneye eklenme ve sarki sayisi belirler.
         ORDER BY ($2 <> '' AND LOWER(p.name) = LOWER($2)) DESC,
+                 total_plays DESC, library_count DESC,
                  song_count DESC, p.created_at DESC
         LIMIT $3 OFFSET $4`,
       [viewerId, search, limit + 1, offset]

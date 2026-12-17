@@ -5369,36 +5369,58 @@ function formatNewspaperDate(dateValue, options = { day: 'numeric', month: 'long
 function newspaperCardHTML(newspaper) {
   const profile = profileRoute(newspaper.username);
   const isOwner = currentUser && Number(currentUser.id) === Number(newspaper.journalist_id);
-  return `<article class="newspaper-card">
-    <a href="/gazete/${encodeURIComponent(newspaper.id)}" data-link class="newspaper-card-masthead">
-      <span class="newspaper-masthead-mark"><i class="fas fa-newspaper"></i></span>
-      <span class="newspaper-masthead-copy"><strong>${escHtml(newspaper.newspaper_name)}</strong><small>CigCig</small></span>
-      <span class="newspaper-issue-date"><small>GAZETE TARİHİ</small><strong>${escHtml(formatNewspaperDate(newspaper.newspaper_date, { day: '2-digit', month: 'long', year: 'numeric' }))}</strong></span>
+  const issue = Number(newspaper.issue_number) || 0;
+  return `<article class="press-card" data-press-card="${escHtml(newspaper.id)}">
+    <a href="/gazete/${encodeURIComponent(newspaper.id)}" data-link class="press-card-cover" aria-label="${escHtml(newspaper.newspaper_name)} gazetesini aç">
+      <img src="${escHtml(newspaper.image_url)}" alt="${escHtml(newspaper.newspaper_name)} — ${escHtml(formatNewspaperDate(newspaper.newspaper_date))}" loading="lazy" />
+      ${issue ? `<span class="press-card-issue">SAYI ${issue}</span>` : ''}
+      <span class="press-card-open"><i class="fas fa-expand" aria-hidden="true"></i> Gazeteyi incele</span>
     </a>
-    <a href="/gazete/${encodeURIComponent(newspaper.id)}" data-link class="newspaper-sheet-link" aria-label="${escHtml(newspaper.newspaper_name)} gazetesini aç">
-      <img class="newspaper-sheet" src="${escHtml(newspaper.image_url)}" alt="${escHtml(newspaper.newspaper_name)} — ${escHtml(formatNewspaperDate(newspaper.newspaper_date))}" loading="lazy" />
-      <span class="newspaper-sheet-open"><i class="fas fa-expand"></i> Gazeteyi incele</span>
-    </a>
-    <div class="newspaper-card-footer">
-      <a class="newspaper-byline" href="${profile}" data-link>
-        ${avatarImg(newspaper, 'newspaper-author-avatar')}
+    <div class="press-card-body">
+      <a href="/gazete/${encodeURIComponent(newspaper.id)}" data-link class="press-card-title" title="${escHtml(newspaper.newspaper_name)}">${escHtml(newspaper.newspaper_name)}</a>
+      <div class="press-card-date"><i class="fas fa-calendar-day" aria-hidden="true"></i> ${escHtml(formatNewspaperDate(newspaper.newspaper_date, { day: '2-digit', month: 'long', year: 'numeric' }))}</div>
+      <a class="press-card-author" href="${profile}" data-link>
+        ${avatarImg(newspaper, 'press-card-avatar')}
         <span><small>YAYIMLAYAN GAZETECİ</small><strong>${userDisplayName(newspaper)}</strong></span>
       </a>
-      ${isOwner ? `<button type="button" class="newspaper-delete-button" data-newspaper-delete="${escHtml(newspaper.id)}" aria-label="Gazeteyi sil"><i class="fas fa-trash"></i></button>` : ''}
-      <div class="newspaper-actions">
-        <button type="button" class="newspaper-action-button${newspaper.liked ? ' is-liked' : ''}" data-newspaper-like="${escHtml(newspaper.id)}" aria-label="Gazeteyi beğen">
+      <div class="press-card-actions">
+        <button type="button" class="press-action${newspaper.liked ? ' is-liked' : ''}" data-newspaper-like="${escHtml(newspaper.id)}" aria-label="Gazeteyi beğen">
           <i class="${newspaper.liked ? 'fas' : 'far'} fa-heart"></i><span data-newspaper-like-count>${Number(newspaper.like_count) || 0}</span>
         </button>
-        <a class="newspaper-action-button" href="/gazete/${encodeURIComponent(newspaper.id)}#yorumlar" data-link aria-label="Yorumları gör">
+        <a class="press-action" href="/gazete/${encodeURIComponent(newspaper.id)}#yorumlar" data-link aria-label="Yorumları gör">
           <i class="far fa-comment"></i><span>${Number(newspaper.comment_count) || 0}</span>
         </a>
-        <button type="button" class="newspaper-action-button" data-newspaper-share="${escHtml(newspaper.id)}" aria-label="Gazeteyi paylaş">
-          <i class="fas fa-share-nodes"></i><span>Paylaş</span>
-        </button>
-        ${currentUser ? `<button type="button" class="newspaper-action-button newspaper-forward-button" data-newspaper-forward="${escHtml(newspaper.id)}" aria-label="Gazeteyi ilet"><i class="fas fa-paper-plane"></i><span>İlet</span></button>` : ''}
+        <button type="button" class="press-action" data-newspaper-share="${escHtml(newspaper.id)}" aria-label="Gazeteyi paylaş"><i class="fas fa-share-nodes"></i></button>
+        ${currentUser ? `<button type="button" class="press-action" data-newspaper-forward="${escHtml(newspaper.id)}" aria-label="Gazeteyi ilet"><i class="fas fa-paper-plane"></i></button>` : ''}
+        ${isOwner ? `<button type="button" class="press-action is-danger" data-newspaper-delete="${escHtml(newspaper.id)}" aria-label="Gazeteyi sil"><i class="fas fa-trash"></i></button>` : ''}
       </div>
     </div>
   </article>`;
+}
+
+function pressLeadHTML(newspaper) {
+  if (!newspaper) return '';
+  const issue = Number(newspaper.issue_number) || 0;
+  return `<section class="press-lead">
+    <a href="/gazete/${encodeURIComponent(newspaper.id)}" data-link class="press-lead-cover">
+      <img src="${escHtml(newspaper.image_url)}" alt="${escHtml(newspaper.newspaper_name)}" />
+    </a>
+    <div class="press-lead-copy">
+      <span class="press-lead-kicker"><span class="press-dot" aria-hidden="true"></span> SON SAYI</span>
+      <h2>${escHtml(newspaper.newspaper_name)}</h2>
+      <div class="press-lead-meta">
+        ${issue ? `<span><i class="fas fa-hashtag" aria-hidden="true"></i> Sayı ${issue}</span>` : ''}
+        <span><i class="fas fa-calendar-day" aria-hidden="true"></i> ${escHtml(formatNewspaperDate(newspaper.newspaper_date, { day: '2-digit', month: 'long', year: 'numeric' }))}</span>
+        <span><i class="far fa-heart" aria-hidden="true"></i> ${Number(newspaper.like_count) || 0}</span>
+        <span><i class="far fa-comment" aria-hidden="true"></i> ${Number(newspaper.comment_count) || 0}</span>
+      </div>
+      <a class="press-lead-author" href="${profileRoute(newspaper.username)}" data-link>
+        ${avatarImg(newspaper, 'press-card-avatar')}
+        <span><small>YAYIMLAYAN GAZETECİ</small><strong>${userDisplayName(newspaper)}</strong></span>
+      </a>
+      <a href="/gazete/${encodeURIComponent(newspaper.id)}" data-link class="btn btn-primary press-lead-cta"><i class="fas fa-book-open" aria-hidden="true"></i> Sayıyı oku</a>
+    </div>
+  </section>`;
 }
 
 async function renderNewspaperList(app) {
@@ -5407,29 +5429,112 @@ async function renderNewspaperList(app) {
   if (currentUser) await ensureJournalistDirectory();
   const isJournalist = isCurrentUserJournalist();
   app.innerHTML = `
-    <div class="container page newspaper-page">
-      <header class="newspaper-compact-header">
-        <div class="newspaper-compact-title"><span class="newspaper-compact-icon"><i class="fas fa-newspaper"></i></span><div><h1>Gazeteler</h1><p>CigCig'de yayımlanan sayılar</p></div></div>
-        ${isJournalist ? '<button type="button" class="newspaper-compact-publish" id="newspaper-publish"><i class="fas fa-plus"></i><span>Gazete yayımla</span></button>' : ''}
+    <div class="container page press-page">
+      <header class="press-masthead">
+        <div class="press-rule"></div>
+        <div class="press-masthead-row">
+          <div class="press-masthead-main">
+            <span class="press-kicker">CİGCİG BASIN ARŞİVİ</span>
+            <h1>Gazeteler</h1>
+          </div>
+          <div class="press-masthead-side">
+            <div class="press-stats" id="press-stats"></div>
+            ${isJournalist ? '<button type="button" class="btn btn-primary press-publish" id="newspaper-publish"><i class="fas fa-feather-pointed" aria-hidden="true"></i> Gazete yayımla</button>' : ''}
+          </div>
+        </div>
+        <div class="press-rule is-thin"></div>
       </header>
-      <div class="newspaper-feed-heading"><div><span class="newspaper-eyebrow">ARŞİVDEN SEÇKİLER</span><h2>Yayımlanan sayılar</h2></div><span class="newspaper-feed-count" id="newspaper-feed-count"></span></div>
-      <div class="newspaper-grid" id="newspaper-grid"><div class="loading-center"><div class="spinner"></div></div></div>
+
+      <div class="press-toolbar">
+        <label class="press-search">
+          <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+          <input type="search" id="press-search" maxlength="80" placeholder="Gazete adı veya gazeteci ara..." autocomplete="off" aria-label="Gazete ara" />
+        </label>
+        <select id="press-journalist" aria-label="Gazeteciye göre süz"><option value="">Tüm gazeteciler</option></select>
+        <select id="press-sort" aria-label="Sıralama">
+          <option value="new">En yeni sayılar</option>
+          <option value="old">En eski sayılar</option>
+          <option value="liked">En çok beğenilen</option>
+          <option value="discussed">En çok yorumlanan</option>
+        </select>
+      </div>
+
+      <div id="press-body"><div class="loading-center"><div class="spinner"></div></div></div>
     </div>`;
   $('#newspaper-publish')?.addEventListener('click', showNewspaperUploadModal);
-  const grid = $('#newspaper-grid');
+
+  // Eskiden bu dizi try blogunun icinde tanimliydi; asagidaki tiklama
+  // isleyicisi ona erisemedigi icin "paylas" ve "ilet" butonlari hata veriyordu.
+  let newspapers = [];
+  const body = $('#press-body');
+
+  const draw = () => {
+    if (!body?.isConnected) return;
+    const term = String($('#press-search')?.value || '').trim().toLocaleLowerCase('tr-TR');
+    const journalist = String($('#press-journalist')?.value || '');
+    const sort = String($('#press-sort')?.value || 'new');
+    let list = newspapers.filter(item => {
+      if (journalist && String(item.journalist_id) !== journalist) return false;
+      if (!term) return true;
+      const haystack = `${item.newspaper_name || ''} ${item.username || ''} ${item.nickname || ''}`.toLocaleLowerCase('tr-TR');
+      return haystack.includes(term);
+    });
+    const byDate = (a, b) => new Date(b.newspaper_date || b.created_at) - new Date(a.newspaper_date || a.created_at);
+    if (sort === 'old') list = [...list].sort((a, b) => -byDate(a, b));
+    else if (sort === 'liked') list = [...list].sort((a, b) => (Number(b.like_count) || 0) - (Number(a.like_count) || 0) || byDate(a, b));
+    else if (sort === 'discussed') list = [...list].sort((a, b) => (Number(b.comment_count) || 0) - (Number(a.comment_count) || 0) || byDate(a, b));
+    else list = [...list].sort(byDate);
+
+    if (!list.length) {
+      body.innerHTML = term || journalist
+        ? '<div class="press-empty"><span class="press-empty-icon"><i class="fas fa-magnifying-glass"></i></span><strong>Eşleşen sayı yok</strong><span>Aramanı veya gazeteci süzgecini değiştirmeyi dene.</span></div>'
+        : '<div class="press-empty"><span class="press-empty-icon"><i class="fas fa-newspaper"></i></span><strong>Arşivde henüz gazete yok</strong><span>Gazeteciler ilk sayılarını paylaştığında burada görebileceksin.</span></div>';
+      return;
+    }
+    // Süzgeç veya arama yokken en yeni sayı manşete çıkar; süzülmüş listede
+    // manşet göstermek yanıltıcı olur, orada düz arşiv görünümü kalır.
+    const showLead = !term && !journalist && sort === 'new' && list.length > 1;
+    const lead = showLead ? list[0] : null;
+    const rest = showLead ? list.slice(1) : list;
+    body.innerHTML = `${pressLeadHTML(lead)}
+      <div class="press-archive-heading">
+        <h2>${showLead ? 'Arşivdeki diğer sayılar' : 'Sayılar'}</h2>
+        <span>${rest.length} sayı</span>
+      </div>
+      <div class="press-grid">${rest.map(newspaperCardHTML).join('')}</div>`;
+  };
+
   try {
-    const newspapers = await api('/newspapers');
-    if (!grid) return;
-    $('#newspaper-feed-count').textContent = `${newspapers.length} ${newspapers.length === 1 ? 'sayı' : 'sayı'}`;
-    grid.innerHTML = newspapers.length
-      ? newspapers.map(newspaperCardHTML).join('')
-      : '<div class="newspaper-empty"><span class="newspaper-empty-icon"><i class="fas fa-newspaper"></i></span><strong>Arşivde henüz gazete yok</strong><span>Gazeteciler ilk sayılarını paylaştığında burada görebileceksiniz.</span></div>';
+    newspapers = await api('/newspapers');
+    if (!body?.isConnected) return;
+    const journalists = new Map();
+    newspapers.forEach(item => {
+      if (item.journalist_id && !journalists.has(String(item.journalist_id))) {
+        journalists.set(String(item.journalist_id), item.nickname || item.username || 'Gazeteci');
+      }
+    });
+    const select = $('#press-journalist');
+    if (select) {
+      select.innerHTML = `<option value="">Tüm gazeteciler (${journalists.size})</option>`
+        + [...journalists.entries()].map(([id, name]) => `<option value="${escHtml(id)}">${escHtml(name)}</option>`).join('');
+    }
+    const stats = $('#press-stats');
+    if (stats) {
+      stats.innerHTML = `<span><b>${newspapers.length}</b> sayı</span><span class="press-dot-sep" aria-hidden="true">·</span><span><b>${journalists.size}</b> gazeteci</span>`;
+    }
+    draw();
   } catch (error) {
-    if (grid) grid.innerHTML = `<div class="newspaper-empty newspaper-error"><span class="newspaper-empty-icon"><i class="fas fa-triangle-exclamation"></i></span><strong>Gazeteler yüklenemedi</strong><span>${escHtml(error.message || 'Bağlantınızı kontrol edip tekrar deneyin.')}</span><button type="button" class="btn btn-outline btn-sm" id="newspaper-retry">Tekrar dene</button></div>`;
+    if (body) body.innerHTML = `<div class="press-empty"><span class="press-empty-icon"><i class="fas fa-triangle-exclamation"></i></span><strong>Gazeteler yüklenemedi</strong><span>${escHtml(error.message || 'Bağlantını kontrol edip tekrar dene.')}</span><button type="button" class="btn btn-outline btn-sm" id="newspaper-retry">Tekrar dene</button></div>`;
     $('#newspaper-retry')?.addEventListener('click', () => renderNewspaperList(app));
+    return;
   }
 
-  grid?.addEventListener('click', async event => {
+  let searchTimer = 0;
+  $('#press-search')?.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(draw, 220); });
+  $('#press-journalist')?.addEventListener('change', draw);
+  $('#press-sort')?.addEventListener('change', draw);
+
+  body?.addEventListener('click', async event => {
     const likeButton = event.target.closest('[data-newspaper-like]');
     if (likeButton) {
       if (!currentUser) return navigate('/giris');
@@ -5439,6 +5544,8 @@ async function renderNewspaperList(app) {
         likeButton.classList.toggle('is-liked', result.liked);
         likeButton.querySelector('i').className = `${result.liked ? 'fas' : 'far'} fa-heart`;
         likeButton.querySelector('[data-newspaper-like-count]').textContent = String(result.like_count);
+        const stored = newspapers.find(item => String(item.id) === likeButton.dataset.newspaperLike);
+        if (stored) { stored.liked = result.liked; stored.like_count = result.like_count; }
       } catch (error) { toast(error.message || 'Gazete beğenilemedi.', 'error'); }
       finally { likeButton.disabled = false; }
       return;
@@ -5457,7 +5564,7 @@ async function renderNewspaperList(app) {
     }
     const deleteButton = event.target.closest('[data-newspaper-delete]');
     if (deleteButton) {
-      if (!await CigCigDialogs.confirm('Bu gazete sayı arşivden silinsin mi?')) return;
+      if (!await CigCigDialogs.confirm('Bu gazete sayısı arşivden silinsin mi?')) return;
       deleteButton.disabled = true;
       try {
         await api(`/newspapers/${encodeURIComponent(deleteButton.dataset.newspaperDelete)}`, { method: 'DELETE' });
@@ -6557,7 +6664,33 @@ async function showNewspaperComposer(draftId = null) {
           <button type="submit" class="btn btn-primary newspaper-composer-publish" id="newspaper-compose-submit"><i class="fas fa-paper-plane"></i> Gazeteyi yayımla</button>
         </aside>
         <div class="newspaper-editor-stage-wrap">
-          <div class="newspaper-editor-scale-note"><span>ÖNİZLEME</span><span>Yayınlanacak A4 ile birebir</span></div>
+          <div class="newspaper-editor-toolbar" id="newspaper-editor-toolbar" role="toolbar" aria-label="Düzen araçları">
+            <div class="npt-group">
+              <button type="button" class="npt-btn" data-np-tool="undo" title="Geri al (Ctrl+Z)" disabled><i class="fas fa-rotate-left"></i></button>
+              <button type="button" class="npt-btn" data-np-tool="redo" title="İleri al (Ctrl+Shift+Z)" disabled><i class="fas fa-rotate-right"></i></button>
+            </div>
+            <div class="npt-group">
+              <button type="button" class="npt-btn" data-np-tool="duplicate" title="Çoğalt (Ctrl+D)"><i class="fas fa-clone"></i></button>
+              <button type="button" class="npt-btn" data-np-tool="delete" title="Sil (Delete)"><i class="fas fa-trash"></i></button>
+            </div>
+            <div class="npt-group">
+              <button type="button" class="npt-btn" data-np-tool="front" title="Öne getir"><i class="fas fa-layer-group"></i><i class="fas fa-arrow-up npt-mini"></i></button>
+              <button type="button" class="npt-btn" data-np-tool="back" title="Arkaya gönder"><i class="fas fa-layer-group"></i><i class="fas fa-arrow-down npt-mini"></i></button>
+            </div>
+            <div class="npt-group">
+              <button type="button" class="npt-btn" data-np-tool="align-left" title="Sayfada sola yasla"><i class="fas fa-align-left"></i></button>
+              <button type="button" class="npt-btn" data-np-tool="align-center" title="Sayfada yatay ortala"><i class="fas fa-arrows-left-right-to-line"></i></button>
+              <button type="button" class="npt-btn" data-np-tool="align-right" title="Sayfada sağa yasla"><i class="fas fa-align-right"></i></button>
+              <button type="button" class="npt-btn" data-np-tool="align-width" title="Kenar boşluklarına yay"><i class="fas fa-arrows-left-right"></i></button>
+            </div>
+            <div class="npt-group">
+              <button type="button" class="npt-btn is-toggle is-on" data-np-tool="snap" title="1 mm ızgaraya yapıştır"><i class="fas fa-magnet"></i></button>
+              <button type="button" class="npt-btn is-toggle" data-np-tool="grid" title="Yardımcı ızgarayı göster"><i class="fas fa-border-all"></i></button>
+            </div>
+            <div class="npt-spacer"></div>
+            <div class="npt-readout" id="newspaper-editor-readout">Öğe seçilmedi</div>
+          </div>
+          <div class="newspaper-editor-scale-note"><span>ÖNİZLEME</span><span>Yayınlanacak A4 ile birebir · 210 × 297 mm</span></div>
           <div class="newspaper-editor-sheet" id="newspaper-editor-sheet"><canvas class="newspaper-editor-canvas" id="newspaper-editor-canvas" width="2100" height="2970" aria-label="A4 gazete canlı önizlemesi"></canvas><div class="newspaper-editor-items" id="newspaper-editor-items"></div></div>
         </div>
       </div>
@@ -6598,6 +6731,17 @@ async function showNewspaperComposer(draftId = null) {
     const w = asset.image.naturalWidth * ratio;
     const h = asset.image.naturalHeight * ratio;
     ctx.drawImage(asset.image, x + (width - w) / 2, y + (height - h) / 2, w, h);
+  };
+  // Kutuyu tamamen dolduran yerlesim: tasan kisim kirpilir.
+  const drawImageCover = (asset, x, y, width, height) => {
+    if (!asset?.image?.naturalWidth) return;
+    const ratio = Math.max(width / asset.image.naturalWidth, height / asset.image.naturalHeight);
+    const w = asset.image.naturalWidth * ratio;
+    const h = asset.image.naturalHeight * ratio;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x, y, width, height); ctx.clip();
+    ctx.drawImage(asset.image, x + (width - w) / 2, y + (height - h) / 2, w, h);
+    ctx.restore();
   };
   const drawPage = () => {
     ctx.setTransform(canvas.width / 210, 0, 0, canvas.width / 210, 0, 0);
@@ -6661,15 +6805,54 @@ async function showNewspaperComposer(draftId = null) {
       ctx.rotate((Number(item.rotation) || 0) * Math.PI / 180);
       ctx.translate(-item.w / 2, -item.h / 2);
       ctx.fillStyle = item.color || '#1f1d19';
+      ctx.globalAlpha = Math.max(0, Math.min(1, (item.opacity === undefined ? 100 : Number(item.opacity)) / 100));
       if (item.type === 'line') {
-        ctx.fillRect(item.direction === 'vertical' ? item.w / 2 - .15 : 0, item.direction === 'vertical' ? 0 : item.h / 2 - .15, item.direction === 'vertical' ? .3 : item.w, item.direction === 'vertical' ? item.h : .3);
-      } else if (item.type === 'image') drawImageContain(item.asset, 0, 0, item.w, item.h);
-      else {
+        const thickness = Math.max(.08, Number(item.thickness) || .3);
+        ctx.fillRect(item.direction === 'vertical' ? item.w / 2 - thickness / 2 : 0,
+          item.direction === 'vertical' ? 0 : item.h / 2 - thickness / 2,
+          item.direction === 'vertical' ? thickness : item.w,
+          item.direction === 'vertical' ? item.h : thickness);
+      } else if (item.type === 'image') {
+        if (item.fit === 'cover') drawImageCover(item.asset, 0, 0, item.w, item.h);
+        else drawImageContain(item.asset, 0, 0, item.w, item.h);
+        const frame = Number(item.frame) || 0;
+        if (frame > 0) {
+          ctx.strokeStyle = item.color || '#1f1d19';
+          ctx.lineWidth = frame;
+          ctx.strokeRect(frame / 2, frame / 2, item.w - frame, item.h - frame);
+        }
+      } else {
         const size = item.size * 25.4 / 72;
-        ctx.font = `${item.type === 'heading' ? '700' : '400'} ${size}px ${item.font || 'Georgia'}`;
-        ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.beginPath(); ctx.rect(0, 0, item.w, item.h); ctx.clip();
-        wrapText(item.content, item.w).forEach((line, index) => ctx.fillText(line, 0, index * size * (item.type === 'heading' ? 1.12 : 1.35), item.w));
+        const bold = item.bold === undefined ? item.type === 'heading' : !!item.bold;
+        ctx.font = `${item.italic ? 'italic ' : ''}${bold ? '700' : '400'} ${size}px ${item.font || 'Georgia'}`;
+        // Harf araligi: destekleyen tarayicida uygulanir, digerlerinde yok sayilir.
+        const spacing = Number(item.letterSpacing) || 0;
+        try { ctx.letterSpacing = `${spacing}px`; } catch { /* desteklenmiyor */ }
+        const raw = item.uppercase
+          ? String(item.content || '').toLocaleUpperCase('tr-TR')
+          : String(item.content || '');
+        const lineHeight = Number(item.lineHeight) || (item.type === 'heading' ? 1.12 : 1.35);
+        const columns = Math.max(1, Math.min(4, Number(item.columns) || 1));
+        const columnGap = item.columnGap === undefined ? 4 : Math.max(0, Number(item.columnGap));
+        const columnWidth = Math.max(2, (item.w - columnGap * (columns - 1)) / columns);
+        const align = item.align || 'left';
+        ctx.textAlign = align === 'center' ? 'center' : align === 'right' ? 'right' : 'left';
+        ctx.textBaseline = 'top';
+        ctx.beginPath(); ctx.rect(0, 0, item.w, item.h); ctx.clip();
+        const step = size * lineHeight;
+        const rowsPerColumn = Math.max(1, Math.floor(item.h / step));
+        wrapText(raw, columnWidth).forEach((line, index) => {
+          const column = Math.floor(index / rowsPerColumn);
+          if (column > columns - 1) return; // kutuya sigmayan satirlar cizilmez
+          const row = index - column * rowsPerColumn;
+          const columnX = column * (columnWidth + columnGap);
+          const x = align === 'center' ? columnX + columnWidth / 2
+            : align === 'right' ? columnX + columnWidth : columnX;
+          ctx.fillText(line, x, row * step, columnWidth);
+        });
+        try { ctx.letterSpacing = '0px'; } catch { /* desteklenmiyor */ }
       }
+      ctx.globalAlpha = 1;
       ctx.restore();
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -6704,24 +6887,142 @@ async function showNewspaperComposer(draftId = null) {
       inspector.innerHTML = '<div class="newspaper-editor-no-selection"><i class="fas fa-arrow-pointer"></i><span>Düzenlemek için sayfada bir öğe seçin.</span></div>';
       return;
     }
+    const isText = item.type === 'heading' || item.type === 'text';
+    const typeLabel = item.type === 'heading' ? 'Başlık' : item.type === 'text' ? 'Metin' : item.type === 'image' ? 'Fotoğraf' : 'Çizgi';
+    const bold = item.bold === undefined ? item.type === 'heading' : !!item.bold;
+    const lineHeight = Number(item.lineHeight) || (item.type === 'heading' ? 1.12 : 1.35);
+    const align = item.align || 'left';
+    const toggle = (property, on, icon, title) =>
+      `<button type="button" class="np-toggle${on ? ' is-on' : ''}" data-item-toggle="${property}" title="${title}" aria-pressed="${on}"><i class="fas fa-${icon}"></i></button>`;
+    const alignButton = (value, icon, title) =>
+      `<button type="button" class="np-toggle${align === value ? ' is-on' : ''}" data-item-align="${value}" title="${title}" aria-pressed="${align === value}"><i class="fas fa-${icon}"></i></button>`;
+
     inspector.innerHTML = `
-      <div class="newspaper-editor-inspector-heading"><strong>${item.type === 'heading' ? 'Başlık' : item.type === 'text' ? 'Metin' : item.type === 'image' ? 'Fotoğraf' : 'Çizgi'} özellikleri</strong><button type="button" id="newspaper-item-delete" aria-label="Öğeyi sil"><i class="fas fa-trash"></i></button></div>
-      ${item.type === 'heading' || item.type === 'text' ? `<label><span>İçerik</span><textarea data-item-property="content" rows="3">${escHtml(item.content)}</textarea></label><label><span>Yazı karakteri</span><select data-item-property="font"><option value="Georgia" ${item.font === 'Georgia' ? 'selected' : ''}>Georgia — gazete serif</option><option value="'Times New Roman'" ${item.font === "'Times New Roman'" ? 'selected' : ''}>Times New Roman</option><option value="Arial" ${item.font === 'Arial' ? 'selected' : ''}>Arial</option><option value="'Courier New'" ${item.font === "'Courier New'" ? 'selected' : ''}>Courier</option></select></label><label><span>Yazı boyutu · pt</span><input data-item-property="size" type="number" min="8" max="96" value="${item.size}" /></label><label><span>Yazı rengi</span><input data-item-property="color" type="color" value="${item.color}" /></label>` : ''}
-      ${item.type === 'line' ? `<label><span>Çizgi yönü</span><select data-item-property="direction"><option value="horizontal" ${item.direction !== 'vertical' ? 'selected' : ''}>Yatay</option><option value="vertical" ${item.direction === 'vertical' ? 'selected' : ''}>Dikey</option></select></label>` : ''}
-      <div class="newspaper-editor-dimensions"><label><span>Genişlik · mm</span><input data-item-property="w" type="number" min="4" max="200" value="${Math.round(item.w)}" /></label><label><span>Yükseklik · mm</span><input data-item-property="h" type="number" min="4" max="280" value="${Math.round(item.h)}" /></label></div>
-      <label><span>Döndürme · °</span><input data-item-property="rotation" type="number" min="-180" max="180" value="${Math.round(item.rotation || 0)}" /></label>`;
+      <div class="newspaper-editor-inspector-heading"><strong>${typeLabel} özellikleri</strong><button type="button" id="newspaper-item-delete" aria-label="Öğeyi sil"><i class="fas fa-trash"></i></button></div>
+
+      ${isText ? `
+      <label><span>İçerik</span><textarea data-item-property="content" rows="4">${escHtml(item.content)}</textarea></label>
+
+      <div class="np-field-group">
+        <span class="np-group-title">Dizgi</span>
+        <label><span>Yazı karakteri</span><select data-item-property="font">
+          <option value="Georgia" ${item.font === 'Georgia' ? 'selected' : ''}>Georgia — gazete serif</option>
+          <option value="Literata" ${item.font === 'Literata' ? 'selected' : ''}>Literata — kitap serif</option>
+          <option value="'Times New Roman'" ${item.font === "'Times New Roman'" ? 'selected' : ''}>Times New Roman</option>
+          <option value="'Playfair Display'" ${item.font === "'Playfair Display'" ? 'selected' : ''}>Playfair — manşet</option>
+          <option value="Arial" ${item.font === 'Arial' ? 'selected' : ''}>Arial — sans</option>
+          <option value="Inter" ${item.font === 'Inter' ? 'selected' : ''}>Inter — modern sans</option>
+          <option value="'Courier New'" ${item.font === "'Courier New'" ? 'selected' : ''}>Courier — daktilo</option>
+        </select></label>
+        <div class="np-row-2">
+          <label><span>Punto</span><input data-item-property="size" type="number" min="6" max="120" step="0.5" value="${item.size}" /></label>
+          <label><span>Satır aralığı</span><input data-item-property="lineHeight" type="number" min="0.8" max="3" step="0.05" value="${lineHeight}" /></label>
+        </div>
+        <div class="np-row-2">
+          <label><span>Harf aralığı</span><input data-item-property="letterSpacing" type="number" min="-1" max="4" step="0.05" value="${Number(item.letterSpacing) || 0}" /></label>
+          <label><span>Yazı rengi</span><input data-item-property="color" type="color" value="${item.color}" /></label>
+        </div>
+        <div class="np-toggle-row" role="group" aria-label="Yazı biçimi">
+          ${toggle('bold', bold, 'bold', 'Kalın')}
+          ${toggle('italic', !!item.italic, 'italic', 'İtalik')}
+          ${toggle('uppercase', !!item.uppercase, 'font', 'BÜYÜK HARF')}
+          <span class="np-toggle-divider" aria-hidden="true"></span>
+          ${alignButton('left', 'align-left', 'Sola')}
+          ${alignButton('center', 'align-center', 'Ortala')}
+          ${alignButton('right', 'align-right', 'Sağa')}
+        </div>
+        <div class="np-row-2">
+          <label><span>Sütun sayısı</span><select data-item-property="columns">
+            ${[1, 2, 3, 4].map(count => `<option value="${count}" ${Number(item.columns || 1) === count ? 'selected' : ''}>${count} sütun</option>`).join('')}
+          </select></label>
+          <label><span>Sütun aralığı · mm</span><input data-item-property="columnGap" type="number" min="0" max="20" step="0.5" value="${item.columnGap === undefined ? 4 : item.columnGap}" /></label>
+        </div>` : ''}
+
+      ${item.type === 'image' ? `
+      <div class="np-field-group">
+        <span class="np-group-title">Fotoğraf</span>
+        <div class="np-row-2">
+          <label><span>Yerleşim</span><select data-item-property="fit">
+            <option value="contain" ${item.fit !== 'cover' ? 'selected' : ''}>Tamamı sığsın</option>
+            <option value="cover" ${item.fit === 'cover' ? 'selected' : ''}>Kutuyu doldur (kırp)</option>
+          </select></label>
+          <label><span>Çerçeve · mm</span><input data-item-property="frame" type="number" min="0" max="4" step="0.1" value="${Number(item.frame) || 0}" /></label>
+        </div>
+        <label><span>Çerçeve rengi</span><input data-item-property="color" type="color" value="${item.color}" /></label>
+      </div>` : ''}
+
+      ${item.type === 'line' ? `
+      <div class="np-field-group">
+        <span class="np-group-title">Çizgi</span>
+        <div class="np-row-2">
+          <label><span>Yön</span><select data-item-property="direction">
+            <option value="horizontal" ${item.direction !== 'vertical' ? 'selected' : ''}>Yatay</option>
+            <option value="vertical" ${item.direction === 'vertical' ? 'selected' : ''}>Dikey</option>
+          </select></label>
+          <label><span>Kalınlık · mm</span><input data-item-property="thickness" type="number" min="0.1" max="4" step="0.1" value="${Number(item.thickness) || 0.3}" /></label>
+        </div>
+        <label><span>Çizgi rengi</span><input data-item-property="color" type="color" value="${item.color}" /></label>
+      </div>` : ''}
+
+      <div class="np-field-group">
+        <span class="np-group-title">Konum ve ölçü · mm</span>
+        <div class="np-row-2">
+          <label><span>X</span><input data-item-property="x" type="number" min="0" max="210" step="0.5" value="${Math.round(item.x * 10) / 10}" /></label>
+          <label><span>Y</span><input data-item-property="y" type="number" min="0" max="297" step="0.5" value="${Math.round(item.y * 10) / 10}" /></label>
+        </div>
+        <div class="np-row-2">
+          <label><span>Genişlik</span><input data-item-property="w" type="number" min="4" max="210" step="0.5" value="${Math.round(item.w * 10) / 10}" /></label>
+          <label><span>Yükseklik</span><input data-item-property="h" type="number" min="4" max="297" step="0.5" value="${Math.round(item.h * 10) / 10}" /></label>
+        </div>
+        <div class="np-row-2">
+          <label><span>Döndürme · °</span><input data-item-property="rotation" type="number" min="-180" max="180" step="1" value="${Math.round(item.rotation || 0)}" /></label>
+          <label><span>Saydamlık · %</span><input data-item-property="opacity" type="number" min="10" max="100" step="5" value="${item.opacity === undefined ? 100 : item.opacity}" /></label>
+        </div>
+      </div>`;
+
+    inspector.querySelectorAll('[data-item-toggle]').forEach(button => {
+      button.addEventListener('click', () => {
+        pushHistory();
+        const property = button.dataset.itemToggle;
+        item[property] = !(property === 'bold'
+          ? (item.bold === undefined ? item.type === 'heading' : item.bold)
+          : item[property]);
+        renderItems();
+      });
+    });
+    inspector.querySelectorAll('[data-item-align]').forEach(button => {
+      button.addEventListener('click', () => {
+        pushHistory();
+        item.align = button.dataset.itemAlign;
+        renderItems();
+      });
+    });
+
     inspector.querySelectorAll('[data-item-property]').forEach(input => {
+      // Alana ilk dokunulduğunda bir kez geçmişe yazılır; her tuş vuruşunda
+      // değil, yoksa geri alma tek harf tek harf çalışırdı.
+      input.addEventListener('focus', () => pushHistory(), { once: true });
       input.addEventListener(input.type === 'color' || input.tagName === 'SELECT' ? 'change' : 'input', () => {
         const keepFocus = document.activeElement === input;
         const supportsTextSelection = input.tagName === 'TEXTAREA' || input.type === 'text';
         const selectionStart = supportsTextSelection ? input.selectionStart : null;
         const selectionEnd = supportsTextSelection ? input.selectionEnd : null;
         const property = input.dataset.itemProperty;
-        if (['content', 'font', 'color', 'direction'].includes(property)) item[property] = input.value;
-        else if (property === 'size') item.size = Math.max(8, Math.min(96, Number(input.value) || 8));
-        else if (property === 'w') item.w = Math.max(4, Math.min(210 - item.x, Number(input.value) || 4));
-        else if (property === 'h') item.h = Math.max(4, Math.min(297 - item.y, Number(input.value) || 4));
-        else if (property === 'rotation') item.rotation = Math.max(-180, Math.min(180, Number(input.value) || 0));
+        const number = Number(input.value);
+        if (['content', 'font', 'color', 'direction', 'fit'].includes(property)) item[property] = input.value;
+        else if (property === 'size') item.size = Math.max(6, Math.min(120, number || 6));
+        else if (property === 'lineHeight') item.lineHeight = Math.max(0.8, Math.min(3, number || 1.2));
+        else if (property === 'letterSpacing') item.letterSpacing = Math.max(-1, Math.min(4, number || 0));
+        else if (property === 'columns') item.columns = Math.max(1, Math.min(4, number || 1));
+        else if (property === 'columnGap') item.columnGap = Math.max(0, Math.min(20, number || 0));
+        else if (property === 'frame') item.frame = Math.max(0, Math.min(4, number || 0));
+        else if (property === 'thickness') item.thickness = Math.max(0.1, Math.min(4, number || 0.3));
+        else if (property === 'opacity') item.opacity = Math.max(10, Math.min(100, number || 100));
+        else if (property === 'x') item.x = Math.max(0, Math.min(210 - item.w, number || 0));
+        else if (property === 'y') item.y = Math.max(0, Math.min(297 - item.h, number || 0));
+        else if (property === 'w') item.w = Math.max(4, Math.min(210 - item.x, number || 4));
+        else if (property === 'h') item.h = Math.max(4, Math.min(297 - item.y, number || 4));
+        else if (property === 'rotation') item.rotation = Math.max(-180, Math.min(180, number || 0));
         renderItems();
         const updated = inspector.querySelector(`[data-item-property="${property}"]`);
         if (updated && keepFocus) {
@@ -6733,6 +7034,7 @@ async function showNewspaperComposer(draftId = null) {
       });
     });
     $('#newspaper-item-delete')?.addEventListener('click', () => {
+      pushHistory();
       state.items = state.items.filter(candidate => candidate.id !== item.id);
       state.selectedId = null;
       renderItems();
@@ -6742,16 +7044,25 @@ async function showNewspaperComposer(draftId = null) {
     layer.innerHTML = state.items.map(item => `<div class="newspaper-editor-item${item.id === state.selectedId ? ' is-selected' : ''}" data-newspaper-item="${item.id}" style="left:${item.x / 210 * 100}%;top:${item.y / 297 * 100}%;width:${item.w / 210 * 100}%;height:${item.h / 297 * 100}%;transform:rotate(${Number(item.rotation) || 0}deg)">${item.id === state.selectedId ? '<button type="button" class="newspaper-editor-rotate" aria-label="Döndür"></button><button type="button" class="newspaper-editor-resize resize-nw" data-resize-corner="nw" aria-label="Sol üstten boyutlandır"></button><button type="button" class="newspaper-editor-resize resize-ne" data-resize-corner="ne" aria-label="Sağ üstten boyutlandır"></button><button type="button" class="newspaper-editor-resize resize-sw" data-resize-corner="sw" aria-label="Sol alttan boyutlandır"></button><button type="button" class="newspaper-editor-resize resize-se" data-resize-corner="se" aria-label="Sağ alttan boyutlandır"></button>' : ''}</div>`).join('');
     renderInspector();
     drawPage();
+    updateReadout();
     queueSave();
   };
   const addItem = (type, asset = null) => {
+    pushHistory();
+    rememberAsset(asset);
     const item = {
       id: nextItemId++, type, x: 14, y: Math.min(297 - 10, Math.max(state.masthead.height + 9, 58 + state.items.length * 27)),
       w: type === 'line' ? 180 : type === 'image' ? 82 : 145,
       h: type === 'heading' ? 18 : type === 'text' ? 34 : type === 'image' ? 65 : 5,
       content: type === 'heading' ? 'HABER BAŞLIĞI' : type === 'text' ? 'Haber metnini buraya yazın.' : '',
       font: 'Georgia', size: type === 'heading' ? 24 : 12, color: '#1f1d19', asset,
-      direction: 'horizontal', rotation: 0
+      direction: 'horizontal', rotation: 0,
+      // Yeni dizgi ozellikleri — eski taslaklarda bulunmadiklarinda
+      // cizim tarafi zaten varsayilanlara duser.
+      align: 'left', bold: type === 'heading', italic: false, uppercase: type === 'heading',
+      lineHeight: type === 'heading' ? 1.12 : 1.35, letterSpacing: 0,
+      columns: 1, columnGap: 4, opacity: 100,
+      fit: 'contain', frame: 0, thickness: 0.3
     };
     state.items.push(item);
     state.selectedId = item.id;
@@ -6843,23 +7154,27 @@ async function showNewspaperComposer(draftId = null) {
     const center = { x: item.x + item.w / 2, y: item.y + item.h / 2 };
     const startAngle = Math.atan2(start.y - center.y, start.x - center.x) * 180 / Math.PI;
     selected.setPointerCapture(event.pointerId);
+    pushHistory();
     const move = moveEvent => {
       const position = getPosition(moveEvent);
       if (rotating) {
         const angle = Math.atan2(position.y - center.y, position.x - center.x) * 180 / Math.PI;
-        item.rotation = Math.max(-180, Math.min(180, original.rotation + angle - startAngle));
+        const raw = original.rotation + angle - startAngle;
+        // Shift basiliyken 15 derecelik adimlara oturur.
+        item.rotation = Math.max(-180, Math.min(180, moveEvent.shiftKey ? Math.round(raw / 15) * 15 : raw));
       } else if (corner) {
         const dx = position.x - start.x;
         const dy = position.y - start.y;
         const left = corner.includes('w'), top = corner.includes('n');
-        item.w = Math.min(left ? original.x + original.w : 210 - original.x, Math.max(4, original.w + (left ? -dx : dx)));
-        item.h = Math.min(top ? original.y + original.h : 297 - original.y, Math.max(4, original.h + (top ? -dy : dy)));
+        item.w = snapValue(Math.min(left ? original.x + original.w : 210 - original.x, Math.max(4, original.w + (left ? -dx : dx))));
+        item.h = snapValue(Math.min(top ? original.y + original.h : 297 - original.y, Math.max(4, original.h + (top ? -dy : dy))));
         item.x = left ? original.x + original.w - item.w : original.x;
         item.y = top ? original.y + original.h - item.h : original.y;
       } else {
-        item.x = Math.max(0, Math.min(210 - item.w, original.x + position.x - start.x));
-        item.y = Math.max(state.masthead.height + 7, Math.min(297 - item.h, original.y + position.y - start.y));
+        item.x = snapValue(Math.max(0, Math.min(210 - item.w, original.x + position.x - start.x)));
+        item.y = snapValue(Math.max(state.masthead.height + 7, Math.min(297 - item.h, original.y + position.y - start.y)));
       }
+      updateReadout();
       selected.style.left = `${item.x / 210 * 100}%`;
       selected.style.top = `${item.y / 297 * 100}%`;
       selected.style.width = `${item.w / 210 * 100}%`;
@@ -6877,6 +7192,158 @@ async function showNewspaperComposer(draftId = null) {
     selected.addEventListener('pointerup', finish);
     selected.addEventListener('pointercancel', finish);
   });
+
+  // ===== Profesyonel düzen araçları ======================================
+  // Geri alma, çoğaltma, katman sırası, sayfaya hizalama, ızgaraya yapışma
+  // ve klavye kısayolları. Görseller bellekte tutulur ki geri alma sırasında
+  // yeniden yüklenmeleri gerekmesin.
+  const assetCache = new Map();
+  const rememberAsset = asset => { if (asset?.src) assetCache.set(asset.src, asset); return asset; };
+  state.items.forEach(item => rememberAsset(item.asset));
+
+  const history = { past: [], future: [] };
+  const snapshotItems = () => JSON.stringify(state.items.map(item => ({
+    ...item, asset: item.asset?.src ? { src: item.asset.src } : null
+  })));
+  const applySnapshot = json => {
+    state.items = JSON.parse(json).map(item => ({
+      ...item, asset: item.asset?.src ? (assetCache.get(item.asset.src) || null) : null
+    }));
+    if (!state.items.some(item => item.id === state.selectedId)) state.selectedId = null;
+  };
+  const updateHistoryButtons = () => {
+    const undoButton = $('[data-np-tool="undo"]');
+    const redoButton = $('[data-np-tool="redo"]');
+    if (undoButton) undoButton.disabled = !history.past.length;
+    if (redoButton) redoButton.disabled = !history.future.length;
+  };
+  const pushHistory = () => {
+    history.past.push(snapshotItems());
+    if (history.past.length > 60) history.past.shift();
+    history.future.length = 0;
+    updateHistoryButtons();
+  };
+  const undoEdit = () => {
+    if (!history.past.length) return;
+    history.future.push(snapshotItems());
+    applySnapshot(history.past.pop());
+    renderItems();
+    updateHistoryButtons();
+  };
+  const redoEdit = () => {
+    if (!history.future.length) return;
+    history.past.push(snapshotItems());
+    applySnapshot(history.future.pop());
+    renderItems();
+    updateHistoryButtons();
+  };
+
+  let snapEnabled = true;
+  const snapValue = value => (snapEnabled ? Math.round(value * 2) / 2 : value);
+  const selectedItem = () => state.items.find(item => item.id === state.selectedId) || null;
+
+  const updateReadout = () => {
+    const readout = $('#newspaper-editor-readout');
+    if (!readout) return;
+    const item = selectedItem();
+    readout.textContent = item
+      ? `X ${Math.round(item.x)} · Y ${Math.round(item.y)} mm   |   ${Math.round(item.w)} × ${Math.round(item.h)} mm${item.rotation ? `   |   ${Math.round(item.rotation)}°` : ''}`
+      : 'Öğe seçilmedi';
+  };
+
+  const duplicateSelected = () => {
+    const item = selectedItem();
+    if (!item) return;
+    pushHistory();
+    const copy = {
+      ...item,
+      id: nextItemId++,
+      x: Math.min(210 - item.w, item.x + 4),
+      y: Math.min(297 - item.h, item.y + 4)
+    };
+    state.items.push(copy);
+    state.selectedId = copy.id;
+    renderItems();
+  };
+  const deleteSelected = () => {
+    const item = selectedItem();
+    if (!item) return;
+    pushHistory();
+    state.items = state.items.filter(candidate => candidate.id !== item.id);
+    state.selectedId = null;
+    renderItems();
+  };
+  const moveLayer = direction => {
+    const index = state.items.findIndex(item => item.id === state.selectedId);
+    if (index < 0) return;
+    const target = direction === 'front' ? index + 1 : index - 1;
+    if (target < 0 || target >= state.items.length) return;
+    pushHistory();
+    const [moved] = state.items.splice(index, 1);
+    state.items.splice(target, 0, moved);
+    renderItems();
+  };
+  const alignOnPage = mode => {
+    const item = selectedItem();
+    if (!item) return;
+    pushHistory();
+    const margin = 5;
+    if (mode === 'align-left') item.x = margin;
+    else if (mode === 'align-right') item.x = 210 - margin - item.w;
+    else if (mode === 'align-center') item.x = (210 - item.w) / 2;
+    else if (mode === 'align-width') { item.x = margin; item.w = 210 - margin * 2; }
+    renderItems();
+  };
+
+  $('#newspaper-editor-toolbar')?.addEventListener('click', event => {
+    const button = event.target.closest('[data-np-tool]');
+    if (!button) return;
+    const tool = button.dataset.npTool;
+    if (tool === 'undo') return undoEdit();
+    if (tool === 'redo') return redoEdit();
+    if (tool === 'duplicate') return duplicateSelected();
+    if (tool === 'delete') return deleteSelected();
+    if (tool === 'front' || tool === 'back') return moveLayer(tool);
+    if (tool.startsWith('align-')) return alignOnPage(tool);
+    if (tool === 'snap') {
+      snapEnabled = !snapEnabled;
+      button.classList.toggle('is-on', snapEnabled);
+      return;
+    }
+    if (tool === 'grid') {
+      const on = sheet.classList.toggle('shows-grid');
+      button.classList.toggle('is-on', on);
+    }
+  });
+
+  // Klavye: yazı alanlarındayken kısayollar devreye girmez.
+  const editorKeyHandler = event => {
+    if (!sheet.isConnected) { document.removeEventListener('keydown', editorKeyHandler); return; }
+    const target = event.target;
+    const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+    const ctrl = event.ctrlKey || event.metaKey;
+    if (ctrl && event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      event.shiftKey ? redoEdit() : undoEdit();
+      return;
+    }
+    if (ctrl && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelected(); return; }
+    if (typing) return;
+    const item = selectedItem();
+    if (!item) return;
+    if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return; }
+    const step = event.shiftKey ? 5 : 1;
+    const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+    const move = moves[event.key];
+    if (!move) return;
+    event.preventDefault();
+    pushHistory();
+    item.x = Math.max(0, Math.min(210 - item.w, item.x + move[0]));
+    item.y = Math.max(state.masthead.height + 7, Math.min(297 - item.h, item.y + move[1]));
+    renderItems();
+  };
+  document.addEventListener('keydown', editorKeyHandler);
+
   $('#newspaper-composer')?.addEventListener('submit', publish);
   $('#newspaper-save-exit')?.addEventListener('click', async () => {
     clearTimeout(saveTimer);
@@ -12959,7 +13426,7 @@ async function renderProfile(app, username) {
       ${forums.length ? `<div style="display:flex;flex-direction:column;gap:12px">${forums.map(f => profileArchiveCard('forum', f.id, forumCardHTML(f, false))).join('')}</div>` : '<div class="empty-state"><i class="fas fa-comments"></i><p>Forum yok.</p></div>'}
     </div>
     <div id="tab-books" class="hidden">
-      ${books.length ? `<div class="grid-3">${books.map(b => profileArchiveCard('book', b.id, bookCardHTML(b), String(b.user_id) === String(user.id))).join('')}</div>` : '<div class="empty-state"><i class="fas fa-book"></i><p>Kitap yok.</p></div>'}
+      ${books.length ? `<div class="grid-3 profile-books-grid">${books.map(b => profileArchiveCard('book', b.id, bookCardHTML(b), String(b.user_id) === String(user.id))).join('')}</div>` : '<div class="empty-state"><i class="fas fa-book"></i><p>Kitap yok.</p></div>'}
     </div>
     <div id="tab-photos" class="hidden">
       ${photos.length ? `<div class="profile-photo-grid">${photos.map(photo => profileArchiveCard('photo', photo.id, `<a href="/foto/${photo.id}" data-link class="profile-photo-item"><img src="${escHtml(photo.url)}" alt="Fotoğraf" loading="lazy" decoding="async" /></a>`, true, `data-profile-edit-photo="${escHtml(photo.id)}"`)).join('')}</div>` : '<div class="empty-state"><i class="fas fa-images"></i><p>Fotoğraf yok.</p></div>'}
@@ -28659,6 +29126,9 @@ async function renderPlaylistDetail(app, plId) {
           <div class="pl-detail-meta"><span><i class="fas fa-music"></i> ${songs.length} şarkı</span>${durationLabel ? `<span${durationPartial ? ' title="Bazı şarkıların süresi henüz bilinmiyor; dinlendikçe tamamlanır."' : ''}><i class="fas fa-clock"></i> ${durationLabel}${durationPartial ? '+' : ''}</span>` : ''}<span><i class="fas fa-${playlist.is_public ? 'globe' : 'lock'}"></i> ${playlist.is_public ? 'Herkese açık' : 'Gizli'}</span>${playlist.owner_username ? `<span><i class="fas fa-user"></i> <a href="${profileRoute(playlist.owner_username)}" data-link class="pl-owner-link">@${escHtml(playlist.owner_username)}</a></span>` : ''}</div>
           ${playlist.created_at ? `<div class="pl-detail-created">Oluşturuldu: ${escHtml(formatDateTimeShort(playlist.created_at))}</div>` : ''}
           ${playlist.is_public ? `<div class="pl-detail-stats" id="pl-detail-stats">${playlistStatsHTML(stats)}</div>` : ''}
+          ${playlist.is_owner && playlist.is_public && songs.length <= 3
+            ? '<div class="pl-detail-hintline"><i class="fas fa-circle-info" aria-hidden="true"></i> Playlistler sayfasında listelenmesi için en az 4 şarkı gerekiyor.</div>'
+            : ''}
         </div>
       </div>
       <div class="pl-detail-toolbar">
