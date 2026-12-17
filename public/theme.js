@@ -19,6 +19,13 @@
     light_primary_color: '#dc2626',
     light_background_color: '#f8f9fa'
   };
+  // Acik temanin renkleri sabittir ve yonetim panelinden degistirilemez.
+  // Acik tema katmani (cigcig-light.css) bu iki degere gore dengelendi;
+  // panelden rastgele bir renk secilince kontrastlar bozuluyordu.
+  const LIGHT_FIXED = {
+    background: '#f7f8fa',
+    accent: '#16181d'
+  };
   let settings = {};
   let mediaQuery = null;
 
@@ -109,17 +116,18 @@
   function palette(mode) {
     const isLight = mode === 'light';
     const instagramDark = !isLight && settings.dark_theme_style === 'instagram';
-    const background = validHex(
-      isLight ? settings.light_background_color : instagramDark ? '#000000' : settings.background_color,
-      isLight ? DEFAULTS.light_background_color : DEFAULTS.background_color
-    );
-    const accent = validHex(
-      isLight ? (settings.light_primary_color || settings.primary_color) : settings.primary_color,
-      isLight ? DEFAULTS.light_primary_color : DEFAULTS.primary_color
-    );
+    // Koyu tema renkleri panelden gelir; acik tema sabit paleti kullanir.
+    const background = isLight
+      ? LIGHT_FIXED.background
+      : validHex(instagramDark ? '#000000' : settings.background_color, DEFAULTS.background_color);
+    const accent = isLight
+      ? LIGHT_FIXED.accent
+      : validHex(settings.primary_color, DEFAULTS.primary_color);
     const text = contrastColor(background);
-    const secondaryText = blend(text, background, isLight ? 0.38 : 0.30);
-    const mutedText = blend(text, background, isLight ? 0.58 : 0.55);
+    // Acik zeminde ayni oranlar soluk kaliyordu; ikincil ve sonuk yazilar
+    // okunur seviyeye cekildi (koyu temadaki degerler aynen korunur).
+    const secondaryText = blend(text, background, isLight ? 0.30 : 0.30);
+    const mutedText = blend(text, background, isLight ? 0.42 : 0.55);
     const surfaceDirection = isLight ? '#ffffff' : '#ffffff';
 
     return {
@@ -145,8 +153,8 @@
       '--grad-red': `linear-gradient(135deg, ${accent}, ${blend(accent, '#000000', isLight ? 0.38 : 0.34)})`,
       '--glow': `0 0 20px ${rgba(accent, isLight ? 0.13 : 0.17)}`,
       '--shadow': isLight ? '0 4px 24px rgba(15, 23, 42, 0.14)' : '0 4px 24px rgba(0, 0, 0, 0.52)',
-      '--light-accent': validHex(settings.light_primary_color, DEFAULTS.light_primary_color),
-      '--light-bg': validHex(settings.light_background_color, DEFAULTS.light_background_color),
+      '--light-accent': LIGHT_FIXED.accent,
+      '--light-bg': LIGHT_FIXED.background,
       '--dark-accent': validHex(settings.primary_color, DEFAULTS.primary_color),
       '--dark-bg': validHex(settings.background_color, DEFAULTS.background_color),
       '--theme-text-on-accent': contrastColor(accent)

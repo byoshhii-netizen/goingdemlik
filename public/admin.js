@@ -6696,10 +6696,11 @@ async function renderSettings(main) {
           <label class="adm-toggle-row" for="s-mobile-home-auth"><span><i class="fas fa-mobile-screen-button"></i> Telefonda ana sayfa için giriş zorunlu</span><span class="adm-toggle"><input type="checkbox" id="s-mobile-home-auth" ${settings['mobile_home_auth_required'] === '1' ? 'checked' : ''}><span></span></span></label>
           <p style="font-size:12px;color:var(--text3);margin:8px 0 16px">Açıksa giriş yapmamış telefon ziyaretçileri yalnızca ana sayfaya erişirken giriş ekranını görür. Diğer sayfalar etkilenmez.</p>
           <div id="s-mobile-home-auth-msg" class="form-error" role="status"></div>
-          <div style="display:flex;gap:24px;flex-wrap:wrap">
-            <div><label>Açık tema hat rengi</label><input type="color" id="s-light-primary" value="${settings['light_primary_color'] || '#dc2626'}" style="width:64px;height:42px;padding:3px" /></div>
-            <div><label>Açık tema arka plan rengi</label><input type="color" id="s-light-background" value="${settings['light_background_color'] || '#f8f9fa'}" style="width:64px;height:42px;padding:3px" /></div>
+          <div style="display:flex;gap:24px;flex-wrap:wrap;opacity:.55;pointer-events:none" aria-hidden="true">
+            <div><label>Açık tema hat rengi</label><input type="color" id="s-light-primary" value="#16181d" style="width:64px;height:42px;padding:3px" disabled /></div>
+            <div><label>Açık tema arka plan rengi</label><input type="color" id="s-light-background" value="#f7f8fa" style="width:64px;height:42px;padding:3px" disabled /></div>
           </div>
+          <p style="font-size:12px;color:var(--text3);margin:8px 0 0"><i class="fas fa-lock" style="margin-right:6px"></i>Açık temanın renkleri sabitlendi ve buradan değiştirilemez. Açık tema katmanı bu iki değere göre dengelendi; serbest renk seçilince yazı/zemin kontrastları bozuluyordu. Koyu temanın renkleri bundan etkilenmez.</p>
           <div style="margin-top:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn btn-primary" id="s-light-theme-save"><i class="fas fa-save"></i> Kaydet</button><div id="s-light-theme-msg" class="form-error"></div></div>
         </div>
       </div>
@@ -6878,8 +6879,7 @@ async function renderSettings(main) {
     const msg = document.getElementById('s-light-theme-msg');
     await saveSetting('device_theme_enabled', document.getElementById('s-device-theme').checked ? '1' : '0', msg);
     await saveSetting('theme_picker_enabled', document.getElementById('s-theme-picker').checked ? '1' : '0', msg);
-    await saveSetting('light_primary_color', document.getElementById('s-light-primary').value, msg);
-    await saveSetting('light_background_color', document.getElementById('s-light-background').value, msg);
+    // Acik tema renkleri sabit: light_primary_color / light_background_color artik kaydedilmiyor.
     msg.style.color = 'var(--green)'; msg.textContent = 'Tema ayarları kaydedildi';
   });
 
