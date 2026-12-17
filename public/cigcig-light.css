@@ -1,0 +1,230 @@
+/* ===========================================================================
+ * CigCig · AÇIK TEMA KATMANI
+ * ---------------------------------------------------------------------------
+ * Bu dosya SADECE yönetim panelinden "Açık tema" açıkken yüklenir ve içindeki
+ * her kural `html[data-theme="light"]` altına kilitlidir. Yani:
+ *   - Ayar kapalıyken dosya hiç istenmez: siteye tek bayt bile eklenmez.
+ *   - Yanlışlıkla yüklense bile koyu temada hiçbir kuralı devreye girmez.
+ *
+ * Sitenin ana CSS'inde yüzlerce sabit koyu renk var (#111, rgba(0,0,0,.8)...).
+ * Bunların bir kısmı bilerek koyu (fotoğraf/video sahneleri, Reals, hikayeler,
+ * arama ekranı) — onlara dokunulmaz. Burada yalnızca arayüz yüzeyleri
+ * (menüler, paneller, kenar çubukları, girdi alanları, baloncuklar) açığa
+ * çevrilir; her birinde arka planla birlikte yazı ve kenarlık rengi de
+ * ayarlanır ki renk karışması olmasın.
+ * ======================================================================== */
+
+html[data-theme="light"] {
+  --lt-surface: #ffffff;
+  --lt-surface-2: #f4f5f7;
+  --lt-surface-3: #e9ebef;
+  --lt-border: rgba(15, 23, 42, .12);
+  --lt-border-strong: rgba(15, 23, 42, .2);
+  --lt-text: #111318;
+  --lt-text-2: #4b5563;
+  --lt-text-3: #6b7280;
+  --lt-shadow: 0 10px 34px rgba(15, 23, 42, .13);
+  color-scheme: light;
+}
+
+/* --- Açılır menüler, bağlam menüleri, seçiciler ------------------------- */
+html[data-theme="light"] .dropdown-menu,
+html[data-theme="light"] #dropdown-menu,
+html[data-theme="light"] #new-dropdown,
+html[data-theme="light"] .nav-create-dropdown,
+html[data-theme="light"] .dm-attach-menu:not([hidden]),
+html[data-theme="light"] .msg-menu,
+html[data-theme="light"] .msg-menu-popover,
+html[data-theme="light"] .context-menu,
+html[data-theme="light"] .cg-sheet,
+html[data-theme="light"] .mention-suggestions,
+html[data-theme="light"] .comment-mention-suggestions,
+html[data-theme="light"] .emoji-picker,
+html[data-theme="light"] .mobile-create-menu,
+html[data-theme="light"] .dm-reaction-picker,
+html[data-theme="light"] .ig-sheet-panel,
+html[data-theme="light"] .cg-mic-help-card,
+html[data-theme="light"] .chat-selection-toolbar {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+  box-shadow: var(--lt-shadow) !important;
+}
+html[data-theme="light"] .dm-attach-menu:not([hidden])::before { background: var(--lt-surface) !important; }
+html[data-theme="light"] .dm-attach-menu button,
+html[data-theme="light"] .mobile-create-menu button,
+html[data-theme="light"] .mobile-create-menu a {
+  background: var(--lt-surface-2) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .dropdown-menu a,
+html[data-theme="light"] .dropdown-menu button,
+html[data-theme="light"] .msg-menu-popover button,
+html[data-theme="light"] .context-menu button { color: var(--lt-text) !important; }
+html[data-theme="light"] .dropdown-menu a:hover,
+html[data-theme="light"] .dropdown-menu button:hover,
+html[data-theme="light"] .msg-menu-popover button:hover { background: var(--lt-surface-2) !important; }
+html[data-theme="light"] .comment-mention-item img,
+html[data-theme="light"] .comment-mention-ph { background: var(--lt-surface-3) !important; }
+
+/* --- Mesajlar: kabuk ve varsayılan tema -------------------------------- */
+html[data-theme="light"] .dm-sidebar { background: var(--lt-surface) !important; }
+html[data-theme="light"] .dm-sidebar-header,
+html[data-theme="light"] .dm-chat-header {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+}
+html[data-theme="light"] .dm-main { background: var(--lt-surface-2) !important; }
+/* Diğer sohbet temaları (WhatsApp, Matrix, Gece...) kullanıcının kendi
+   seçimidir; yalnızca "varsayılan" tema site temasını izler. */
+html[data-theme="light"] .dm-chat[data-dm-theme="default"] .dm-messages { background: var(--lt-surface-2) !important; }
+html[data-theme="light"] .dm-chat[data-dm-theme="default"] .dm-msg-wrap:not(.dm-own) .dm-msg-bubble,
+html[data-theme="light"] .dm-chat[data-dm-theme="default"] .dm-peer-typing-bubble {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .dm-reaction-pill {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .dm-edit-row textarea,
+html[data-theme="light"] .ig-comment-form textarea {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .ig-comment-me { background: var(--lt-surface-3) !important; color: var(--lt-text) !important; }
+html[data-theme="light"] .dm-msg-edited-mark {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  color: #a16207 !important;
+}
+html[data-theme="light"] .chat-container .chat-msg-body {
+  background: var(--lt-surface) !important;
+  border: 1px solid var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .chat-container .chat-msg.own .chat-msg-body {
+  background: #dcf5e7 !important;
+  border-color: rgba(16, 122, 87, .22) !important;
+  color: #10321f !important;
+}
+html[data-theme="light"] .settings-dm-preview-compose { background: var(--lt-surface-2) !important; }
+
+/* --- Giriş / kayıt ekranları ------------------------------------------- */
+html[data-theme="light"] body.auth-route,
+html[data-theme="light"] body.auth-route #app { background: var(--bg-primary) !important; }
+html[data-theme="light"] .auth-page .auth-card {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  box-shadow: var(--lt-shadow) !important;
+}
+html[data-theme="light"] .auth-page input[type="text"],
+html[data-theme="light"] .auth-page input[type="password"],
+html[data-theme="light"] .auth-page input[type="email"],
+html[data-theme="light"] .auth-page input:focus {
+  background: var(--lt-surface-2) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .app-lock-gate { background: rgba(255, 255, 255, .92) !important; }
+html[data-theme="light"] .app-lock-gate-panel {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .app-lock-gate-panel input {
+  background: var(--lt-surface-2) !important;
+  color: var(--lt-text) !important;
+}
+
+/* --- Müzik oynatıcı ----------------------------------------------------- */
+html[data-theme="light"] #gp-now { background: var(--lt-surface-2) !important; }
+html[data-theme="light"] .sdp-play-btn { background: var(--lt-surface-3) !important; color: var(--lt-text) !important; }
+html[data-theme="light"] .song-vinyl-label { background: var(--lt-surface-3) !important; }
+html[data-theme="light"] .forgot-song-slot { background: var(--lt-surface-2) !important; }
+html[data-theme="light"] .forgot-song-option { background: var(--lt-surface) !important; border-color: var(--lt-border) !important; color: var(--lt-text) !important; }
+html[data-theme="light"] .forgot-song-option:hover { background: var(--lt-surface-2) !important; }
+
+/* --- Paylaşım ekranları (fotoğraf · hikaye · Reals) --------------------- */
+html[data-theme="light"] .social-compose-preview-pane { background: transparent !important; }
+html[data-theme="light"] .social-compose-fields .form-group input,
+html[data-theme="light"] .social-compose-fields .form-group textarea {
+  background: var(--lt-surface) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .social-compose-preview-frame:not(.has-media) {
+  border-color: var(--lt-border-strong) !important;
+  background: linear-gradient(160deg, rgba(15, 23, 42, .035), rgba(15, 23, 42, 0) 62%), var(--lt-surface-2) !important;
+}
+html[data-theme="light"] .social-compose-options .checkbox-label input[type="checkbox"] { background: var(--lt-surface-3) !important; }
+html[data-theme="light"] .social-compose-options .checkbox-label input[type="checkbox"]::after { background: #ffffff !important; }
+html[data-theme="light"] .social-compose-options .checkbox-label input[type="checkbox"]:checked::after { background: var(--accent-contrast, #ffffff) !important; }
+html[data-theme="light"] .social-compose-advanced { background: var(--lt-surface-2) !important; border-color: var(--lt-border) !important; }
+/* Önizleme çerçevesinde görsel varsa arkası koyu kalır: fotoğrafın kendi
+   kenarları açık zeminde kaybolmasın. */
+
+/* --- Kitap yazma başlığı ------------------------------------------------ */
+html[data-theme="light"] .book-writing-header {
+  background: rgba(255, 255, 255, .94) !important;
+  border-color: var(--lt-border) !important;
+}
+html[data-theme="light"] .book-writing-page { background: var(--bg-primary) !important; }
+
+/* --- GIF seçici ve gazete düzenleyici ----------------------------------- */
+html[data-theme="light"] .modal.cg-gif-modal,
+html[data-theme="light"] #modal.newspaper-editor-modal { background: var(--lt-surface) !important; color: var(--lt-text) !important; }
+html[data-theme="light"] #modal.newspaper-editor-modal .modal-header,
+html[data-theme="light"] .newspaper-editor-modal .newspaper-brand-panel,
+html[data-theme="light"] .newspaper-editor-modal .newspaper-composer-topbar,
+html[data-theme="light"] .newspaper-editor-modal .newspaper-editor-tools { background: var(--lt-surface-2) !important; }
+html[data-theme="light"] .newspaper-editor-modal input,
+html[data-theme="light"] .newspaper-editor-modal select,
+html[data-theme="light"] .newspaper-editor-modal textarea,
+html[data-theme="light"] .newspaper-editor-modal .newspaper-editor-add-tools button,
+html[data-theme="light"] #cg-gif-kw,
+html[data-theme="light"] .cg-gif-search,
+html[data-theme="light"] .cg-gif-seg,
+html[data-theme="light"] .cg-gif-tabs,
+html[data-theme="light"] .cg-gif-card,
+html[data-theme="light"] .cg-gif-mine-card,
+html[data-theme="light"] .cg-gif-drop,
+html[data-theme="light"] .cg-gif-rules,
+html[data-theme="light"] .cg-gif-icon,
+html[data-theme="light"] .cg-gif-back,
+html[data-theme="light"] .cg-gif-more,
+html[data-theme="light"] .cg-gif-act,
+html[data-theme="light"] .sec-row,
+html[data-theme="light"] .sec-search input,
+html[data-theme="light"] .cg-clip-nudges button,
+html[data-theme="light"] .cg-rec-hint {
+  background: var(--lt-surface-2) !important;
+  border-color: var(--lt-border) !important;
+  color: var(--lt-text) !important;
+}
+html[data-theme="light"] .cg-gif-seg button.is-active,
+html[data-theme="light"] .cg-gif-search-clear,
+html[data-theme="light"] .cg-gif-progress-track,
+html[data-theme="light"] .cg-gif-submit:disabled { background: var(--lt-surface-3) !important; color: var(--lt-text-2) !important; }
+html[data-theme="light"] #cg-photo-send { background: var(--lt-surface) !important; color: var(--lt-text) !important; }
+html[data-theme="light"] .cgps-bottom,
+html[data-theme="light"] .cgps-caption { background: var(--lt-surface-2) !important; color: var(--lt-text) !important; }
+
+/* --- Küçük düzeltmeler --------------------------------------------------- */
+html[data-theme="light"] .media-explore-page .media-explore-icon { background: var(--lt-surface-3) !important; color: var(--lt-text-2) !important; }
+html[data-theme="light"] .media-filter-choice-preview { background: var(--lt-surface-3) !important; }
+/* Etiket rozetleri koyu temada açık renk yazıyla çiziliyor; açık zeminde
+   okunmuyordu. Yazı koyulaşır, zemin aynı rengin çok açık tonunda kalır. */
+html[data-theme="light"] .forum-tag { font-weight: 700; }
+html[data-theme="light"] .forum-tag.forum-tag-custom {
+  background: rgba(79, 70, 229, .10) !important;
+  border-color: rgba(79, 70, 229, .26) !important;
+  color: #3730a3 !important;
+}
+
+/* Reals, hikayeler, fotoğraf/video sahneleri ve arama ekranı bilerek koyu
+   kalır (Instagram da açık temada bunları koyu gösterir). */

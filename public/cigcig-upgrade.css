@@ -2142,3 +2142,47 @@ a[hidden] { display: none !important; }
   :root { --ebook-page-padding: 24px 20px; }
   .book-writing-main { width: min(calc(100% - 20px), var(--ebook-page-width)) !important; }
 }
+
+/* ==================================================================
+ * AYARLAR · TEMA SEÇİMİ
+ * (Yalnızca yönetim panelinden açık tema açıkken görünür.)
+ * ================================================================== */
+.settings-theme-note { margin: 0 0 14px; color: var(--text-muted); font-size: 12.5px; line-height: 1.55; }
+.settings-theme-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.settings-theme-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-card2);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease;
+}
+.settings-theme-option:hover { border-color: var(--border-hover); }
+.settings-theme-option.is-active { border-color: rgba(var(--accent-rgb), .75); background: var(--bg-active); }
+.settings-theme-swatch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 46px;
+  height: 34px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.settings-theme-swatch.is-dark { background: #121212; }
+.settings-theme-swatch.is-light { background: #f8f9fa; }
+.settings-theme-swatch i { position: absolute; top: 6px; left: 6px; width: 12px; height: 22px; border-radius: 3px; }
+.settings-theme-swatch b { position: absolute; top: 6px; right: 6px; width: 20px; height: 9px; border-radius: 3px; }
+.settings-theme-swatch.is-dark i { background: #26262b; }
+.settings-theme-swatch.is-dark b { background: #3a3a42; }
+.settings-theme-swatch.is-light i { background: #dfe3e8; }
+.settings-theme-swatch.is-light b { background: #c7cdd6; }
+.settings-theme-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings-theme-copy strong { font-size: 14px; font-weight: 700; }
+.settings-theme-copy small { color: var(--text-muted); font-size: 11.5px; }
+.settings-theme-check { margin-left: auto; color: var(--accent-red2); opacity: 0; transition: opacity .16s ease; }
+.settings-theme-option.is-active .settings-theme-check { opacity: 1; }

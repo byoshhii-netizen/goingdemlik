@@ -6687,6 +6687,9 @@ async function renderSettings(main) {
       <div class="card settings-wide">
         <div class="card-header"><span><i class="fas fa-mobile-screen-button" style="color:var(--red2);margin-right:8px"></i>Kullanıcı Tema Davranışı</span></div>
         <div class="card-body">
+          <label class="adm-toggle-row" for="s-light-theme-enabled"><span><i class="fas fa-circle-half-stroke"></i> Açık tema (deneysel)</span><span class="adm-toggle"><input type="checkbox" id="s-light-theme-enabled" ${settings['light_theme_enabled'] === '1' ? 'checked' : ''}><span></span></span></label>
+          <p style="font-size:12px;color:var(--text3);margin:8px 0 16px">Kapalıyken açık tema sitede <b>hiç var olmaz</b>: stil dosyası yüklenmez, ayarlarda seçenek görünmez ve daha önce açık temayı seçmiş kullanıcılar da koyu temaya döner. Açınca kullanıcılar Ayarlar &rsaquo; Tema'dan seçebilir.</p>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px"><button class="btn btn-primary btn-sm" id="s-light-theme-enabled-save"><i class="fas fa-save"></i> Kaydet</button><div id="s-light-theme-enabled-msg" class="form-error"></div></div>
           <label class="adm-toggle-row" for="s-device-theme"><span><i class="fas fa-sun"></i> Telefon temasına otomatik uyum</span><span class="adm-toggle"><input type="checkbox" id="s-device-theme" ${settings['device_theme_enabled'] !== '0' ? 'checked' : ''}><span></span></span></label>
           <label class="adm-toggle-row" for="s-theme-picker"><span><i class="fas fa-eye"></i> Koyu/açık tema seçimini göster</span><span class="adm-toggle"><input type="checkbox" id="s-theme-picker" ${settings['theme_picker_enabled'] !== '0' ? 'checked' : ''}><span></span></span></label>
           <p style="font-size:12px;color:var(--text3);margin:8px 0 16px">Kapalıysa kullanıcılar yalnızca açık veya koyu temayı seçebilir.</p>
@@ -7125,6 +7128,17 @@ async function renderSettings(main) {
       toast('Video ayarları kaydedildi');
       msg.style.color='var(--green)'; msg.textContent='✓ Kaydedildi';
     } catch (e) { msg.textContent=e.message; }
+  });
+
+  // Acik tema ana anahtari
+  document.getElementById('s-light-theme-enabled-save')?.addEventListener('click', async () => {
+    const msg = document.getElementById('s-light-theme-enabled-msg');
+    msg.textContent = '';
+    const on = document.getElementById('s-light-theme-enabled').checked;
+    if (!await saveSetting('light_theme_enabled', on ? '1' : '0', msg, false)) return;
+    toast(on ? 'Açık tema kullanıcılara açıldı' : 'Açık tema tamamen kapatıldı');
+    msg.style.color = 'var(--green)';
+    msg.textContent = on ? '✓ Açık tema açık' : '✓ Açık tema kapalı (sitede hiç yüklenmiyor)';
   });
 
   // Sesli arama ayarlari

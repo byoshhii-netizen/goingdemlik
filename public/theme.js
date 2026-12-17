@@ -7,6 +7,11 @@
 
   const STORAGE_KEY = 'cigcig_theme';
   const VALID_MODES = new Set(['auto', 'dark', 'light']);
+  // Acik tema katmani ayri bir dosyada durur ve yalnizca yonetim panelinden
+  // acikken sayfaya eklenir. Ayar kapaliyken dosya hic istenmez; yani acik
+  // tema sitede hic var olmaz.
+  const LIGHT_CSS_ID = 'cigcig-light-theme-css';
+  const LIGHT_CSS_HREF = '/cigcig-light.css?v=20261217a';
   const DEFAULTS = {
     primary_color: '#BDA275',
     background_color: '#121212',
@@ -16,6 +21,24 @@
   };
   let settings = {};
   let mediaQuery = null;
+
+  // Ayar hic yuklenmediyse (ilk acilis) kullanicinin daha once secmis oldugu
+  // acik temaya guveniriz; genel ayarlar gelince gerekirse geri alinir.
+  function lightAllowed() {
+    if (!Object.prototype.hasOwnProperty.call(settings, 'light_theme_enabled')) return null;
+    return settings.light_theme_enabled === '1';
+  }
+
+  function toggleLightStylesheet(on) {
+    const existing = document.getElementById(LIGHT_CSS_ID);
+    if (!on) { existing?.remove(); return; }
+    if (existing) return;
+    const link = document.createElement('link');
+    link.id = LIGHT_CSS_ID;
+    link.rel = 'stylesheet';
+    link.href = LIGHT_CSS_HREF;
+    (document.head || document.documentElement).appendChild(link);
+  }
 
   function validHex(value, fallback) {
     return /^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value) : fallback;
@@ -73,7 +96,10 @@
   }
 
   function resolvedMode(mode) {
-    return mode === 'auto' ? systemMode() : mode;
+    const resolved = mode === 'auto' ? systemMode() : mode;
+    // Acik tema kapaliysa hicbir yoldan acik moda dusulemez.
+    if (resolved === 'light' && lightAllowed() === false) return 'dark';
+    return resolved;
   }
 
   function writeVariables(target, variables) {
@@ -133,6 +159,7 @@
     const root = document.documentElement;
     const variables = palette(resolved);
 
+    toggleLightStylesheet(resolved === 'light');
     root.dataset.theme = resolved;
     root.dataset.themePreference = selected;
     root.style.colorScheme = resolved;
@@ -152,7 +179,13 @@
 
   function configure(nextSettings) {
     settings = { ...settings, ...(nextSettings || {}) };
-    const selected = preference();
+    let selected = preference();
+    // Yonetimden acik tema kapatildiysa, daha once acik temayi secmis
+    // kullanicilar da koyu temaya doner ve secim hafizadan silinir.
+    if (lightAllowed() === false && selected === 'light') {
+      selected = 'dark';
+      try { localStorage.removeItem(STORAGE_KEY); } catch {}
+    }
     const autoAllowed = settings.device_theme_enabled !== '0';
     apply(!autoAllowed && selected === 'auto' ? 'dark' : selected);
     window.CigCigPublicSettings = { ...settings };
@@ -160,7 +193,8 @@
   }
 
   function setPreference(next) {
-    const selected = VALID_MODES.has(next) ? next : 'auto';
+    let selected = VALID_MODES.has(next) ? next : 'auto';
+    if (selected === 'light' && lightAllowed() === false) selected = 'dark';
     try { localStorage.setItem(STORAGE_KEY, selected); } catch {}
     const autoAllowed = settings.device_theme_enabled !== '0';
     return apply(!autoAllowed && selected === 'auto' ? 'dark' : selected);
@@ -185,6 +219,7 @@
     getPreference: preference,
     getResolvedMode: () => document.documentElement.dataset.theme || resolvedMode(preference()),
     isAutoAllowed,
+    isLightAllowed: () => lightAllowed() === true,
     setPreference,
     getSettings: () => ({ ...settings })
   };

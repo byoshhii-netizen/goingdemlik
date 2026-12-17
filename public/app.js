@@ -2283,6 +2283,19 @@ let dmSuggestionsReturningFromProfile = false;
 const CACHEABLE_ROUTES = new Set(['/', '/medyakesfet', '/fotograflar']);
 const routeViewCache = new Map(); // yol -> { node, scrollY, title }
 
+// Tema degisince onbellekteki sayfalar eski renkleri tasiyor; atilir ve
+// bulunulan sayfa yeniden cizilir.
+let lastAppliedTheme = document.documentElement.dataset.theme || '';
+window.addEventListener('cigcig:themechange', event => {
+  const resolved = event?.detail?.resolved || document.documentElement.dataset.theme || '';
+  if (resolved === lastAppliedTheme) return; // ilk kurulum: yeniden cizmeye gerek yok
+  lastAppliedTheme = resolved;
+  window.__clearRouteViewCache?.();
+  if (typeof renderRoute === 'function' && document.getElementById('app')?.children.length) {
+    renderRoute(location.pathname + location.search);
+  }
+});
+
 function stashRouteView(path, app) {
   if (!CACHEABLE_ROUTES.has(path)) return;
   const node = app?.firstElementChild;
@@ -6966,7 +6979,7 @@ function forumCardHTML(f, showOpen = true) {
   const systemTags = Array.isArray(f.system_tags) ? f.system_tags : (typeof f.system_tags === 'string' ? (() => { try { return JSON.parse(f.system_tags); } catch { return []; } })() : []);
   const customTags = f.custom_tags ? f.custom_tags.split(',').map(t => t.trim()).filter(Boolean) : [];
   const tagsHTML = [
-    ...systemTags.map(t => `<span class="forum-tag" style="background:${escHtml(t.color||'#555')}22;color:${escHtml(t.color||'#aaa')};border:1px solid ${escHtml(t.color||'#555')}44" onclick="event.stopPropagation();navigateTag('${escHtml(t.name)}')">#${escHtml(t.name)}</span>`),
+    ...systemTags.map(t => `<span class="forum-tag" style="background:${escHtml(t.color||'#555')}22;color:${escHtml(tagColorForTheme(t.color||'#aaa'))};border:1px solid ${escHtml(t.color||'#555')}44" onclick="event.stopPropagation();navigateTag('${escHtml(t.name)}')">#${escHtml(t.name)}</span>`),
     ...customTags.map(t => `<span class="forum-tag forum-tag-custom" onclick="event.stopPropagation();navigateTag('${escHtml(t)}')">#${escHtml(t)}</span>`)
   ].join('');
 
@@ -7825,7 +7838,7 @@ async function renderForumDetail(app, slug) {
         const cTags = forum.custom_tags ? forum.custom_tags.split(',').map(t => t.trim()).filter(Boolean) : [];
         if (!sTags.length && !cTags.length) return '';
         const html = [
-          ...sTags.map(t => `<a href="/forum?tag=${encodeURIComponent(t.name)}" data-link class="forum-tag" style="background:${escHtml(t.color||'#555')}22;color:${escHtml(t.color||'#aaa')};border:1px solid ${escHtml(t.color||'#555')}44">#${escHtml(t.name)}</a>`),
+          ...sTags.map(t => `<a href="/forum?tag=${encodeURIComponent(t.name)}" data-link class="forum-tag" style="background:${escHtml(t.color||'#555')}22;color:${escHtml(tagColorForTheme(t.color||'#aaa'))};border:1px solid ${escHtml(t.color||'#555')}44">#${escHtml(t.name)}</a>`),
           ...cTags.map(t => `<a href="/forum?tag=${encodeURIComponent(t)}" data-link class="forum-tag forum-tag-custom">#${escHtml(t)}</a>`)
         ].join('');
         return `<div class="forum-tags-row" style="margin:12px 0">${html}</div>`;
@@ -13530,6 +13543,7 @@ async function renderSettings(app) {
         <div class="settings-nav-item" data-section="two-factor"><i class="fas fa-shield-halved"></i> 2 Aşamalı Doğrulama</div>
         <div class="settings-nav-item" data-section="security"><i class="fas fa-shield-heart"></i> Güvenlik</div>
         ${(currentUser.is_vip || currentUser.is_plus) ? '<div class="settings-nav-item" data-section="appearance"><i class="fas fa-palette"></i> Görünüm</div>' : ''}
+        ${window.lightThemeEnabled ? '<div class="settings-nav-item" data-section="theme"><i class="fas fa-circle-half-stroke"></i> Tema</div>' : ''}
         <div class="settings-nav-item" data-section="messages"><i class="fas fa-comments"></i> Mesajlar</div>
         <div class="settings-nav-item" data-section="account-status"><i class="fas fa-user-shield"></i> Hesap Durumu</div>
         <div class="settings-nav-item" data-section="profile-visibility"><i class="fas fa-sliders"></i> Profil Seçenekleri</div>
@@ -14559,6 +14573,42 @@ async function renderSettingsSection(section) {
         $('#s-2fa-email-info').textContent = `Kod, ${result.maskedEmail} adresine gönderilecek.`;
       } catch (e) { msg.style.color = ''; msg.textContent = e.message; }
     });
+
+  } else if (section === 'theme') {
+    if (!window.lightThemeEnabled) {
+      el.innerHTML = '<div class="card card-body"><div class="empty-state"><i class="fas fa-circle-half-stroke"></i><p>Tema seçimi şu anda kapalı.</p></div></div>';
+      return;
+    }
+    const current = window.CigCigTheme?.getResolvedMode?.() === 'light' ? 'light' : 'dark';
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-header"><span>Tema</span></div>
+        <div class="card-body">
+          <p class="settings-theme-note">Sitenin rengini seç. Seçimin yalnızca bu cihazda geçerli olur.</p>
+          <div class="settings-theme-options" role="radiogroup" aria-label="Tema seçimi">
+            <button type="button" class="settings-theme-option${current === 'dark' ? ' is-active' : ''}" data-theme-mode="dark" role="radio" aria-checked="${current === 'dark'}">
+              <span class="settings-theme-swatch is-dark" aria-hidden="true"><i></i><b></b></span>
+              <span class="settings-theme-copy"><strong>Koyu</strong><small>Varsayılan görünüm</small></span>
+              <i class="fas fa-check settings-theme-check" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="settings-theme-option${current === 'light' ? ' is-active' : ''}" data-theme-mode="light" role="radio" aria-checked="${current === 'light'}">
+              <span class="settings-theme-swatch is-light" aria-hidden="true"><i></i><b></b></span>
+              <span class="settings-theme-copy"><strong>Açık</strong><small>Aydınlık görünüm</small></span>
+              <i class="fas fa-check settings-theme-check" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+      </div>`;
+    el.querySelectorAll('[data-theme-mode]').forEach(button => button.addEventListener('click', () => {
+      const mode = button.dataset.themeMode === 'light' ? 'light' : 'dark';
+      window.CigCigTheme?.setPreference(mode);
+      el.querySelectorAll('[data-theme-mode]').forEach(option => {
+        const active = option === button;
+        option.classList.toggle('is-active', active);
+        option.setAttribute('aria-checked', String(active));
+      });
+      toast(mode === 'light' ? 'Açık tema açıldı' : 'Koyu tema açıldı');
+    }));
 
   } else if (section === 'messages') {
     let themeSettings;
@@ -16161,6 +16211,9 @@ async function init() {
     if (!response.ok) throw new Error(`Genel ayarlar yüklenemedi (${response.status}).`);
     const ps = await response.json();
     if (redirectForAppUpdate(ps.asset_version)) return;
+    // Acik tema yalnizca yonetim panelinden aciksa var olur: kapaliyken
+    // ne stil dosyasi yuklenir ne de ayarlarda secenek gorunur.
+    window.lightThemeEnabled = ps.light_theme_enabled === '1';
     window.CigCigTheme?.configure({ ...ps, device_theme_enabled: '0' });
     applyDefaultAvatar(ps.default_avatar_url);
     applyDefaultAvatarSize(ps.default_avatar_size);
@@ -20160,6 +20213,23 @@ function playSharedMessageSong(button) {
 // Sohbete dusen arama kaydi (Instagram'daki gibi): ne zaman arandi, ne kadar
 // surdu, cevapsiz mi reddedildi mi. Yanitlanamaz/tepkilenemez, bu yuzden
 // normal mesaj balonundan once ele alinir.
+// Konu etiketlerinin rengi yonetimden secilir ve koyu zemine gore ayarlanmistir;
+// acik temada ayni renk soluk kaliyordu. Acik temada ayni ton koyulastirilarak
+// okunur hale getirilir, koyu temada hicbir sey degismez.
+function tagColorForTheme(value) {
+  const color = String(value || '#555');
+  if (document.documentElement.dataset.theme !== 'light') return color;
+  const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) return color;
+  const number = parseInt(match[1], 16);
+  const channels = [(number >> 16) & 255, (number >> 8) & 255, number & 255];
+  const luminance = (0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]) / 255;
+  // Zaten koyu bir renkse dokunma; acik tonlari okunur seviyeye indir.
+  if (luminance <= 0.32) return color;
+  const factor = luminance > 0.62 ? 0.42 : 0.58;
+  return '#' + channels.map(channel => Math.round(channel * factor).toString(16).padStart(2, '0')).join('');
+}
+
 function dmCallEventOf(message) {
   let event = message?.call_event;
   if (!event) return null;
