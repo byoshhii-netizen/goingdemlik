@@ -1969,6 +1969,37 @@ async function initDb() {
       WHERE public_id IS NULL OR btrim(public_id) = '';
     CREATE UNIQUE INDEX IF NOT EXISTS playlists_public_id_unique ON playlists(public_id) WHERE public_id IS NOT NULL;
 
+    -- Playlist istatistikleri -------------------------------------------------
+    -- Sarkilarin suresi: tarayici parcayi acinca ogrendigi sureyi bildirir,
+    -- boylece playlistin toplam suresi hesaplanabilir.
+    ALTER TABLE songs ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0;
+    -- Bir sarkinin O PLAYLIST icinde kac kez dinlendigi (sarkinin genel
+    -- play_count'undan ayri tutulur).
+    ALTER TABLE playlist_songs ADD COLUMN IF NOT EXISTS play_count INTEGER NOT NULL DEFAULT 0;
+
+    -- Playliste goz atan benzersiz kisiler. viewer_key: uye ise "u<id>",
+    -- misafir ise tarayicida saklanan rastgele anahtar.
+    CREATE TABLE IF NOT EXISTS playlist_views (
+      id BIGSERIAL PRIMARY KEY,
+      playlist_id BIGINT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      viewer_key TEXT NOT NULL,
+      first_seen TIMESTAMP DEFAULT NOW(),
+      last_seen TIMESTAMP DEFAULT NOW(),
+      UNIQUE(playlist_id, viewer_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_playlist_views_playlist ON playlist_views(playlist_id);
+
+    -- Su an playlisti dinleyenler. Istemci 20 saniyede bir haber verir,
+    -- 60 saniyeden eski kayitlar "canli" sayilmaz.
+    CREATE TABLE IF NOT EXISTS playlist_listeners (
+      id BIGSERIAL PRIMARY KEY,
+      playlist_id BIGINT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      viewer_key TEXT NOT NULL,
+      last_seen TIMESTAMP DEFAULT NOW(),
+      UNIQUE(playlist_id, viewer_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_playlist_listeners_seen ON playlist_listeners(playlist_id, last_seen);
+
     CREATE TABLE IF NOT EXISTS group_channels (
       id BIGSERIAL PRIMARY KEY,
       group_id BIGINT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,

@@ -12229,6 +12229,25 @@ app.get('/api/songs/:slug', async (req, res) => {
 });
 
 // Dinlenme sayısı artır
+// Sarkinin suresi: tarayici parcayi acinca ogrenir ve bir kez bildirir.
+// Sadece hic bilinmiyorken yazilir, boylece sonradan degistirilemez.
+app.post('/api/songs/:slug/duration', optionalAuth, async (req, res) => {
+  try {
+    const seconds = Math.round(Number(req.body?.duration_seconds));
+    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 36000) {
+      return res.status(400).json({ error: 'Süre geçersiz' });
+    }
+    await query(
+      "UPDATE songs SET duration_seconds=$1 WHERE slug=$2 AND status='active' AND duration_seconds = 0",
+      [seconds, req.params.slug]
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[songs/duration] başarısız:', error.message);
+    res.status(500).json({ error: 'Süre kaydedilemedi.' });
+  }
+});
+
 app.post('/api/songs/:slug/play', optionalAuth, async (req, res) => {
   const { rows } = await query("SELECT id FROM songs WHERE slug=$1 AND status='active' AND (song_type <> 'other' OR COALESCE((SELECT value FROM settings WHERE key='other_songs_enabled'), '1') <> '0')", [req.params.slug]);
   if (!rows.length) return res.status(404).json({ error: 'Müzik bulunamadı' });
@@ -12733,6 +12752,107 @@ app.post('/api/playlists', authMiddleware, playlistCoverUpload.single('cover'), 
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// Bir ziyaretciyi benzersiz sayabilmek icin anahtar: uyeyse kimligi, degilse
+// tarayicisinda sakladigi rastgele anahtar. IP saklanmaz.
+function playlistViewerKey(req) {
+  if (req.user?.id) return 'u' + req.user.id;
+  const guest = String(req.body?.guest_key || req.query?.guest_key || '').trim();
+  return /^[a-zA-Z0-9_-]{8,64}$/.test(guest) ? 'g' + guest : '';
+}
+
+const PLAYLIST_LIVE_WINDOW = "60 seconds";
+
+async function getPlaylistStats(playlistId) {
+  const [totals, library, listeners, views] = await Promise.all([
+    query(`SELECT COALESCE(SUM(s.duration_seconds), 0)::bigint AS total_seconds,
+                  COUNT(*)::int AS song_count,
+                  COUNT(*) FILTER (WHERE s.duration_seconds > 0)::int AS known_count
+             FROM playlist_songs ps JOIN songs s ON s.id = ps.song_id
+            WHERE ps.playlist_id = $1 AND s.status = 'active'`, [playlistId]),
+    query(`SELECT COUNT(*)::int AS c FROM playlists WHERE source_playlist_id = $1`, [playlistId]),
+    query(`SELECT COUNT(*)::int AS c FROM playlist_listeners
+            WHERE playlist_id = $1 AND last_seen > NOW() - INTERVAL '${PLAYLIST_LIVE_WINDOW}'`, [playlistId]),
+    query(`SELECT COUNT(*)::int AS c FROM playlist_views WHERE playlist_id = $1`, [playlistId])
+  ]);
+  return {
+    total_duration_seconds: Number(totals.rows[0].total_seconds) || 0,
+    song_count: totals.rows[0].song_count,
+    known_duration_count: totals.rows[0].known_count,
+    library_count: library.rows[0].c,
+    listener_count: listeners.rows[0].c,
+    view_count: views.rows[0].c
+  };
+}
+
+async function resolvePlaylistForStats(idOrPublicId) {
+  const { rows } = await query(
+    'SELECT id, source_playlist_id, is_public FROM playlists WHERE public_id=$1 OR id::text=$1 LIMIT 1',
+    [idOrPublicId]
+  );
+  if (!rows.length) return null;
+  return { ...rows[0], statsId: rows[0].source_playlist_id || rows[0].id };
+}
+
+// Playliste goz atildi. Ayni kisi tekrar bakarsa sayac artmaz.
+app.post('/api/playlists/:id/view', optionalAuth, async (req, res) => {
+  try {
+    const target = await resolvePlaylistForStats(req.params.id);
+    if (!target) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    const key = playlistViewerKey(req);
+    if (!key) return res.json({ ok: true, counted: false });
+    await query(`INSERT INTO playlist_views (playlist_id, viewer_key) VALUES ($1,$2)
+                 ON CONFLICT (playlist_id, viewer_key) DO UPDATE SET last_seen = NOW()`,
+      [target.statsId, key]);
+    res.json({ ok: true, counted: true });
+  } catch (error) {
+    console.error('[playlists/view] başarısız:', error.message);
+    res.status(500).json({ error: 'Görüntülenme kaydedilemedi.' });
+  }
+});
+
+// "Su an dinliyor" nabzi. Istemci calarken 20 saniyede bir gonderir.
+app.post('/api/playlists/:id/listening', optionalAuth, async (req, res) => {
+  try {
+    const target = await resolvePlaylistForStats(req.params.id);
+    if (!target) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    const key = playlistViewerKey(req);
+    if (key) {
+      if (req.body?.stopped) {
+        await query('DELETE FROM playlist_listeners WHERE playlist_id=$1 AND viewer_key=$2', [target.statsId, key]);
+      } else {
+        await query(`INSERT INTO playlist_listeners (playlist_id, viewer_key) VALUES ($1,$2)
+                     ON CONFLICT (playlist_id, viewer_key) DO UPDATE SET last_seen = NOW()`,
+          [target.statsId, key]);
+      }
+    }
+    const { rows } = await query(
+      `SELECT COUNT(*)::int AS c FROM playlist_listeners
+        WHERE playlist_id = $1 AND last_seen > NOW() - INTERVAL '${PLAYLIST_LIVE_WINDOW}'`,
+      [target.statsId]
+    );
+    res.json({ ok: true, listener_count: rows[0].c });
+  } catch (error) {
+    console.error('[playlists/listening] başarısız:', error.message);
+    res.status(500).json({ error: 'Dinleyici bilgisi kaydedilemedi.' });
+  }
+});
+
+// Bir sarki bu playlist icinden calindi.
+app.post('/api/playlists/:id/songs/:songId/played', optionalAuth, async (req, res) => {
+  try {
+    const target = await resolvePlaylistForStats(req.params.id);
+    if (!target) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    const songId = parseInt(req.params.songId, 10);
+    if (!Number.isSafeInteger(songId)) return res.status(400).json({ error: 'Şarkı geçersiz' });
+    await query('UPDATE playlist_songs SET play_count = play_count + 1 WHERE playlist_id=$1 AND song_id=$2',
+      [target.statsId, songId]);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[playlists/played] başarısız:', error.message);
+    res.status(500).json({ error: 'Dinlenme kaydedilemedi.' });
+  }
+});
+
 app.get('/api/playlists/:id', optionalAuth, async (req, res) => {
   try {
     const { rows: pl } = await query(`
@@ -12746,15 +12866,20 @@ app.get('/api/playlists/:id', optionalAuth, async (req, res) => {
     const isOwner = !!req.user && String(pl[0].user_id) === String(req.user.id);
     if (!pl[0].is_public && !isOwner) return res.status(404).json({ error: 'Playlist bulunamadı' });
     const { rows: songs } = await query(
-      `SELECT ps.id as ps_id, ps.position, s.id, s.slug, s.title, s.artist_name, s.cover_url, s.audio_url, s.play_count, s.lyrics, s.lyrics_timed,
-              s.youtube_id, s.source, s.remastered_audio_url
+      `SELECT ps.id as ps_id, ps.position, ps.added_at, ps.play_count AS playlist_play_count,
+              s.id, s.slug, s.title, s.artist_name, s.cover_url, s.audio_url, s.play_count, s.lyrics, s.lyrics_timed,
+              s.youtube_id, s.source, s.remastered_audio_url, s.duration_seconds
        FROM playlist_songs ps
        JOIN songs s ON s.id = ps.song_id
        WHERE ps.playlist_id = $1 AND s.status = 'active'
        ORDER BY ps.position ASC, ps.added_at ASC`,
       [pl[0].id]
     );
-    res.json({ ...pl[0], songs, is_owner: isOwner });
+    // Istatistikler her zaman asil playlist uzerinden sayilir: kaydedilmis bir
+    // kopyaya bakiliyorsa da kaynak listenin rakamlari gosterilir.
+    const statsId = pl[0].source_playlist_id || pl[0].id;
+    const stats = await getPlaylistStats(statsId);
+    res.json({ ...pl[0], songs, is_owner: isOwner, stats });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -12950,12 +13075,28 @@ app.get('/api/admin/playlists', adminMiddleware, async (req, res) => {
     else if (visibility === 'private') where.push('COALESCE(p.is_public,0) <> 1');
     else if (visibility === 'saved') where.push('p.source_playlist_id IS NOT NULL');
     else if (visibility === 'own') where.push('p.source_playlist_id IS NULL');
+    // Silinen playlistler veritabanindan hemen kalkmiyor, arsive tasiniyor;
+    // bu yuzden geri alinabiliyorlar.
+    const trashedExists = `EXISTS (SELECT 1 FROM user_content_archive a
+      WHERE a.content_type='playlist' AND a.content_id = p.id::text)`;
+    if (visibility === 'trashed') where.push(trashedExists);
+    else if (visibility !== 'all_with_trash') where.push('NOT ' + trashedExists);
     const { rows } = await query(`
       SELECT p.id, p.public_id, p.name, p.description, p.emoji, p.cover_url, p.is_public,
              p.created_at, p.source_playlist_id, p.user_id,
              u.username AS owner_username,
              source_owner.username AS source_owner_username,
-             (SELECT COUNT(*) FROM playlist_songs ps WHERE ps.playlist_id = p.id) AS song_count
+             (SELECT COUNT(*) FROM playlist_songs ps WHERE ps.playlist_id = p.id) AS song_count,
+             ${trashedExists} AS is_trashed,
+             (SELECT COALESCE(SUM(s2.duration_seconds),0) FROM playlist_songs ps2
+                JOIN songs s2 ON s2.id = ps2.song_id
+               WHERE ps2.playlist_id = p.id AND s2.status='active') AS total_duration_seconds,
+             (SELECT COUNT(*) FROM playlists c WHERE c.source_playlist_id = p.id) AS library_count,
+             (SELECT COUNT(*) FROM playlist_views v WHERE v.playlist_id = p.id) AS view_count,
+             (SELECT COUNT(*) FROM playlist_listeners l
+               WHERE l.playlist_id = p.id AND l.last_seen > NOW() - INTERVAL '60 seconds') AS listener_count,
+             (SELECT COALESCE(SUM(ps3.play_count),0) FROM playlist_songs ps3
+               WHERE ps3.playlist_id = p.id) AS total_plays
       FROM playlists p
       LEFT JOIN users u ON u.id = p.user_id
       LEFT JOIN playlists source_playlist ON source_playlist.id = p.source_playlist_id
@@ -12980,14 +13121,19 @@ app.get('/api/admin/playlists/:id', adminMiddleware, async (req, res) => {
     `, [req.params.id]);
     if (!pl.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
     const { rows: songs } = await query(`
-      SELECT ps.position, ps.added_at, s.id, s.slug, s.title, s.artist_name, s.cover_url,
-             s.audio_url, s.youtube_id, s.source, s.play_count, s.status
+      SELECT ps.position, ps.added_at, ps.play_count AS playlist_play_count,
+             s.id, s.slug, s.title, s.artist_name, s.cover_url,
+             s.audio_url, s.youtube_id, s.source, s.play_count, s.status, s.duration_seconds
       FROM playlist_songs ps
       JOIN songs s ON s.id = ps.song_id
       WHERE ps.playlist_id = $1
       ORDER BY ps.position ASC, ps.added_at ASC
     `, [pl[0].id]);
-    res.json({ ...pl[0], songs });
+    const { rows: trashRows } = await query(
+      `SELECT updated_at FROM user_content_archive
+        WHERE content_type='playlist' AND content_id=$1 LIMIT 1`, [String(pl[0].id)]);
+    const stats = await getPlaylistStats(pl[0].source_playlist_id || pl[0].id);
+    res.json({ ...pl[0], songs, stats, is_trashed: trashRows.length > 0, trashed_at: trashRows[0]?.updated_at || null });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -13004,10 +13150,51 @@ app.put('/api/admin/playlists/:id/visibility', adminMiddleware, async (req, res)
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Adminden playlist duzenleme: ad, aciklama ve gorunurluk.
+app.put('/api/admin/playlists/:id', adminMiddleware, async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Playlist adı gerekli' });
+    const description = String(req.body?.description || '').trim();
+    const isPublic = Number(req.body?.is_public) === 1 ? 1 : 0;
+    const { rows } = await query(
+      'UPDATE playlists SET name=$1, description=$2, is_public=$3 WHERE public_id=$4 OR id::text=$4 RETURNING *',
+      [name.slice(0, 120), description.slice(0, 2000), isPublic, req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    res.json({ ok: true, playlist: rows[0] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Cope at: kayit silinmez, arsive tasinir; istenirse geri alinabilir.
+app.post('/api/admin/playlists/:id/trash', adminMiddleware, async (req, res) => {
+  try {
+    const { rows } = await query('SELECT * FROM playlists WHERE public_id=$1 OR id::text=$1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    await saveUserContentState('playlist', rows[0], rows[0].user_id, 'trash');
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Eski haline dondur: arsiv kaydi kaldirilinca playlist yeniden gorunur olur.
+app.post('/api/admin/playlists/:id/restore', adminMiddleware, async (req, res) => {
+  try {
+    const { rows } = await query('SELECT id FROM playlists WHERE public_id=$1 OR id::text=$1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    const result = await query(
+      "DELETE FROM user_content_archive WHERE content_type='playlist' AND content_id=$1",
+      [String(rows[0].id)]
+    );
+    res.json({ ok: true, restored: result.rowCount > 0 });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Kalici silme. Geri alinamaz: once "cope at" onerilir.
 app.delete('/api/admin/playlists/:id', adminMiddleware, async (req, res) => {
   try {
     const { rows } = await query('DELETE FROM playlists WHERE public_id=$1 OR id::text=$1 RETURNING id', [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    await query("DELETE FROM user_content_archive WHERE content_type='playlist' AND content_id=$1", [String(rows[0].id)]);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -14469,12 +14656,14 @@ async function getListeningRoomState(roomId) {
       FROM listening_room_members m JOIN users u ON u.id=m.user_id
       WHERE m.room_id=$1 ORDER BY m.joined_at`, [roomId]),
     query(`SELECT t.*, s.slug, s.title, s.artist_name, s.audio_url, s.cover_url,
+        s.youtube_id, s.source, s.duration_seconds,
         CASE WHEN t.state='playing' AND t.started_at IS NOT NULL
           THEN t.position_seconds + EXTRACT(EPOCH FROM (NOW()-t.started_at))
           ELSE t.position_seconds END AS current_position_seconds
       FROM listening_room_tracks t JOIN songs s ON s.id=t.song_id
       WHERE t.room_id=$1 AND t.state <> 'played' ORDER BY t.position, t.id`, [roomId]),
-    query(`SELECT q.*, u.username AS requester_username, s.slug, s.title, s.artist_name, s.audio_url, s.cover_url
+    query(`SELECT q.*, u.username AS requester_username, s.slug, s.title, s.artist_name, s.audio_url, s.cover_url,
+        s.youtube_id, s.source
       FROM listening_room_requests q JOIN users u ON u.id=q.requester_id JOIN songs s ON s.id=q.song_id
       WHERE q.room_id=$1 AND q.status='pending' ORDER BY q.created_at`, [roomId])
   ]);
@@ -14645,7 +14834,8 @@ async function getListeningRoomForOwner(publicId, userId) {
 }
 
 async function getSongForListening(songId) {
-  const { rows } = await query(`SELECT id, slug, title, artist_name, audio_url, cover_url
+  const { rows } = await query(`SELECT id, slug, title, artist_name, audio_url, cover_url,
+      youtube_id, source, duration_seconds
     FROM songs WHERE id=$1 AND status='active' LIMIT 1`, [songId]);
   return rows[0] || null;
 }

@@ -5829,6 +5829,80 @@ function admPlaylistSongPlayable(song) {
   return !!song.audio_url && !song.youtube_id && song.source !== 'youtube';
 }
 
+// Playlist satirindaki kucuk istatistik rozetleri.
+function admPlaylistDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (!total) return '—';
+  const h = Math.floor(total / 3600);
+  const m = Math.round((total % 3600) / 60);
+  if (h && m) return `${h} sa ${m} dk`;
+  if (h) return `${h} sa`;
+  return `${Math.max(1, m)} dk`;
+}
+
+function admPlaylistStatsCell(pl) {
+  const live = Number(pl.listener_count) || 0;
+  const pill = (icon, value, title, extra = '') =>
+    `<span title="${title}" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--text2);${extra}"><i class="fas fa-${icon}" style="font-size:9px;opacity:.75"></i>${value}</span>`;
+  return `<div style="display:flex;flex-wrap:wrap;gap:4px 10px;min-width:150px">
+    ${pill('clock', admPlaylistDuration(pl.total_duration_seconds), 'Toplam süre')}
+    ${pill('bookmark', Number(pl.library_count) || 0, 'Kaç kişinin kütüphanesinde')}
+    ${pill('tower-broadcast', live, 'Şu an canlı dinleyen', live ? 'color:#4ade80;font-weight:700' : '')}
+    ${pill('eye', Number(pl.view_count) || 0, 'Göz atan kişi sayısı')}
+    ${pill('play', Number(pl.total_plays) || 0, 'Bu playlist içinden toplam dinlenme')}
+  </div>`;
+}
+
+// Adminden playlist duzenleme penceresi.
+async function openAdminPlaylistEditor(id, onSaved) {
+  let data;
+  try { data = await adminApi('/playlists/' + encodeURIComponent(id)); }
+  catch (error) { toast(error.message, 'error'); return; }
+  showModal('Playlisti düzenle', `
+    <div class="form-group">
+      <label>Playlist adı</label>
+      <input type="text" id="adm-ple-name" maxlength="120" value="${escHtml(data.name || '')}" />
+    </div>
+    <div class="form-group">
+      <label>Açıklama</label>
+      <textarea id="adm-ple-desc" rows="3" maxlength="2000">${escHtml(data.description || '')}</textarea>
+    </div>
+    <div class="form-group">
+      <label>Görünürlük</label>
+      <select id="adm-ple-public">
+        <option value="1" ${Number(data.is_public) === 1 ? 'selected' : ''}>Herkese açık</option>
+        <option value="0" ${Number(data.is_public) === 1 ? '' : 'selected'}>Gizli</option>
+      </select>
+    </div>
+    <p style="font-size:11.5px;color:var(--text3);margin:0 0 12px">
+      Sahibi: ${data.owner_username ? '@' + escHtml(data.owner_username) : 'bilinmiyor'} ·
+      Oluşturulma: ${escHtml(new Date(data.created_at).toLocaleString('tr-TR'))}
+      ${data.is_trashed ? ' · <b style="color:var(--red2)">Şu an çöpte</b>' : ''}
+    </p>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-outline" id="adm-ple-cancel" type="button">Vazgeç</button>
+      <button class="btn btn-primary" id="adm-ple-save" type="button">Kaydet</button>
+    </div>`);
+  document.getElementById('adm-ple-cancel')?.addEventListener('click', hideModal);
+  document.getElementById('adm-ple-save')?.addEventListener('click', async () => {
+    const name = document.getElementById('adm-ple-name').value.trim();
+    if (!name) { toast('Playlist adı gerekli', 'error'); return; }
+    try {
+      await adminApi('/playlists/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify({
+          name,
+          description: document.getElementById('adm-ple-desc').value,
+          is_public: Number(document.getElementById('adm-ple-public').value)
+        })
+      });
+      hideModal();
+      toast('Playlist güncellendi');
+      onSaved?.();
+    } catch (error) { toast(error.message, 'error'); }
+  });
+}
+
 async function renderAdminPlaylists(main) {
   admStopPlaylistAudio();
   main.innerHTML = `
@@ -5841,6 +5915,8 @@ async function renderAdminPlaylists(main) {
           <option value="private">Gizli</option>
           <option value="own">Kullanıcının kendi oluşturduğu</option>
           <option value="saved">Kaydedilen kopyalar</option>
+          <option value="trashed">Silinenler (çöp)</option>
+          <option value="all_with_trash">Silinenler dahil hepsi</option>
         </select>
         <div class="adm-search"><i class="fas fa-search"></i><input type="text" id="adm-pl-search" placeholder="Playlist adı veya kullanıcı ara..." style="min-width:220px" /></div>
       </div>
@@ -5848,8 +5924,8 @@ async function renderAdminPlaylists(main) {
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Kapak</th><th>Playlist</th><th>Sahibi</th><th>Şarkı</th><th>Görünürlük</th><th>Tür</th><th>Tarih</th><th>İşlem</th></tr></thead>
-          <tbody id="adm-pl-tbody"><tr><td colspan="8" style="text-align:center;padding:32px"><div class="spinner"></div></td></tr></tbody>
+          <thead><tr><th>Kapak</th><th>Playlist</th><th>Sahibi</th><th>Şarkı</th><th>İstatistik</th><th>Görünürlük</th><th>Tür</th><th>Tarih</th><th>İşlem</th></tr></thead>
+          <tbody id="adm-pl-tbody"><tr><td colspan="9" style="text-align:center;padding:32px"><div class="spinner"></div></td></tr></tbody>
         </table>
       </div>
     </div>`;
@@ -5860,17 +5936,17 @@ async function renderAdminPlaylists(main) {
   const load = async () => {
     const q = document.getElementById('adm-pl-search')?.value.trim() || '';
     const visibility = document.getElementById('adm-pl-visibility')?.value || 'all';
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:32px"><div class="spinner"></div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:32px"><div class="spinner"></div></td></tr>';
     let list = [];
     try {
       list = await adminApi(`/playlists?q=${encodeURIComponent(q)}&visibility=${encodeURIComponent(visibility)}`);
     } catch (error) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--red2);padding:24px">${escHtml(error.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--red2);padding:24px">${escHtml(error.message)}</td></tr>`;
       return;
     }
     countLabel.textContent = `(${list.length})`;
     if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:32px">Bu filtreyle playlist yok</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:32px">Bu filtreyle playlist yok</td></tr>';
       return;
     }
     tbody.innerHTML = list.map(pl => `<tr>
@@ -5883,7 +5959,8 @@ async function renderAdminPlaylists(main) {
       </td>
       <td style="font-size:12px;color:var(--text2)">${pl.owner_username ? '@' + escHtml(pl.owner_username) : '-'}</td>
       <td style="font-size:12px">${Number(pl.song_count) || 0}</td>
-      <td>${Number(pl.is_public) === 1 ? '<span class="badge badge-green">Herkese açık</span>' : '<span class="badge badge-gray">Gizli</span>'}</td>
+      <td>${admPlaylistStatsCell(pl)}</td>
+      <td>${Number(pl.is_trashed) === 1 || pl.is_trashed === true ? '<span class="badge badge-red">Çöpte</span> ' : ''}${Number(pl.is_public) === 1 ? '<span class="badge badge-green">Herkese açık</span>' : '<span class="badge badge-gray">Gizli</span>'}</td>
       <td>${pl.source_playlist_id
         ? `<span class="badge badge-blue">Kopya${pl.source_owner_username ? ' · @' + escHtml(pl.source_owner_username) : ''}</span>`
         : '<span class="badge badge-orange">Kendi listesi</span>'}</td>
@@ -5891,8 +5968,12 @@ async function renderAdminPlaylists(main) {
       <td>
         <div style="display:flex;gap:4px;flex-wrap:wrap">
           <button class="btn btn-outline btn-xs adm-pl-open" data-id="${escHtml(pl.public_id || pl.id)}" title="Şarkıları gör ve dinle"><i class="fas fa-list"></i></button>
+          <button class="btn btn-outline btn-xs adm-pl-edit" data-id="${escHtml(pl.public_id || pl.id)}" title="Düzenle"><i class="fas fa-pen"></i></button>
           <button class="btn btn-outline btn-xs adm-pl-vis" data-id="${escHtml(pl.public_id || pl.id)}" data-public="${Number(pl.is_public) === 1 ? 1 : 0}" title="${Number(pl.is_public) === 1 ? 'Gizle' : 'Herkese aç'}"><i class="fas fa-${Number(pl.is_public) === 1 ? 'eye-slash' : 'eye'}"></i></button>
-          <button class="btn btn-danger btn-xs adm-pl-del" data-id="${escHtml(pl.public_id || pl.id)}" title="Sil"><i class="fas fa-trash"></i></button>
+          ${pl.is_trashed
+            ? `<button class="btn btn-outline btn-xs adm-pl-restore" data-id="${escHtml(pl.public_id || pl.id)}" title="Eski haline döndür"><i class="fas fa-rotate-left"></i></button>`
+            : `<button class="btn btn-outline btn-xs adm-pl-trash" data-id="${escHtml(pl.public_id || pl.id)}" title="Çöpe at (geri alınabilir)"><i class="fas fa-box-archive"></i></button>`}
+          <button class="btn btn-danger btn-xs adm-pl-del" data-id="${escHtml(pl.public_id || pl.id)}" title="Kalıcı sil"><i class="fas fa-trash"></i></button>
         </div>
       </td>
     </tr>`).join('');
@@ -5910,9 +5991,31 @@ async function renderAdminPlaylists(main) {
         } catch (error) { toast(error.message, 'error'); }
       });
     });
+    tbody.querySelectorAll('.adm-pl-edit').forEach(button => {
+      button.addEventListener('click', () => openAdminPlaylistEditor(button.dataset.id, load));
+    });
+    tbody.querySelectorAll('.adm-pl-trash').forEach(button => {
+      button.addEventListener('click', async () => {
+        if (!await CigCigDialogs.confirm('Playlist çöpe atılsın mı? Daha sonra eski haline döndürebilirsin.')) return;
+        try {
+          await adminApi(`/playlists/${encodeURIComponent(button.dataset.id)}/trash`, { method: 'POST' });
+          toast('Playlist çöpe atıldı');
+          load();
+        } catch (error) { toast(error.message, 'error'); }
+      });
+    });
+    tbody.querySelectorAll('.adm-pl-restore').forEach(button => {
+      button.addEventListener('click', async () => {
+        try {
+          await adminApi(`/playlists/${encodeURIComponent(button.dataset.id)}/restore`, { method: 'POST' });
+          toast('Playlist eski haline döndürüldü');
+          load();
+        } catch (error) { toast(error.message, 'error'); }
+      });
+    });
     tbody.querySelectorAll('.adm-pl-del').forEach(button => {
       button.addEventListener('click', async () => {
-        if (!await CigCigDialogs.confirm('Playlist kalıcı olarak silinsin mi?')) return;
+        if (!await CigCigDialogs.confirm('Playlist KALICI olarak silinsin mi? Bu işlem geri alınamaz; geri alabilmek için "çöpe at" kullan.')) return;
         try {
           await adminApi('/playlists/' + encodeURIComponent(button.dataset.id), { method: 'DELETE' });
           toast('Playlist silindi');
@@ -5946,14 +6049,16 @@ async function openAdminPlaylistDetail(id) {
         : `<div style="width:72px;height:72px;border-radius:10px;background:var(--bg4);display:flex;align-items:center;justify-content:center;font-size:28px">${escHtml(data.emoji || '🎵')}</div>`}
       <div>
         <div style="font-weight:700;font-size:15px">${escHtml(data.name || '-')}</div>
-        <div style="font-size:12px;color:var(--text2)">${data.owner_username ? '@' + escHtml(data.owner_username) : 'Sahibi bilinmiyor'} · ${songs.length} şarkı · ${Number(data.is_public) === 1 ? 'Herkese açık' : 'Gizli'}</div>
+        <div style="font-size:12px;color:var(--text2)">${data.owner_username ? '@' + escHtml(data.owner_username) : 'Sahibi bilinmiyor'} · ${songs.length} şarkı · ${Number(data.is_public) === 1 ? 'Herkese açık' : 'Gizli'}${data.is_trashed ? ' · <b style="color:var(--red2)">Çöpte</b>' : ''}</div>
+        <div style="font-size:11.5px;color:var(--text3);margin-top:3px">Oluşturulma: ${escHtml(new Date(data.created_at).toLocaleString('tr-TR'))}</div>
+        <div style="margin-top:7px">${admPlaylistStatsCell({ ...(data.stats || {}), total_duration_seconds: data.stats?.total_duration_seconds, total_plays: songs.reduce((sum, item) => sum + (Number(item.playlist_play_count) || 0), 0) })}</div>
         ${data.description ? `<div style="font-size:12px;color:var(--text3);margin-top:4px">${escHtml(data.description)}</div>` : ''}
         ${data.source_playlist_id ? `<div style="font-size:11px;color:var(--text3);margin-top:4px">Kaynak: ${data.source_owner_username ? '@' + escHtml(data.source_owner_username) : 'başka bir kullanıcı'}</div>` : ''}
       </div>
     </div>
     <div class="table-wrap" style="max-height:52vh;overflow:auto">
       <table>
-        <thead><tr><th>#</th><th>Şarkı</th><th>Durum</th><th>Dinlenme</th><th>Dinle</th></tr></thead>
+        <thead><tr><th>#</th><th>Şarkı</th><th>Durum</th><th>Süre</th><th>Bu listede</th><th>Toplam</th><th>Eklenme</th><th>Dinle</th></tr></thead>
         <tbody>
           ${songs.length ? songs.map((song, index) => `<tr>
             <td style="font-size:12px;color:var(--text3)">${index + 1}</td>
@@ -5967,7 +6072,10 @@ async function openAdminPlaylistDetail(id) {
               </div>
             </td>
             <td>${song.status === 'active' ? '<span class="badge badge-green">Aktif</span>' : `<span class="badge badge-red">${escHtml(song.status || '-')}</span>`}</td>
-            <td style="font-size:12px">${Number(song.play_count) || 0}</td>
+            <td style="font-size:12px;color:var(--text2)">${Number(song.duration_seconds) ? admPlaylistDuration(song.duration_seconds) : '—'}</td>
+            <td style="font-size:12px;font-weight:700" title="Bu playlist içinden kaç kez dinlendi">${Number(song.playlist_play_count) || 0}</td>
+            <td style="font-size:12px;color:var(--text2)" title="Şarkının sitedeki toplam dinlenmesi">${Number(song.play_count) || 0}</td>
+            <td style="font-size:11px;color:var(--text3)">${song.added_at ? escHtml(new Date(song.added_at).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })) : '—'}</td>
             <td>
               ${admPlaylistSongPlayable(song)
                 ? `<button class="btn btn-outline btn-xs adm-pl-play" data-url="${escHtml(song.audio_url)}" title="Dinle"><i class="fas fa-play"></i></button>`
@@ -5975,7 +6083,7 @@ async function openAdminPlaylistDetail(id) {
                   ? `<a class="btn btn-outline btn-xs" href="https://www.youtube.com/watch?v=${escHtml(song.youtube_id || '')}" target="_blank" rel="noopener" title="YouTube'da aç"><i class="fab fa-youtube"></i></a>`
                   : '<span style="font-size:11px;color:var(--text3)">Ses yok</span>'}
             </td>
-          </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:28px">Bu playlistte şarkı yok</td></tr>'}
+          </tr>`).join('') : '<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:28px">Bu playlistte şarkı yok</td></tr>'}
         </tbody>
       </table>
     </div>`);

@@ -1416,6 +1416,37 @@ function formatDateTime(dt) {
   });
 }
 
+// Playlist ekranlari icin kisa tarih-saat: "17 Aralik 2026, 20:14"
+function formatDateTimeShort(dt) {
+  const date = new Date(dt);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleString('tr-TR', {
+    day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit'
+  });
+}
+
+// Sarki suresi: 3:45 / 1:02:11
+function formatTrackDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (!total) return '';
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const pad = value => String(value).padStart(2, '0');
+  return h ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
+
+// Playlist toplam suresi: "1 sa 24 dk" / "24 dk"
+function formatTotalDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (!total) return '';
+  const h = Math.floor(total / 3600);
+  const m = Math.round((total % 3600) / 60);
+  if (h && m) return `${h} sa ${m} dk`;
+  if (h) return `${h} sa`;
+  return `${Math.max(1, m)} dk`;
+}
+
 function mediaDateKey(dt) {
   const date = new Date(dt);
   if (!Number.isFinite(date.getTime())) return '';
@@ -22175,9 +22206,9 @@ async function renderMusicList(app) {
   }
   app.innerHTML = `<div class="container page">
     ${currentUser ? `<div class="page-header music-page-header music-page-header--compact">
-      <a href="/playlistlerim/kutuphanem" data-link class="music-playlists-link" aria-label="Kütüphanem">
+      <a href="/playlistlerim" data-link class="music-playlists-link" aria-label="Playlistler">
         <span class="music-playlists-icon"><i class="fas fa-list-ul" aria-hidden="true"></i></span>
-        <span class="music-playlists-copy"><strong>Playlistlerim</strong><small>Koleksiyonunu aç</small></span>
+        <span class="music-playlists-copy"><strong>Playlistler</strong><small>Tüm listelere göz at</small></span>
         <i class="fas fa-arrow-right music-playlists-arrow" aria-hidden="true"></i>
       </a>
     </div>` : ''}
@@ -22895,8 +22926,13 @@ async function renderListeningRoom(app, publicId) {
 
 function startListeningRoomPolling() {
   clearInterval(listeningRoomPoll);
+  // Eskiden saniyede bir sorulup her seferinde tum ekran yeniden ciziliyordu:
+  // liste titriyor, acik menuler kapaniyor, parca surekli geri sariyordu.
+  // Artik 2.5 saniyede bir soruluyor ve yalnizca degisen parcalar guncelleniyor.
+  let inFlight = false;
   listeningRoomPoll = setInterval(async () => {
-    if (!listeningRoom) return;
+    if (!listeningRoom || inFlight) return;
+    inFlight = true;
     try {
       const room = await api('/listening-rooms/' + encodeURIComponent(listeningRoom.public_id));
       const wasMember = listeningRoom.isMember;
@@ -22910,51 +22946,116 @@ function startListeningRoomPolling() {
       if (app?.querySelector('.listening-room-page')) {
         renderListeningRoomView(app, wasMember === listeningRoom.isMember && wasOwner === isOwner);
       }
-    } catch {}
-  }, 1000);
+    } catch { /* gecici hata: bir sonraki turda tekrar denenir */ }
+    finally { inFlight = false; }
+  }, 2500);
 }
 
 function currentListeningTrack() { return listeningRoom?.state?.tracks?.find(track => ['playing', 'paused'].includes(track.state)) || null; }
 function listeningTrackArtHTML(track, className = 'listening-track-art') {
   return `<div class="${className}">${track?.cover_url ? `<img src="${escHtml(track.cover_url)}" alt="" loading="lazy" />` : '<i class="fas fa-music"></i>'}</div>`;
 }
-function listeningQueueHTML(tracks = []) {
-  const queued = tracks.filter(track => track.state === 'queued');
-  return queued.length
-    ? queued.map((item, index) => `<div class="listening-queue-row">${listeningTrackArtHTML(item, 'listening-queue-art')}<span><b>${index + 1}. ${escHtml(item.title)}</b><small>${escHtml(item.artist_name)}</small></span></div>`).join('')
-    : '<p class="listening-empty-queue">Sırada bekleyen şarkı yok.</p>';
-}
 function listeningRoomAdsDisabled() { return !!(listeningRoom && Number(listeningRoom.owner_is_plus) === 1); }
 
-function syncListeningAudio() {
-  if (!listeningRoom?.isMember) {
-    if (currentAudio?.dataset?.listeningTrackId) {
-      currentAudio.pause();
-      currentAudio = null;
-    }
-    return;
-  }
+// Tarayicilar kullanici dokunmadan ses baslatmaya izin vermiyor. Odaya
+// katilan kisi hicbir sey duymuyordu ve hata sessizce yutuluyordu. Artik
+// engellenirse ekranda "Dinlemeye basla" dugmesi cikiyor.
+let listeningAudioBlocked = false;
+let listeningUnlockTimer = 0;
+
+function setListeningBlocked(blocked) {
+  if (listeningAudioBlocked === blocked) return;
+  listeningAudioBlocked = blocked;
+  const page = document.querySelector('.listening-room-page');
+  if (page) page.classList.toggle('is-audio-blocked', blocked);
+  const bar = document.getElementById('listening-unlock-bar');
+  if (bar) bar.hidden = !blocked;
+}
+
+// Kullanicinin dokunusu icinde cagrilir: ses buradan baslarsa engel kalkar.
+function unlockListeningAudio() {
+  setListeningBlocked(false);
   const track = currentListeningTrack();
-  if (!track) {
-    if (currentAudio?.dataset?.listeningTrackId) {
-      currentAudio.pause();
-      currentAudio = null;
+  if (!currentAudio || !track) { syncListeningAudio(); return; }
+  const target = Math.max(0, Number(track.current_position_seconds) || 0);
+  try {
+    if (Number.isFinite(currentAudio.duration) && currentAudio.duration > 0) {
+      currentAudio.currentTime = Math.min(target, currentAudio.duration - 0.3);
     }
-    return;
+  } catch { /* yoksay */ }
+  try { currentAudio.play()?.catch?.(() => setListeningBlocked(true)); } catch { setListeningBlocked(true); }
+}
+
+function stopListeningAudio() {
+  if (currentAudio?.dataset?.listeningTrackId) {
+    try { currentAudio.pause(); } catch { /* yoksay */ }
+    currentAudio = null;
   }
-  if (!currentAudio || currentAudio.dataset.listeningTrackId !== String(track.id)) {
+  clearTimeout(listeningUnlockTimer);
+  setListeningBlocked(false);
+}
+
+function syncListeningAudio() {
+  if (!listeningRoom?.isMember) { stopListeningAudio(); return; }
+  const track = currentListeningTrack();
+  if (!track) { stopListeningAudio(); return; }
+
+  const serverPosition = Math.max(0, Number(track.current_position_seconds) || 0);
+  const isNewTrack = !currentAudio || currentAudio.dataset.listeningTrackId !== String(track.id);
+
+  if (isNewTrack) {
     listeningInternalOpen = true;
+    // startAt: odaya sonradan katilan kisi parcanin ortasindan baslar.
+    // Sarki YouTube kaynakliysa openMiniPlayer kendi adaptorunu kurar; bunun
+    // icin youtube_id/source alanlari sunucudan geliyor.
     openMiniPlayer(track.audio_url, track.slug, { ...track, is_music_ad: true }, undefined, undefined, {
       autoplay: track.state === 'playing',
-      countPlay: false
+      countPlay: false,
+      startAt: serverPosition
     });
     listeningInternalOpen = false;
     if (currentAudio) currentAudio.dataset.listeningTrackId = String(track.id);
   }
-  const elapsed = Math.max(0, Number(track.current_position_seconds) || 0);
-  if (currentAudio && Number.isFinite(currentAudio.duration) && Math.abs(currentAudio.currentTime - elapsed) > 0.8) currentAudio.currentTime = Math.min(elapsed, currentAudio.duration);
-  if (currentAudio && track.state === 'paused') currentAudio.pause();
-  if (currentAudio && track.state === 'playing' && currentAudio.paused) currentAudio.play().catch(() => {});
+  if (!currentAudio) return;
+
+  const duration = Number(currentAudio.duration);
+  const ready = Number.isFinite(duration) && duration > 0;
+
+  if (track.state === 'paused') {
+    if (!currentAudio.paused) { try { currentAudio.pause(); } catch { /* yoksay */ } }
+    clearTimeout(listeningUnlockTimer);
+    setListeningBlocked(false);
+    return;
+  }
+
+  if (track.state === 'playing') {
+    // Kayma duzeltmesi: esik 0.8 saniyeydi ve her saniye kontrol edildigi icin
+    // parca surekli geri sariyordu. 2.5 saniye altindaki fark kulakta fark
+    // edilmiyor, bu yuzden dokunulmuyor.
+    if (ready) {
+      const drift = currentAudio.currentTime - serverPosition;
+      if (Math.abs(drift) > 2.5 && serverPosition < duration) {
+        try { currentAudio.currentTime = Math.min(serverPosition, duration - 0.3); } catch { /* yoksay */ }
+      }
+    }
+    if (currentAudio.paused) {
+      let rejected = false;
+      try {
+        const attempt = currentAudio.play();
+        if (attempt?.catch) attempt.catch(() => { rejected = true; setListeningBlocked(true); });
+      } catch { rejected = true; setListeningBlocked(true); }
+      // YouTube adaptoru her zaman basarili bir soz donduruyor; gercekten
+      // calmaya basladi mi diye kisa bir sure sonra bakilir.
+      clearTimeout(listeningUnlockTimer);
+      listeningUnlockTimer = setTimeout(() => {
+        if (!rejected && currentAudio && currentAudio.paused && currentListeningTrack()?.state === 'playing') {
+          setListeningBlocked(true);
+        }
+      }, 1500);
+    } else {
+      setListeningBlocked(false);
+    }
+  }
 }
 
 async function createListeningRoomFromSong(song) {
@@ -23013,56 +23114,259 @@ async function refreshListeningRoom() {
   if (app?.querySelector('.listening-room-page')) renderListeningRoomView(app);
 }
 
+// --- Ortak dinleyis ekrani ------------------------------------------------
+// Eski surum her 1 saniyede app.innerHTML'i bastan yaziyordu. Yeni surumde
+// ekran bir kez kuruluyor, sonra yalnizca gercekten degisen bolumler
+// guncelleniyor (imza karsilastirmasi). Ilerleme cubugu sunucudan gelen
+// konuma gore yerel saatle akiyor, her nabizda sifirlanmiyor.
+let listeningViewSignatures = {};
+let listeningProgressTimer = 0;
+let listeningAnchor = null;
+
+function listeningMemberAvatarHTML(member) {
+  return hasUsableAvatar(member)
+    ? `<img src="${escHtml(member.avatar)}" alt="" loading="lazy" />`
+    : '<span class="lr-member-ph avatar-placeholder"><i class="fas fa-user" aria-hidden="true"></i></span>';
+}
+
+function listeningQueueHTML(tracks = []) {
+  const queued = tracks.filter(track => track.state === 'queued');
+  return queued.length
+    ? queued.map((item, index) => `<div class="lr-queue-row">
+        <span class="lr-queue-num">${index + 1}</span>
+        ${listeningTrackArtHTML(item, 'lr-queue-art')}
+        <span class="lr-queue-copy"><b>${escHtml(item.title)}</b><small>${escHtml(item.artist_name)}</small></span>
+        ${formatTrackDuration(item.duration_seconds) ? `<span class="lr-queue-time">${formatTrackDuration(item.duration_seconds)}</span>` : ''}
+      </div>`).join('')
+    : '<p class="lr-empty">Sırada bekleyen şarkı yok.</p>';
+}
+
+function listeningMembersHTML(members = [], isOwner = false) {
+  if (!members.length) return '<p class="lr-empty">Henüz kimse yok.</p>';
+  return members.map(member => `<div class="lr-member">
+    <a class="lr-member-main" href="${profileRoute(member.username)}" data-link>
+      <span class="lr-member-art">${listeningMemberAvatarHTML(member)}</span>
+      <span class="lr-member-copy"><b>${escHtml(member.nickname || member.username)}</b><small>@${escHtml(member.username)}</small></span>
+    </a>
+    ${member.role === 'owner'
+      ? '<span class="lr-badge">YÖNETİCİ</span>'
+      : (isOwner ? `<button class="lr-icon-btn" data-room-action="remove-member" data-user="${member.user_id}" title="Dinleyişten çıkar"><i class="fas fa-user-minus"></i></button>` : '')}
+  </div>`).join('');
+}
+
+function listeningRequestsHTML(requests = []) {
+  return requests.length
+    ? requests.map(item => `<div class="lr-request">
+        <span class="lr-request-copy"><b>${escHtml(item.title)}</b><small>@${escHtml(item.requester_username)}</small></span>
+        <button class="lr-icon-btn is-accept" data-request="accept" data-id="${item.id}" title="Sıraya ekle"><i class="fas fa-check"></i></button>
+        <button class="lr-icon-btn" data-request="reject" data-id="${item.id}" title="Reddet"><i class="fas fa-xmark"></i></button>
+      </div>`).join('')
+    : '<p class="lr-empty">Bekleyen istek yok.</p>';
+}
+
+function listeningStageHTML(track) {
+  if (!track) {
+    return `<div class="lr-stage-art lr-stage-empty"><i class="fas fa-music" aria-hidden="true"></i></div>
+      <div class="lr-stage-copy"><span class="lr-stage-label">SIRA BOŞ</span><h2>Henüz şarkı yok</h2><p>Yönetici sıraya şarkı eklediğinde burada çalmaya başlar.</p></div>`;
+  }
+  return `<div class="lr-stage-art">${track.cover_url
+      ? `<img src="${escHtml(track.cover_url)}" alt="" />`
+      : '<i class="fas fa-music" aria-hidden="true"></i>'}</div>
+    <div class="lr-stage-copy">
+      <span class="lr-stage-label">${track.state === 'paused' ? 'DURAKLATILDI' : 'ŞİMDİ ÇALIYOR'}</span>
+      <h2>${escHtml(track.title)}</h2>
+      <p>${escHtml(track.artist_name)}</p>
+    </div>`;
+}
+
+// Ilerleme: sunucudan gelen konum bir "capa" olarak saklanir, arada gecen
+// sure yerel saatten eklenir. Boylece cubuk her nabizda zipladigi yerde
+// kalmaz, duzgun akar.
+function setListeningAnchor(track) {
+  if (!track) { listeningAnchor = null; return; }
+  listeningAnchor = {
+    trackId: String(track.id),
+    position: Math.max(0, Number(track.current_position_seconds) || 0),
+    at: Date.now(),
+    playing: track.state === 'playing',
+    duration: Math.max(0, Number(track.duration_seconds) || 0)
+  };
+}
+
+function listeningElapsedSeconds() {
+  if (!listeningAnchor) return 0;
+  const extra = listeningAnchor.playing ? (Date.now() - listeningAnchor.at) / 1000 : 0;
+  return Math.max(0, listeningAnchor.position + extra);
+}
+
+function tickListeningProgress() {
+  const fill = document.getElementById('lr-progress-fill');
+  if (!fill) { clearInterval(listeningProgressTimer); listeningProgressTimer = 0; return; }
+  const elapsedLabel = document.getElementById('lr-progress-elapsed');
+  const totalLabel = document.getElementById('lr-progress-total');
+  const anchor = listeningAnchor;
+  // Sure sunucuda yoksa calan parcadan okunur.
+  const duration = anchor?.duration
+    || (Number.isFinite(currentAudio?.duration) ? Number(currentAudio.duration) : 0);
+  const elapsed = Math.min(listeningElapsedSeconds(), duration || Infinity);
+  fill.style.width = duration ? `${Math.min(100, (elapsed / duration) * 100)}%` : '0%';
+  if (elapsedLabel) elapsedLabel.textContent = formatTrackDuration(elapsed) || '0:00';
+  if (totalLabel) totalLabel.textContent = duration ? (formatTrackDuration(duration) || '') : '--:--';
+}
+
+function startListeningProgressTimer() {
+  clearInterval(listeningProgressTimer);
+  listeningProgressTimer = setInterval(tickListeningProgress, 500);
+  tickListeningProgress();
+}
+
 function renderListeningRoomView(app, quiet = false) {
   if (!app || !listeningRoom) return;
   const state = listeningRoom.state || { members: [], tracks: [], requests: [] };
   const track = currentListeningTrack();
+  const isOwner = !!listeningRoom.isOwner;
+  const isMember = !!listeningRoom.isMember;
+
   if (!quiet || !app.querySelector('.listening-room-page')) {
-    const joinedContent = listeningRoom.isMember
-      ? `<div class="listening-room-grid">
-          <section class="listening-room-panel listening-now-panel">
-            <div class="listening-panel-label"><i class="fas fa-wave-square"></i> CANLI ÇALAN</div>
-            <div class="listening-now-track" id="listening-current">${track ? `${listeningTrackArtHTML(track)}<div><strong>${escHtml(track.title)}</strong><span>${escHtml(track.artist_name)}</span></div>` : `${listeningTrackArtHTML(null)}<div><strong>Henüz şarkı yok</strong><span>Sıradaki şarkı bekleniyor.</span></div>`}</div>
-            <div class="listening-queue-wrap"><h3>Sıradaki şarkılar <span id="listening-queue-count">${state.tracks.filter(item => item.state === 'queued').length}</span></h3><div class="listening-queue" id="listening-queue">${listeningQueueHTML(state.tracks)}</div></div>
-            ${listeningRoom.isOwner ? `<button class="btn btn-outline btn-sm" data-room-action="skip"><i class="fas fa-forward"></i> Sıradakini çal</button><div class="listening-requests-wrap"><h3>Şarkı istekleri</h3><div id="listening-requests"></div></div>` : '<p class="listening-hint"><i class="fas fa-circle-info"></i> Müziklerden şarkı seçerek istek gönderebilirsin. Şarkıyı sıraya yönetici ekler.</p>'}
-          </section>
-          <section class="listening-room-panel listening-people-panel">
-            <div class="listening-panel-label"><i class="fas fa-users"></i> DİNLEYİŞTEKİLER <span>${state.members.length}</span></div>
-            <div class="listening-members" id="listening-members"></div>
-            <button class="btn btn-danger btn-sm" data-room-action="leave"><i class="fas fa-right-from-bracket"></i> Dinleyişten çık</button>
-          </section>
-        </div>`
-      : `<section class="listening-room-panel listening-invite-card">
-          <div class="listening-invite-icon"><i class="fas fa-headphones"></i></div>
-          <h2>Bu ortak dinleyişe katıl</h2>
-          <p>Katılmadan dinleyişe dahil olmaz ve katılımcı listesinde görünmezsin.</p>
-          <button class="btn btn-primary" data-room-action="join"><i class="fas fa-right-to-bracket"></i> Dinleyişe katıl</button>
-        </section>`;
-    app.innerHTML = `<div class="container page listening-room-page">
-      <div class="listening-room-heading">
-        <div><span class="eyebrow"><i class="fas fa-tower-broadcast"></i> CANLI ORTAK DİNLEYİŞ</span><h1>${escHtml(listeningRoom.title)}</h1><p><a href="${profileRoute(listeningRoom.owner_username)}" data-link>${escHtml(listeningRoom.owner_username)}</a> yönetiyor${listeningRoom.isMember ? ` · ${state.members.length} kişi dinliyor` : ''}</p></div>
-        <button class="btn btn-outline" data-room-action="share"><i class="fas fa-link"></i> Ortak linki paylaş</button>
+    listeningViewSignatures = {};
+    app.innerHTML = `<div class="container page listening-room-page${listeningAudioBlocked ? ' is-audio-blocked' : ''}">
+      <div class="lr-top">
+        <div class="lr-top-copy">
+          <span class="lr-eyebrow"><span class="lr-live-dot" aria-hidden="true"></span> CANLI ORTAK DİNLEYİŞ</span>
+          <h1>${escHtml(listeningRoom.title)}</h1>
+          <p><a href="${profileRoute(listeningRoom.owner_username)}" data-link>@${escHtml(listeningRoom.owner_username)}</a> yönetiyor
+            <span class="lr-top-count" id="lr-top-count">· ${state.members.length} kişi dinliyor</span></p>
+        </div>
+        <div class="lr-top-actions">
+          <button class="btn btn-outline btn-sm" data-room-action="share"><i class="fas fa-link"></i> Linki paylaş</button>
+          ${isMember ? '<button class="btn btn-ghost btn-sm lr-leave" data-room-action="leave"><i class="fas fa-right-from-bracket"></i> Çık</button>' : ''}
+        </div>
       </div>
-      ${listeningRoom.isMember ? joinedContent : `<div class="listening-room-preview">${track ? `<div class="listening-preview-track">${listeningTrackArtHTML(track)}<span><small>ŞU AN ÇALIYOR</small><strong>${escHtml(track.title)}</strong><em>${escHtml(track.artist_name)}</em></span></div>` : '<p class="listening-hint">Bu odada henüz bir şarkı çalmıyor.</p>'}${joinedContent}</div>`}
+
+      <div class="lr-unlock" id="listening-unlock-bar" ${listeningAudioBlocked ? '' : 'hidden'}>
+        <i class="fas fa-volume-xmark" aria-hidden="true"></i>
+        <span>Tarayıcın sesi kendiliğinden başlatmıyor. Odaya bağlanmak için dokun.</span>
+        <button class="btn btn-primary btn-sm" data-room-action="unlock"><i class="fas fa-play"></i> Dinlemeye başla</button>
+      </div>
+
+      ${isMember ? `
+      <div class="lr-grid">
+        <section class="lr-panel lr-stage-panel">
+          <div class="lr-stage" id="lr-stage">${listeningStageHTML(track)}</div>
+          <div class="lr-progress">
+            <span class="lr-progress-time" id="lr-progress-elapsed">0:00</span>
+            <div class="lr-progress-bar${isOwner ? ' is-seekable' : ''}" id="lr-progress-bar"${isOwner ? ' title="Konumu değiştirmek için tıkla"' : ''}>
+              <div class="lr-progress-fill" id="lr-progress-fill"></div>
+            </div>
+            <span class="lr-progress-time" id="lr-progress-total">--:--</span>
+          </div>
+          <div class="lr-controls" id="lr-controls">
+            ${isOwner ? `
+              <button class="lr-control is-primary" data-room-action="toggle" id="lr-toggle" title="${track?.state === 'playing' ? 'Duraklat' : 'Devam ettir'}">
+                <i class="fas fa-${track?.state === 'playing' ? 'pause' : 'play'}"></i>
+              </button>
+              <button class="lr-control" data-room-action="skip" title="Sıradakini çal"><i class="fas fa-forward-step"></i></button>
+            ` : '<p class="lr-hint"><i class="fas fa-circle-info"></i> Çalma kontrolü yöneticide. Müziklerden şarkı seçip istek gönderebilirsin.</p>'}
+          </div>
+        </section>
+
+        <section class="lr-panel lr-side-panel">
+          <h3 class="lr-panel-title"><i class="fas fa-users"></i> Dinleyenler <span id="lr-member-count">${state.members.length}</span></h3>
+          <div class="lr-members" id="lr-members"></div>
+          ${isOwner ? `<h3 class="lr-panel-title lr-requests-title"><i class="fas fa-hand"></i> Şarkı istekleri</h3>
+          <div class="lr-requests" id="lr-requests"></div>` : ''}
+        </section>
+      </div>
+
+      <section class="lr-panel lr-queue-panel">
+        <h3 class="lr-panel-title"><i class="fas fa-list-ol"></i> Sıradakiler <span id="lr-queue-count">0</span></h3>
+        <div class="lr-queue" id="lr-queue"></div>
+      </section>
+      ` : `
+      <section class="lr-panel lr-join-card">
+        <div class="lr-join-art">${track && track.cover_url
+          ? `<img src="${escHtml(track.cover_url)}" alt="" />`
+          : '<i class="fas fa-headphones" aria-hidden="true"></i>'}</div>
+        ${track ? `<span class="lr-stage-label">ŞU AN ÇALIYOR</span><h2>${escHtml(track.title)}</h2><p>${escHtml(track.artist_name)}</p>` : '<h2>Bu odada henüz bir şarkı çalmıyor</h2>'}
+        <p class="lr-join-note">Katılmadan dinleyişe dahil olmazsın ve katılımcı listesinde görünmezsin.</p>
+        <button class="btn btn-primary" data-room-action="join"><i class="fas fa-right-to-bracket"></i> Dinleyişe katıl</button>
+      </section>`}
     </div>`;
   }
-  const current = document.getElementById('listening-current');
-  if (current && quiet) current.innerHTML = track
-    ? `${listeningTrackArtHTML(track)}<div><strong>${escHtml(track.title)}</strong><span>${escHtml(track.artist_name)}</span></div>`
-    : `${listeningTrackArtHTML(null)}<div><strong>Henüz şarkı yok</strong><span>Sıradaki şarkı bekleniyor.</span></div>`;
-  const queue = document.getElementById('listening-queue');
-  if (queue) queue.innerHTML = listeningQueueHTML(state.tracks);
-  const queueCount = document.getElementById('listening-queue-count');
-  if (queueCount) queueCount.textContent = String(state.tracks.filter(item => item.state === 'queued').length);
-  const members = document.getElementById('listening-members');
-  if (members) members.innerHTML = state.members.map(member => `<a class="listening-member" href="${profileRoute(member.username)}" data-link><i class="fas fa-user-circle"></i><span class="user-identity"><strong>${escHtml(member.nickname || member.username)}</strong><small>@${escHtml(member.username)}</small></span>${member.role === 'owner' ? '<b>YÖNETİCİ</b>' : ''}</a>`).join('');
-  const requests = document.getElementById('listening-requests');
-  if (requests) requests.innerHTML = state.requests.length
-    ? state.requests.map(item => `<div class="listening-request"><span>${escHtml(item.title)}<small>@${escHtml(item.requester_username)}</small></span><button class="btn btn-primary btn-xs" data-request="accept" data-id="${item.id}" aria-label="İsteği sıraya ekle"><i class="fas fa-check"></i></button><button class="btn btn-outline btn-xs" data-request="reject" data-id="${item.id}" aria-label="İsteği reddet"><i class="fas fa-xmark"></i></button></div>`).join('')
-    : '<p class="listening-empty-requests">Bekleyen istek yok.</p>';
+
+  // ---- Yalnizca degiseni guncelle ----
+  const apply = (key, value, write) => {
+    if (listeningViewSignatures[key] === value) return;
+    listeningViewSignatures[key] = value;
+    write();
+  };
+
+  const stage = document.getElementById('lr-stage');
+  if (stage) apply('stage', `${track?.id || 0}:${track?.state || ''}`, () => { stage.innerHTML = listeningStageHTML(track); });
+
+  const toggle = document.getElementById('lr-toggle');
+  if (toggle) apply('toggle', track?.state || '', () => {
+    toggle.innerHTML = `<i class="fas fa-${track?.state === 'playing' ? 'pause' : 'play'}"></i>`;
+    toggle.title = track?.state === 'playing' ? 'Duraklat' : 'Devam ettir';
+  });
+
+  const members = document.getElementById('lr-members');
+  if (members) apply('members', state.members.map(m => `${m.user_id}:${m.role}`).join(','), () => {
+    members.innerHTML = listeningMembersHTML(state.members, isOwner);
+  });
+  const memberCount = document.getElementById('lr-member-count');
+  if (memberCount) memberCount.textContent = String(state.members.length);
+  const topCount = document.getElementById('lr-top-count');
+  if (topCount) topCount.textContent = `· ${state.members.length} kişi dinliyor`;
+
+  const queue = document.getElementById('lr-queue');
+  const queued = state.tracks.filter(item => item.state === 'queued');
+  if (queue) apply('queue', queued.map(item => item.id).join(','), () => {
+    queue.innerHTML = listeningQueueHTML(state.tracks);
+  });
+  const queueCount = document.getElementById('lr-queue-count');
+  if (queueCount) queueCount.textContent = String(queued.length);
+
+  const requests = document.getElementById('lr-requests');
+  if (requests) apply('requests', state.requests.map(item => item.id).join(','), () => {
+    requests.innerHTML = listeningRequestsHTML(state.requests);
+  });
+
+  // Ilerleme capasi: parca ya da durum degistiyse yenilenir, yoksa akisa
+  // dokunulmaz. Sunucuyla arasi 2 saniyeden fazla acilirsa da duzeltilir.
+  const anchorKey = `${track?.id || 0}:${track?.state || ''}`;
+  const serverPosition = Math.max(0, Number(track?.current_position_seconds) || 0);
+  if (!listeningAnchor || listeningAnchor.trackId !== String(track?.id || 0)
+      || listeningViewSignatures.anchorKey !== anchorKey
+      || Math.abs(listeningElapsedSeconds() - serverPosition) > 2) {
+    listeningViewSignatures.anchorKey = anchorKey;
+    setListeningAnchor(track);
+  }
+  if (track && !listeningProgressTimer) startListeningProgressTimer();
+  if (!track) { clearInterval(listeningProgressTimer); listeningProgressTimer = 0; }
+
   if (!app.dataset.listeningRoomBound) {
     app.dataset.listeningRoomBound = '1';
+
     app.addEventListener('click', async event => {
+      const seekBar = event.target.closest('#lr-progress-bar.is-seekable');
+      if (seekBar && listeningRoom?.isOwner) {
+        const rect = seekBar.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+        const duration = listeningAnchor?.duration
+          || (Number.isFinite(currentAudio?.duration) ? Number(currentAudio.duration) : 0);
+        if (!duration) return;
+        try {
+          await api(`/listening-rooms/${listeningRoom.public_id}/control`, {
+            method: 'POST',
+            body: JSON.stringify({ action: 'seek', position_seconds: Math.round(ratio * duration) })
+          });
+          await refreshListeningRoom();
+          syncListeningAudio();
+        } catch (error) { toast(error.message || 'Konum değiştirilemedi.', 'error'); }
+        return;
+      }
+
       const requestButton = event.target.closest('[data-request]');
       const actionButton = event.target.closest('[data-room-action]');
       try {
@@ -23074,17 +23378,35 @@ function renderListeningRoomView(app, quiet = false) {
           await refreshListeningRoom();
         } else if (actionButton) {
           const action = actionButton.dataset.roomAction;
-          if (action === 'join') {
+          if (action === 'unlock') {
+            // Kullanici dokunusu icinde: ses buradan baslayabilir.
+            unlockListeningAudio();
+          } else if (action === 'join') {
             const result = await api(`/listening-rooms/${listeningRoom.public_id}/join`, { method: 'POST' });
             listeningRoom = { ...listeningRoom, ...result.room, state: result.state, isMember: true };
             renderListeningRoomMini();
-            syncListeningAudio();
             renderListeningRoomView(app);
+            // Katilma zaten bir kullanici dokunusu: ses buradan baslatilabilir.
+            syncListeningAudio();
+            unlockListeningAudio();
           } else if (action === 'share') {
             await navigator.clipboard.writeText(location.origin + listeningRoom.share_url);
             toast('Ortak link kopyalandı');
+          } else if (action === 'toggle' && listeningRoom.isOwner) {
+            const playing = currentListeningTrack()?.state === 'playing';
+            await api(`/listening-rooms/${listeningRoom.public_id}/control`, {
+              method: 'POST', body: JSON.stringify({ action: playing ? 'pause' : 'resume' })
+            });
+            await refreshListeningRoom();
+            syncListeningAudio();
           } else if (action === 'skip' && listeningRoom.isOwner) {
             await api(`/listening-rooms/${listeningRoom.public_id}/control`, { method: 'POST', body: JSON.stringify({ action: 'skip' }) });
+            await refreshListeningRoom();
+            syncListeningAudio();
+          } else if (action === 'remove-member' && listeningRoom.isOwner) {
+            await api(`/listening-rooms/${listeningRoom.public_id}/moderation`, {
+              method: 'POST', body: JSON.stringify({ action: 'remove', user_id: Number(actionButton.dataset.user) })
+            });
             await refreshListeningRoom();
           } else if (action === 'leave') {
             await leaveListeningRoom();
@@ -23709,7 +24031,12 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     } : { slug, audio_url: audioUrl, youtube_id: youtubeId || '', source: youtubeId ? 'youtube' : '' }
   };
   bindMusicPlaybackPersistence(audio);
-  if (options.countPlay !== false && slug) fetch('/api/songs/' + slug + '/play', { method: 'POST' }).catch(() => {});
+  if (options.countPlay !== false && slug) {
+    fetch('/api/songs/' + slug + '/play', { method: 'POST' }).catch(() => {});
+    reportPlaylistSongPlay(song);
+  }
+  // Sure bilinmiyorsa tarayici ogrenince bir kez bildirilir.
+  audio.addEventListener('loadedmetadata', () => reportSongDuration(slug, song, audio), { once: true });
   let listeningSeekDragging = false;
 
   const title = song?.title || '', artist = song?.artist_name || '';
@@ -27838,6 +28165,68 @@ function showPhotoUploadModal() {
 //  /playlistlerim/kutuphanem -> kendi playlistlerin + kutuphaneye eklediklerin
 // ---------------------------------------------------------------------------
 
+// Misafirleri de benzersiz sayabilmek icin tarayicida duran rastgele anahtar.
+// Kimlik bilgisi degil, sadece "ayni tarayici mi" sorusunu cevaplar.
+function playlistGuestKey() {
+  try {
+    let key = localStorage.getItem('cigcig:guest-key');
+    if (!key || !/^[a-zA-Z0-9_-]{8,64}$/.test(key)) {
+      key = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 32);
+      localStorage.setItem('cigcig:guest-key', key);
+    }
+    return key;
+  } catch { return ''; }
+}
+
+function playlistStatsHTML(stats = {}) {
+  const live = Number(stats.listener_count) || 0;
+  const library = Number(stats.library_count) || 0;
+  const views = Number(stats.view_count) || 0;
+  return `
+    <span class="pl-stat${live ? ' is-live' : ''}" title="Şu an bu playlisti dinleyenler">
+      <i class="fas fa-tower-broadcast" aria-hidden="true"></i><b>${live}</b> canlı
+    </span>
+    <span class="pl-stat" title="Playlisti kütüphanesine ekleyenler">
+      <i class="fas fa-bookmark" aria-hidden="true"></i><b>${library}</b> kütüphanede
+    </span>
+    <span class="pl-stat" title="Playliste göz atan kişi sayısı">
+      <i class="fas fa-eye" aria-hidden="true"></i><b>${views}</b> göz attı
+    </span>`;
+}
+
+// Hangi playlistten calindigini bilmek icin: sarki sayaclari o playliste yazilir
+// ve "su an dinliyor" nabzi bu baglama gore gonderilir.
+let activePlaylistContext = null;
+function setActivePlaylistContext(playlistId, songList) {
+  activePlaylistContext = {
+    id: String(playlistId),
+    songIds: new Set((songList || []).map(item => String(item?.id)))
+  };
+}
+function reportPlaylistSongPlay(song) {
+  const context = activePlaylistContext;
+  const songId = Number(song?.id);
+  if (!context || !Number.isSafeInteger(songId) || !context.songIds.has(String(songId))) return;
+  api(`/playlists/${encodeURIComponent(context.id)}/songs/${songId}/played`, {
+    method: 'POST',
+    body: JSON.stringify({ guest_key: playlistGuestKey() })
+  }).catch(() => { /* sayac onemli degil, sessiz gec */ });
+}
+
+// Sarkinin suresi veritabaninda yoksa, tarayici ogrenir ogrenmez bir kez bildir.
+const reportedSongDurations = new Set();
+function reportSongDuration(slug, song, audio) {
+  if (!slug || !audio || reportedSongDurations.has(slug)) return;
+  if (Number(song?.duration_seconds) > 0) return;
+  const seconds = Math.round(Number(audio.duration));
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 36000) return;
+  reportedSongDurations.add(slug);
+  api(`/songs/${encodeURIComponent(slug)}/duration`, {
+    method: 'POST',
+    body: JSON.stringify({ duration_seconds: seconds })
+  }).catch(() => { /* sessiz gec */ });
+}
+
 function playlistCoverHTML(pl) {
   return pl.cover_url
     ? `<img src="${escHtml(pl.cover_url)}" alt="" loading="lazy" />`
@@ -28254,6 +28643,9 @@ async function renderPlaylistDetail(app, plId) {
   const canManagePlaylist = () => playlist.is_owner && !playlist.source_playlist_id;
 
   const render = () => {
+    const stats = playlist.stats || {};
+    const durationLabel = formatTotalDuration(stats.total_duration_seconds);
+    const durationPartial = Number(stats.known_duration_count || 0) < Number(stats.song_count || 0);
     app.innerHTML = `<div class="container page playlist-detail-page">
       <a href="${playlist.is_owner ? '/playlistlerim/kutuphanem' : '/playlistlerim'}" data-link class="pl-back-link"><i class="fas fa-chevron-left"></i> ${playlist.is_owner ? 'Kütüphanem' : 'Playlistler'}</a>
       <div class="pl-detail-hero">
@@ -28264,7 +28656,9 @@ async function renderPlaylistDetail(app, plId) {
           <div class="pl-detail-kicker"><span>PLAYLIST</span><span class="pl-detail-dot"></span><span>${playlist.is_public ? 'HERKESE AÇIK' : 'GİZLİ'}</span></div>
           <h1>${escHtml(playlist.name)}</h1>
           ${descriptionPreviewHTML(playlist.description, 'pl-detail-description', 180)}
-          <div class="pl-detail-meta"><span><i class="fas fa-music"></i> ${songs.length} şarkı</span><span><i class="fas fa-${playlist.is_public ? 'globe' : 'lock'}"></i> ${playlist.is_public ? 'Herkese açık' : 'Gizli'}</span>${playlist.owner_username ? `<span><i class="fas fa-user"></i> <a href="${profileRoute(playlist.owner_username)}" data-link class="pl-owner-link">@${escHtml(playlist.owner_username)}</a></span>` : ''}</div>
+          <div class="pl-detail-meta"><span><i class="fas fa-music"></i> ${songs.length} şarkı</span>${durationLabel ? `<span${durationPartial ? ' title="Bazı şarkıların süresi henüz bilinmiyor; dinlendikçe tamamlanır."' : ''}><i class="fas fa-clock"></i> ${durationLabel}${durationPartial ? '+' : ''}</span>` : ''}<span><i class="fas fa-${playlist.is_public ? 'globe' : 'lock'}"></i> ${playlist.is_public ? 'Herkese açık' : 'Gizli'}</span>${playlist.owner_username ? `<span><i class="fas fa-user"></i> <a href="${profileRoute(playlist.owner_username)}" data-link class="pl-owner-link">@${escHtml(playlist.owner_username)}</a></span>` : ''}</div>
+          ${playlist.created_at ? `<div class="pl-detail-created">Oluşturuldu: ${escHtml(formatDateTimeShort(playlist.created_at))}</div>` : ''}
+          ${playlist.is_public ? `<div class="pl-detail-stats" id="pl-detail-stats">${playlistStatsHTML(stats)}</div>` : ''}
         </div>
       </div>
       <div class="pl-detail-toolbar">
@@ -28296,7 +28690,12 @@ async function renderPlaylistDetail(app, plId) {
                 <div class="music-artist">${escHtml(s.artist_name)}</div>
               </div>
             </div>
-            ${canManagePlaylist() ? `<button class="btn btn-ghost btn-sm pl-remove-btn" data-id="${s.id}" title="Listeden çıkar" style="color:var(--accent-red2);margin-left:auto"><i class="fas fa-times"></i></button>` : ''}
+            <div class="pl-song-side">
+              ${Number(s.playlist_play_count) > 0 ? `<span class="pl-song-plays" title="Bu playlist içinde ${Number(s.playlist_play_count)} kez dinlendi"><i class="fas fa-play" aria-hidden="true"></i> ${Number(s.playlist_play_count)}</span>` : ''}
+              ${formatTrackDuration(s.duration_seconds) ? `<span class="pl-song-duration">${formatTrackDuration(s.duration_seconds)}</span>` : ''}
+              ${s.added_at ? `<span class="pl-song-added" title="Playliste eklenme zamanı">${escHtml(formatDateTimeShort(s.added_at))}</span>` : ''}
+            </div>
+            ${canManagePlaylist() ? `<button class="btn btn-ghost btn-sm pl-remove-btn" data-id="${s.id}" title="Listeden çıkar" style="color:var(--accent-red2)"><i class="fas fa-times"></i></button>` : ''}
           </div>`).join('')}
       </div>` : `<div class="empty-state"><i class="fas fa-music"></i><p>Playlist boş.</p><p style="font-size:13px;color:var(--text-muted)">Şarkı eklemek için "Şarkı Ekle" butonuna tıklayın.</p></div>`}
     </div>`;
@@ -28306,6 +28705,7 @@ async function renderPlaylistDetail(app, plId) {
       if (!songs.length) return;
       currentQueue = songs;
       currentQueueIndex = 0;
+      setActivePlaylistContext(plId, songs);
       openMiniPlayer(songs[0].audio_url, songs[0].slug, songs[0], songs, 0);
     });
 
@@ -28327,6 +28727,7 @@ async function renderPlaylistDetail(app, plId) {
       for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; }
       currentQueue = shuffled;
       currentQueueIndex = 0;
+      setActivePlaylistContext(plId, songs);
       openMiniPlayer(shuffled[0].audio_url, shuffled[0].slug, shuffled[0], shuffled, 0);
     });
 
@@ -28346,6 +28747,7 @@ async function renderPlaylistDetail(app, plId) {
       btn.addEventListener('click', e => {
         e.stopPropagation();
         const idx = parseInt(btn.dataset.idx);
+        setActivePlaylistContext(plId, songs);
         openMiniPlayer(songs[idx].audio_url, songs[idx].slug, songs[idx], songs, idx);
       });
     });
@@ -28394,6 +28796,32 @@ async function renderPlaylistDetail(app, plId) {
   };
 
   render();
+
+  // --- Goz atma kaydi ve "su an dinliyor" nabzi --------------------------
+  // Goz atma kisi basina bir kez sayilir; ayni kisi tekrar acinca artmaz.
+  const guestKey = playlistGuestKey();
+  api(`/playlists/${encodeURIComponent(plId)}/view`, {
+    method: 'POST', body: JSON.stringify({ guest_key: guestKey })
+  }).catch(() => { /* sayac onemli degil */ });
+
+  const beat = async () => {
+    const box = document.getElementById('pl-detail-stats');
+    if (!box?.isConnected) { clearInterval(heartbeat); return; }
+    const listening = !!(currentAudio && !currentAudio.paused
+      && activePlaylistContext && activePlaylistContext.id === String(plId));
+    try {
+      const result = await api(`/playlists/${encodeURIComponent(plId)}/listening`, {
+        method: 'POST',
+        body: JSON.stringify({ guest_key: guestKey, stopped: !listening })
+      });
+      if (!box.isConnected) return;
+      // Yalnizca canli sayisi degisir; kutu bastan cizilmez ki goz yormasin.
+      playlist.stats = { ...(playlist.stats || {}), listener_count: result.listener_count };
+      box.innerHTML = playlistStatsHTML(playlist.stats);
+    } catch { /* sessiz gec */ }
+  };
+  const heartbeat = setInterval(beat, 20000);
+  if (playlist.is_public) beat();
 }
 
 function showAddSongsModal(plId, existingSongs, onAdded) {
