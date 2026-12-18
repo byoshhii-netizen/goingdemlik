@@ -1722,12 +1722,20 @@ async function adminMiddleware(req, res, next) {
   res.setHeader('Cache-Control', 'no-store');
   const token = String(req.headers['x-admin-token'] || '').trim();
   if (!token) return res.status(401).json({ error: 'Admin token gerekli' });
-  const { rows: masterRows } = await query(`SELECT s.key, s.value, a.token
-    FROM settings s CROSS JOIN admin_sessions a
-    WHERE s.key IN ('admin_username') AND a.token=$1 AND a.expires_at > NOW()`, [token]);
+  // Oturum once tek basina dogrulanir. Eskiden bu sorgu settings tablosuyla
+  // CROSS JOIN'liydi: 'admin_username' satiri yoksa gecerli bir ana admin
+  // oturumu bile BOS donuyor, her istek 401 aliyordu. Girise ise 'Tarator'
+  // varsayilani sayesinde izin veriliyordu; yani giris oluyor, panel aciliyor,
+  // sonra butun istekler reddediliyordu. Ad artik ayri okunuyor.
+  const { rows: masterRows } = await query(
+    'SELECT token FROM admin_sessions WHERE token=$1 AND expires_at > NOW()',
+    [token]
+  );
   if (masterRows.length) {
-    const master = Object.fromEntries(masterRows.map(row => [row.key, row.value]));
-    req.adminUser = { id: null, username: master.admin_username || 'Tarator', isSuperAdmin: true };
+    const { rows: masterName } = await query(
+      "SELECT value FROM settings WHERE key='admin_username' LIMIT 1"
+    );
+    req.adminUser = { id: null, username: masterName[0]?.value || 'Tarator', isSuperAdmin: true };
     return next();
   }
   const { rows: users } = await query('SELECT u.id AS account_user_id, u.username, u.is_admin, p.* FROM admin_user_sessions a JOIN users u ON u.id=a.user_id LEFT JOIN admin_permissions p ON p.user_id=u.id WHERE a.token=$1 AND a.expires_at > NOW() AND u.is_admin=1', [token]);
@@ -2332,16 +2340,21 @@ app.post('/api/admin/auth/login', async (req, res) => {
       await query('UPDATE settings SET value=$1 WHERE key=$2', [hashPassword(password), 'admin_password']);
     }
     const token = generateToken('admin');
-    // expires_at geri donuyor: panel oturumun ne zaman bitecegini bilmezse
-    // sure dolunca hicbir uyari vermeden bos ekranda kaliyordu.
-    const { rows: masterSession } = await query(
-      'INSERT INTO admin_sessions (token) VALUES ($1) RETURNING expires_at',
-      [token]
-    );
+    await query('INSERT INTO admin_sessions (token) VALUES ($1)', [token]);
+    // Oturumun bitis saati panele de gonderilir ki sure dolunca bos ekran
+    // yerine giris ekranina donsun. Okunamazsa giris yine de tamamlanir:
+    // bu satir hicbir sekilde girisi engellememeli.
+    let masterExpiresAt = null;
+    try {
+      const { rows } = await query('SELECT expires_at FROM admin_sessions WHERE token=$1', [token]);
+      masterExpiresAt = rows[0]?.expires_at || null;
+    } catch (error) {
+      console.warn('[admin] ana admin oturum süresi okunamadı:', error.message);
+    }
     await logAdminAccess(req, 'login_success', {
       username, isSuperAdmin: true, success: true, token, reason: 'Ana admin şifresi'
     });
-    return res.json({ token, is_super_admin: true, username, expires_at: masterSession[0].expires_at });
+    return res.json({ token, is_super_admin: true, username, expires_at: masterExpiresAt });
   }
   const { rows: users } = await query(
     'SELECT id, username, is_admin, password_hash, banned FROM users WHERE LOWER(username)=LOWER($1) AND is_admin=1',
