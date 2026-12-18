@@ -2219,6 +2219,9 @@ app.get([adminPanelPath, `${adminPanelPath}/*`], (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   res.setHeader('X-Frame-Options', 'DENY');
+  // Paneli kimin actigi, giris yapmasa bile kaydedilir: adresi bilen biri
+  // sayfayi actiginda bunu gormek gerekir.
+  logAdminAccess(req, 'panel_open', { reason: req.path }).catch(() => {});
   res.type('html').send(renderAdminPanelHtml());
 });
 
@@ -2304,6 +2307,10 @@ app.post('/api/admin/auth/login', async (req, res) => {
       [token, user.id]
     );
     await logAction(user.username, 'authority_login', '', 'Yetkili paneli girişi', getIp(req));
+    await logAdminAccess(req, 'login_success', {
+      username: user.username, userId: user.id, success: true, token,
+      reason: 'Yetkili hesabı', account: { id: user.id, username: user.username }
+    });
     return res.json({ token, is_super_admin: false, username: user.username, permissions, expires_at: adminSessions[0].expires_at });
   }
 
@@ -2326,6 +2333,9 @@ app.post('/api/admin/auth/login', async (req, res) => {
     }
     const token = generateToken('admin');
     await query('INSERT INTO admin_sessions (token) VALUES ($1)', [token]);
+    await logAdminAccess(req, 'login_success', {
+      username, isSuperAdmin: true, success: true, token, reason: 'Ana admin şifresi'
+    });
     return res.json({ token, is_super_admin: true, username });
   }
   const { rows: users } = await query(
@@ -2335,6 +2345,11 @@ app.post('/api/admin/auth/login', async (req, res) => {
   const user = users[0];
   if (!user || user.banned || !verifyPassword(password, user.password_hash)) {
     try { firewall.registerAuthFailure(adminLoginIp, `admin:${username.toLowerCase()}`, req); } catch {}
+    await logAdminAccess(req, 'login_failed', {
+      username, success: false,
+      reason: !user ? 'Böyle bir yetkili yok' : (user.banned ? 'Hesap yasaklı' : 'Şifre hatalı'),
+      userId: user?.id || null, account: null
+    });
     return res.status(401).json({ error: 'Yetkili bilgileri doğrulanamadı' });
   }
   try { firewall.registerAuthSuccess(adminLoginIp, `admin:${username.toLowerCase()}`); } catch {}
@@ -7873,7 +7888,15 @@ app.post('/api/upload-video/resumable', authMiddleware, uploadLimiter, async (re
   const originalName = path.basename(String(req.body?.filename || 'video.mp4')).slice(0, 240);
   const mimetype = String(req.body?.mimetype || 'video/mp4');
   const size = Number(req.body?.size);
-  if (!mimetype.startsWith('video/')) return res.status(400).json({ error: 'Sadece video dosyası yükleyebilirsiniz.' });
+  // Bazi tarayicilar .mkv/.avi/.mov dosyalarina bos ya da genel bir tur
+  // veriyor. Tur video degilse uzantiya bakilir; resim yuklemede zaten
+  // boyle bir yedek vardi, videoda yoktu ve yukleme hic baslamiyordu.
+  const videoExtensions = ['.mp4', '.m4v', '.mov', '.qt', '.webm', '.ogv', '.ogg', '.mkv',
+    '.avi', '.3gp', '.3g2', '.ts', '.mts', '.m2ts', '.flv', '.wmv'];
+  const extension = path.extname(originalName).toLowerCase();
+  if (!mimetype.startsWith('video/') && !videoExtensions.includes(extension)) {
+    return res.status(400).json({ error: 'Sadece video dosyası yükleyebilirsiniz.' });
+  }
   if (!Number.isSafeInteger(size) || size < 1 || size > 500 * 1024 * 1024) {
     return res.status(400).json({ error: 'Video boyutu 1 bayt ile 500 MB arasında olmalı.' });
   }
@@ -7885,7 +7908,7 @@ app.post('/api/upload-video/resumable', authMiddleware, uploadLimiter, async (re
       id,
       userId: req.user.id,
       originalName,
-      mimetype,
+      mimetype: mimetype.startsWith('video/') ? mimetype : 'video/mp4',
       size,
       isReals,
       uploadedBytes: 0,
@@ -10578,6 +10601,176 @@ app.get('/api/admin/quick-registration-logs', adminMiddleware, async (req, res) 
     [limit]
   );
   res.json(rows);
+});
+
+// ===== Yonetim paneli erisim kaydi ========================================
+// Paneli kim ne zaman acti, sifreyle girebildi mi, hangi cihaz ve IP ile.
+// Giris denemeleri basarisiz olsa da yazilir; asil onemli olan onlar.
+function adminBrowserName(userAgent) {
+  const ua = String(userAgent || '');
+  if (/Edg\//i.test(ua)) return 'Edge';
+  if (/OPR\/|Opera/i.test(ua)) return 'Opera';
+  if (/SamsungBrowser/i.test(ua)) return 'Samsung Internet';
+  if (/Firefox\//i.test(ua)) return 'Firefox';
+  if (/Chrome\//i.test(ua)) return 'Chrome';
+  if (/Safari\//i.test(ua)) return 'Safari';
+  return ua ? 'Diğer' : 'Bilinmiyor';
+}
+
+// Paneli acan kisinin site hesabi varsa onu bul: oturum cerezinden.
+async function adminVisitorAccount(req) {
+  try {
+    const token = req.headers['authorization']?.replace('Bearer ', '') || getSessionCookie(req);
+    if (!token) return null;
+    const { rows } = await query(
+      'SELECT u.id, u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=$1 LIMIT 1',
+      [token]
+    );
+    return rows[0] || null;
+  } catch { return null; }
+}
+
+async function logAdminAccess(req, event, extra = {}) {
+  try {
+    const client = getClientInfo(req);
+    const account = extra.account !== undefined ? extra.account : await adminVisitorAccount(req);
+    await query(
+      `INSERT INTO admin_access_log
+        (event, username, user_id, is_super_admin, success, reason, ip, user_agent,
+         device, operating_system, browser, country, city, session_token)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      [
+        String(event).slice(0, 32),
+        String(extra.username || account?.username || '').slice(0, 64),
+        account?.id || extra.userId || null,
+        extra.isSuperAdmin ? 1 : 0,
+        extra.success ? 1 : 0,
+        String(extra.reason || '').slice(0, 200),
+        String(getIp(req) || '').slice(0, 64),
+        client.userAgent,
+        client.device,
+        client.operatingSystem,
+        adminBrowserName(client.userAgent),
+        client.country,
+        client.city,
+        String(extra.token || '').slice(0, 128)
+      ]
+    );
+  } catch (error) {
+    console.error('[admin-access] kayıt yazılamadı:', error.message);
+  }
+}
+
+app.get('/api/admin/access-log', adminMiddleware, async (req, res) => {
+  try {
+    const limit = Math.min(parseInt(req.query.limit, 10) || 200, 1000);
+    const event = String(req.query.event || '').trim();
+    const params = [limit];
+    let filter = '';
+    if (['panel_open', 'login_success', 'login_failed', 'logout'].includes(event)) {
+      params.unshift(event);
+      filter = 'WHERE event=$1';
+    }
+    const { rows } = await query(
+      `SELECT * FROM admin_access_log ${filter}
+        ORDER BY created_at DESC LIMIT $${params.length}`,
+      params
+    );
+    // Hangi kayitlarin oturumu hala acik: token admin oturum tablolarinda mi?
+    const tokens = rows.map(row => row.session_token).filter(Boolean);
+    const openTokens = new Set();
+    if (tokens.length) {
+      const { rows: live } = await query(
+        `SELECT token FROM admin_sessions WHERE token = ANY($1::text[])
+         UNION SELECT token FROM admin_user_sessions
+          WHERE token = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > NOW())`,
+        [tokens]
+      );
+      live.forEach(row => openTokens.add(row.token));
+    }
+    const { rows: summary } = await query(
+      `SELECT
+         COUNT(*) FILTER (WHERE event='panel_open' AND created_at > NOW() - INTERVAL '24 hours')::int AS opens_24h,
+         COUNT(*) FILTER (WHERE event='login_failed' AND created_at > NOW() - INTERVAL '24 hours')::int AS failed_24h,
+         COUNT(*) FILTER (WHERE event='login_success' AND created_at > NOW() - INTERVAL '24 hours')::int AS success_24h,
+         COUNT(DISTINCT ip) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')::int AS distinct_ips_24h
+       FROM admin_access_log`
+    );
+    res.json({
+      entries: rows.map(row => ({ ...row, session_open: openTokens.has(row.session_token) })),
+      summary: summary[0]
+    });
+  } catch (error) {
+    console.error('[admin/access-log] başarısız:', error.message);
+    res.status(500).json({ error: 'Erişim kaydı yüklenemedi.' });
+  }
+});
+
+// Su anda acik olan yonetim oturumlari
+app.get('/api/admin/active-sessions', adminMiddleware, async (req, res) => {
+  try {
+    const { rows: master } = await query(
+      `SELECT s.token, 'super' AS kind, NULL::bigint AS user_id, NULL AS username, s.created_at, NULL::timestamp AS expires_at
+         FROM admin_sessions s ORDER BY s.created_at DESC LIMIT 100`
+    );
+    const { rows: staff } = await query(
+      `SELECT s.token, 'staff' AS kind, s.user_id, u.username, s.created_at, s.expires_at
+         FROM admin_user_sessions s JOIN users u ON u.id=s.user_id
+        WHERE s.expires_at IS NULL OR s.expires_at > NOW()
+        ORDER BY s.created_at DESC LIMIT 100`
+    );
+    const sessions = [...master, ...staff];
+    // Her oturumun hangi girisle acildigini erisim kaydindan eslestir.
+    const tokens = sessions.map(item => item.token);
+    const info = new Map();
+    if (tokens.length) {
+      const { rows } = await query(
+        `SELECT DISTINCT ON (session_token) session_token, ip, device, operating_system,
+                browser, country, city, username, created_at
+           FROM admin_access_log
+          WHERE session_token = ANY($1::text[])
+          ORDER BY session_token, created_at DESC`,
+        [tokens]
+      );
+      rows.forEach(row => info.set(row.session_token, row));
+    }
+    res.json(sessions.map(item => {
+      const detail = info.get(item.token) || {};
+      return {
+        kind: item.kind,
+        username: item.username || detail.username || 'ana admin',
+        user_id: item.user_id,
+        created_at: item.created_at,
+        expires_at: item.expires_at,
+        ip: detail.ip || '',
+        device: detail.device || '',
+        operating_system: detail.operating_system || '',
+        browser: detail.browser || '',
+        country: detail.country || '',
+        city: detail.city || '',
+        token_hint: String(item.token || '').slice(-8),
+        token: item.token
+      };
+    }));
+  } catch (error) {
+    console.error('[admin/active-sessions] başarısız:', error.message);
+    res.status(500).json({ error: 'Oturumlar yüklenemedi.' });
+  }
+});
+
+app.delete('/api/admin/active-sessions/:token', adminMiddleware, async (req, res) => {
+  try {
+    const token = String(req.params.token || '');
+    if (!token) return res.status(400).json({ error: 'Oturum bulunamadı' });
+    const master = await query('DELETE FROM admin_sessions WHERE token=$1', [token]);
+    const staff = await query('DELETE FROM admin_user_sessions WHERE token=$1', [token]);
+    const removed = (master.rowCount || 0) + (staff.rowCount || 0);
+    if (removed) await logAdminAccess(req, 'logout', { reason: 'Yönetici tarafından sonlandırıldı', token, account: null });
+    res.json({ ok: true, removed });
+  } catch (error) {
+    console.error('[admin/active-sessions:delete] başarısız:', error.message);
+    res.status(500).json({ error: 'Oturum sonlandırılamadı.' });
+  }
 });
 
 app.get('/api/admin/route-logs', adminMiddleware, async (req, res) => {
@@ -14264,10 +14457,14 @@ app.get('/kitap/:slug/sayfa/:pageSlug', async (req, res) => {
 app.get('/fotograflar', async (req, res) => {
   let photos = [];
   try {
+    // Kesfet ile birebir ayni suzgecler: silinmis hesap, arsivlenmis ve askiya
+    // alinmis fotograflar burada da gozukmesin (yoksa Google'a sizar ve
+    // "Kesfet eksik gosteriyor" izlenimi olusur).
     const { rows } = await query(`SELECT p.id, p.url, p.title, p.caption, p.location, p.created_at, u.username
-      FROM photos p LEFT JOIN users u ON u.id=p.user_id
+      FROM photos p JOIN users u ON u.id=p.user_id AND COALESCE(u.is_deleted,0)=0
       WHERE COALESCE(u.is_private,0)=0 AND COALESCE(p.close_friends_only,0)=0
         AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type='photo' AND cs.content_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type='photo' AND a.content_id=p.id::text)
       ORDER BY p.created_at DESC LIMIT 100`);
     photos = rows;
   } catch (error) {

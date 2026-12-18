@@ -133,6 +133,12 @@ const DEFAULT_CONFIG = {
   // "monitor" modunda izlemek doğru olur.
   inspect_body: false,
   body_scan_limit: 8192,
+  // Oturumu acik kullanicilar desen kurallariyla IP yasagi almaz; istek
+  // yine engellenebilir ama hesap siteden tamamen dislanmaz.
+  protect_signed_in: true,
+  // Govde eslesmeleri tek basina yasak getirmez: forumda kod, SQL ya da
+  // HTML ornegi yazan kullanici saldirgan degildir.
+  body_match_ban: false,
 
   // Motorun tamamen atlayacağı yol önekleri (admin paneli, arama vb.)
   skip_paths: [],
@@ -845,6 +851,13 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
       if (subject === undefined || subject === null) continue;
       const match = rule.regex.exec(subject);
       if (!match) continue;
+      // Eslesme yalnizca istek govdesinden mi geliyor? Forumda SQL, HTML ya
+      // da kabuk komutu ORNEGI yazan kullanici saldirgan degildir; bunu
+      // ayirt edebilmek icin isaretliyoruz.
+      const fromBody = Boolean(bodyText) && (rule.target === 'body'
+        || (rule.target !== 'path' && rule.target !== 'query' && rule.target !== 'ua'
+            && rule.target !== 'referer'
+            && !rule.regex.test(`${decodedPath}?${decodedQuery}`)));
       hits.push({
         ruleId: rule.id,
         label: rule.label,
@@ -852,7 +865,8 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
         severity: category?.severity ?? CATEGORIES[rule.category]?.severity ?? 3,
         score: rule.scoreOverride ?? category?.score ?? CATEGORIES[rule.category]?.score ?? 5,
         action: rule.actionOverride ?? category?.action ?? 'block',
-        matched: String(match[0]).slice(0, 180)
+        matched: String(match[0]).slice(0, 180),
+        fromBody
       });
     }
 
@@ -944,8 +958,14 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
       const lowered = reqPath.toLowerCase();
       // Hem tam yol hem de gizli form alanı tuzağı
       let trap = config.honeypot_paths.find(entry => {
-        const value = String(entry || '').toLowerCase().trim();
-        return value && (lowered === value || lowered.startsWith(value));
+        const value = String(entry || '').toLowerCase().trim().replace(/\/+$/, '');
+        if (!value) return false;
+        // ONEMLI: eskiden duz "startsWith" kullaniliyordu. Tuzak olarak "/a"
+        // yazilmissa "/arkadaslar", "/ayarlar" gibi gercek sayfalara giren
+        // herkes aninda yasaklaniyordu. Artik ya tam esitlik ya da bir yol
+        // ayraci sinirinda eslesme araniyor: "/wp-admin" -> "/wp-admin/x" evet,
+        // "/a" -> "/arkadaslar" hayir.
+        return lowered === value || lowered.startsWith(`${value}/`);
       });
       // Gizli form alanı: POST gövdesinde tanımlı tuzak alan doluysa = bot
       if (!trap && Array.isArray(config.honeypot_fields) && config.honeypot_fields.length
@@ -1110,16 +1130,36 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
       }
     }
 
-    const wantsBan = hits.some(hit => hit.action === 'ban') || windowTotal >= config.score_threshold || Boolean(subnetBan);
-    const wantsBlock = wantsBan || hits.some(hit => hit.action === 'block');
+    // Oturumu acik gercek bir hesap, tarayici/bot degildir. Boyle bir
+    // kullanici yanlis pozitif yuzunden 24 saat yasaklanirsa siteye hic
+    // giremez; en kotu ihtimalle o tek istegi engellemek yeterli. Yasak
+    // yerine olay yine de kaydedilir, admin panelden gorur.
+    const signedIn = Boolean(req.user?.id);
+    // Govdeden gelen eslesmeler yasak hattina girmez (body_match_ban kapaliyken).
+    const banCandidates = config.body_match_ban === true ? hits : hits.filter(hit => !hit.fromBody);
+    const banPoints = banCandidates.reduce((sum, hit) => sum + (hit.score || 0), 0);
+    let wantsBan = banCandidates.some(hit => hit.action === 'ban')
+      || (banPoints > 0 && windowTotal >= config.score_threshold)
+      || Boolean(subnetBan);
+    let banSuppressed = false;
+    if (wantsBan && signedIn && config.protect_signed_in !== false) {
+      wantsBan = false;
+      banSuppressed = true;
+      subnetBan = null;
+    }
+    const wantsBlock = wantsBan || banSuppressed || hits.some(hit => hit.action === 'block');
 
     let action = 'log';
     if (!enforcing) action = 'monitor';
     else if (wantsBan) action = 'banned';
     else if (wantsBlock) action = 'blocked';
 
+    const scoreDetail = `Pencere puanı: ${windowTotal}/${config.score_threshold}`;
+    const detailText = banSuppressed
+      ? `${scoreDetail} · Yasak uygulanmadı: oturumu açık hesap (@${req.user?.username || req.user?.id})`
+      : scoreDetail;
     for (const hit of hits) {
-      writeEvent(req, ip, { ...hit, action }, `Pencere puanı: ${windowTotal}/${config.score_threshold}`);
+      writeEvent(req, ip, { ...hit, action }, detailText);
     }
 
     if (!enforcing) return next();

@@ -591,6 +591,7 @@ const ADMIN_SECTION_SLUGS = {
   logs: 'loglar',
   'route-logs': 'route-loglari',
   firewall: 'guvenlik-duvari',
+  'admin-access': 'panel-erisimi',
   'cc-overview': 'ana-kontrol',
   'cc-content': 'icerik-yonetimi',
   'cc-users': 'kullanici-kontrolu',
@@ -860,6 +861,7 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     'account-deletions': renderAccountDeletions,
     forums: renderForums, books: renderBooks, poems: renderPoems, videos: renderVideos, photos: renderAdminPhotos, stories: renderAdminStories, 'ad-submissions': renderAdSubmissions, 'video-ads': renderVideoAds, 'music-ads': renderMusicAds, 'reals-ads': renderRealsAds, groups: renderGroups, artists: renderArtists,
     levels: renderLevels, tags: renderTags, logs: renderLogs, 'route-logs': renderRouteLogs, firewall: renderFirewall,
+    'admin-access': renderAdminAccess,
     'cc-overview': renderCcOverview, 'cc-content': renderCcContent, 'cc-users': renderCcUsers,
     'cc-switches': renderCcSwitches, 'cc-uploads': renderCcUploads, 'cc-audit': renderCcAudit, 'authority-logs': renderAuthorityLogs,
     settings: renderSettings, messages: renderAdminMessages, 'message-reports': renderMessageReports,
@@ -3744,6 +3746,138 @@ async function renderQuickRegistrationLogs(main) {
     const search = event.target.value.trim().toLocaleLowerCase('tr-TR');
     const filtered = logs.filter(log => JSON.stringify(log).toLocaleLowerCase('tr-TR').includes(search));
     $('#quick-registration-logs-list').innerHTML = render(filtered);
+  });
+}
+
+// ===== Panel Erişimi =======================================================
+// Yönetim panelini kim ne zaman açtı, şifreyle girebildi mi, hangi cihaz ve
+// IP ile; şu anda hangi oturumlar açık.
+const ADMIN_ACCESS_EVENTS = {
+  panel_open:   { label: 'Panel açıldı',    icon: 'door-open',    tone: 'gray' },
+  login_success:{ label: 'Giriş başarılı',  icon: 'unlock',       tone: 'green' },
+  login_failed: { label: 'Giriş başarısız', icon: 'triangle-exclamation', tone: 'red' },
+  logout:       { label: 'Oturum kapandı',  icon: 'right-from-bracket', tone: 'gray' }
+};
+
+function admAccessTime(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '—';
+  // Saniye dahil: "kim hangi saatte" sorusunun cevabı saniyeye kadar lazım.
+  return date.toLocaleString('tr-TR', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit'
+  });
+}
+
+function admAccessRowHTML(entry) {
+  const meta = ADMIN_ACCESS_EVENTS[entry.event] || { label: entry.event, icon: 'circle', tone: 'gray' };
+  const account = entry.user_id
+    ? `<a href="/profil/${encodeURIComponent(entry.username || '')}" target="_blank" rel="noopener noreferrer">@${escHtml(entry.username || '')}</a>`
+    : (entry.username ? `<b>${escHtml(entry.username)}</b> <small>(site hesabı yok)</small>` : '<small>giriş yapmamış ziyaretçi</small>');
+  return `<tr class="adm-access-row is-${meta.tone}">
+    <td><span class="adm-access-event is-${meta.tone}"><i class="fas fa-${meta.icon}"></i> ${meta.label}</span></td>
+    <td>${account}</td>
+    <td><code>${escHtml(entry.ip || '—')}</code></td>
+    <td>${escHtml(entry.device || '—')} · ${escHtml(entry.operating_system || '—')}<br><small>${escHtml(entry.browser || '')}</small></td>
+    <td>${escHtml([entry.city, entry.country].filter(Boolean).join(', ') || '—')}</td>
+    <td>${escHtml(entry.reason || '—')}</td>
+    <td>${entry.session_open ? '<span class="badge badge-green">Oturum açık</span>' : (entry.session_token ? '<span class="badge badge-gray">Kapandı</span>' : '—')}</td>
+    <td><small>${escHtml(admAccessTime(entry.created_at))}</small></td>
+  </tr>`;
+}
+
+async function renderAdminAccess(main) {
+  main.innerHTML = '<div style="padding:40px;text-align:center"><div class="spinner"></div></div>';
+  let data, sessions;
+  try {
+    [data, sessions] = await Promise.all([
+      adminApi('/access-log?limit=400'),
+      adminApi('/active-sessions')
+    ]);
+  } catch (error) {
+    main.innerHTML = `<p style="color:var(--red2);padding:20px">${escHtml(error.message)}</p>`;
+    return;
+  }
+  const summary = data.summary || {};
+  const entries = data.entries || [];
+
+  const stat = (icon, value, label, tone = '') =>
+    `<div class="adm-access-stat ${tone}"><span><i class="fas fa-${icon}"></i></span><b>${value}</b><small>${label}</small></div>`;
+
+  main.innerHTML = `
+    <div class="adm-section-header">
+      <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-user-shield"></i></div> Panel Erişimi</div>
+      <div class="adm-search"><i class="fas fa-search"></i><input id="adm-access-search" type="text" placeholder="Kullanıcı, IP, cihaz veya sebep ara..." style="min-width:280px"></div>
+    </div>
+
+    <div class="adm-access-stats">
+      ${stat('door-open', summary.opens_24h || 0, 'panel açılışı · 24s')}
+      ${stat('unlock', summary.success_24h || 0, 'başarılı giriş · 24s', 'is-green')}
+      ${stat('triangle-exclamation', summary.failed_24h || 0, 'başarısız giriş · 24s', Number(summary.failed_24h) ? 'is-red' : '')}
+      ${stat('network-wired', summary.distinct_ips_24h || 0, 'farklı IP · 24s')}
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-key" style="color:var(--red2);margin-right:8px"></i>Şu an açık yönetim oturumları (${sessions.length})</span></div>
+      <div class="card-body" style="padding:0">
+        ${sessions.length ? `<table class="adm-table adm-access-table"><thead><tr>
+          <th>Hesap</th><th>Tür</th><th>IP</th><th>Cihaz</th><th>Açılış</th><th>Bitiş</th><th></th>
+        </tr></thead><tbody>${sessions.map(item => `<tr>
+          <td><b>${escHtml(item.username)}</b></td>
+          <td>${item.kind === 'super' ? '<span class="badge badge-red">Ana admin</span>' : '<span class="badge badge-gray">Yetkili</span>'}</td>
+          <td><code>${escHtml(item.ip || '—')}</code></td>
+          <td>${escHtml(item.device || '—')} · ${escHtml(item.operating_system || '—')} ${escHtml(item.browser || '')}</td>
+          <td><small>${escHtml(admAccessTime(item.created_at))}</small></td>
+          <td><small>${item.expires_at ? escHtml(admAccessTime(item.expires_at)) : 'süresiz'}</small></td>
+          <td><button class="btn btn-danger btn-xs adm-session-kill" data-token="${escHtml(item.token)}" title="Oturumu sonlandır"><i class="fas fa-power-off"></i></button></td>
+        </tr>`).join('')}</tbody></table>`
+        : '<p style="padding:24px;text-align:center;color:var(--text3)">Açık yönetim oturumu yok.</p>'}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><span><i class="fas fa-clock-rotate-left" style="color:var(--red2);margin-right:8px"></i>Erişim geçmişi (${entries.length})</span>
+        <select id="adm-access-filter" style="margin-left:auto;max-width:200px">
+          <option value="">Tüm olaylar</option>
+          <option value="panel_open">Panel açılışları</option>
+          <option value="login_success">Başarılı girişler</option>
+          <option value="login_failed">Başarısız girişler</option>
+        </select>
+      </div>
+      <div class="card-body" style="padding:0;overflow-x:auto">
+        <table class="adm-table adm-access-table"><thead><tr>
+          <th>Olay</th><th>Hesap</th><th>IP</th><th>Cihaz</th><th>Konum</th><th>Ayrıntı</th><th>Oturum</th><th>Zaman</th>
+        </tr></thead><tbody id="adm-access-body">${entries.map(admAccessRowHTML).join('')}</tbody></table>
+      </div>
+    </div>`;
+
+  const draw = () => {
+    const term = String(document.getElementById('adm-access-search')?.value || '').trim().toLocaleLowerCase('tr-TR');
+    const event = String(document.getElementById('adm-access-filter')?.value || '');
+    const list = entries.filter(entry => {
+      if (event && entry.event !== event) return false;
+      if (!term) return true;
+      return JSON.stringify(entry).toLocaleLowerCase('tr-TR').includes(term);
+    });
+    const body = document.getElementById('adm-access-body');
+    if (body) {
+      body.innerHTML = list.length
+        ? list.map(admAccessRowHTML).join('')
+        : '<tr><td colspan="8" style="padding:26px;text-align:center;color:var(--text3)">Kayıt bulunamadı.</td></tr>';
+    }
+  };
+  document.getElementById('adm-access-search')?.addEventListener('input', draw);
+  document.getElementById('adm-access-filter')?.addEventListener('change', draw);
+
+  main.querySelectorAll('.adm-session-kill').forEach(button => {
+    button.addEventListener('click', async () => {
+      if (!await CigCigDialogs.confirm('Bu yönetim oturumu sonlandırılsın mı? O cihaz panelden çıkar.')) return;
+      try {
+        await adminApi('/active-sessions/' + encodeURIComponent(button.dataset.token), { method: 'DELETE' });
+        toast('Oturum sonlandırıldı');
+        renderAdminAccess(main);
+      } catch (error) { toast(error.message, 'error'); }
+    });
   });
 }
 

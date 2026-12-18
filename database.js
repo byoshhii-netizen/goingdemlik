@@ -1206,6 +1206,29 @@ async function initDb() {
     ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_reason TEXT DEFAULT '';
     CREATE INDEX IF NOT EXISTS idx_videos_owner_studio ON videos(user_id, is_reals, created_at DESC);
 
+    -- Yonetim paneli erisim kaydi: paneli kim ne zaman acti, sifreyle
+    -- girebildi mi, hangi cihaz ve IP ile.
+    CREATE TABLE IF NOT EXISTS admin_access_log (
+      id BIGSERIAL PRIMARY KEY,
+      event TEXT NOT NULL,
+      username TEXT DEFAULT '',
+      user_id BIGINT,
+      is_super_admin INTEGER NOT NULL DEFAULT 0,
+      success INTEGER NOT NULL DEFAULT 0,
+      reason TEXT DEFAULT '',
+      ip TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      device TEXT DEFAULT '',
+      operating_system TEXT DEFAULT '',
+      browser TEXT DEFAULT '',
+      country TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      session_token TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_admin_access_log_time ON admin_access_log(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_admin_access_log_event ON admin_access_log(event, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS video_likes (
       id BIGSERIAL PRIMARY KEY,
       video_id BIGINT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,

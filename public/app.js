@@ -11753,7 +11753,7 @@ async function runVideoUploadJob(job, attempt = 0) {
       stage = 'start';
       const started = await api('/upload-video/resumable', {
         method: 'POST',
-        body: JSON.stringify({ filename: job.videoFile.name, mimetype: job.videoFile.type || 'video/mp4', size: job.videoFile.size, is_reals: !!job.fields.is_reals }),
+        body: JSON.stringify({ filename: job.videoFile.name, mimetype: videoFileMimetype(job.videoFile), size: job.videoFile.size, is_reals: !!job.fields.is_reals }),
         signal
       });
       job.uploadId = started.id;
@@ -11983,7 +11983,7 @@ async function showNewVideoModal(existing = null, forceReals = false) {
           <video id="video-upload-preview" controls muted playsinline preload="metadata"></video>
           ${existing?.video_url ? `<video class="social-compose-existing-preview" src="${escHtml(getVideoPlaybackUrl(existing.video_url))}" controls muted playsinline preload="metadata"></video>` : ''}
           <label class="social-compose-preview-empty social-compose-dropzone${existing?.video_url ? ' hidden' : ''}" id="video-preview-empty" for="video-file"><i class="fas fa-circle-play"></i><strong>${forceReals ? 'Reals videonu buraya sürükle' : 'Videonu buraya sürükle'}</strong><span>${forceReals ? 'Dikey video · en fazla 3 dakika, 500 MB' : 'MP4, MOV, WEBM · en fazla 500 MB'}</span><span class="social-compose-empty-cta"><i class="fas fa-plus"></i> ${forceReals ? 'Reals videosu seç' : 'Video seç'}</span></label>
-          <label class="social-compose-pick"><i class="fas fa-plus"></i> ${forceReals ? 'Reals videosu seç' : 'Video seç'}<input type="file" id="video-file" accept="video/mp4,video/quicktime,video/webm,video/ogg,.mp4,.m4v,.mov,.webm,.ogv" /></label>
+          <label class="social-compose-pick"><i class="fas fa-plus"></i> ${forceReals ? 'Reals videosu seç' : 'Video seç'}<input type="file" id="video-file" accept="video/*,.mp4,.m4v,.mov,.webm,.ogv,.mkv,.avi,.3gp,.3g2,.ts,.mts,.m2ts,.flv,.wmv" /></label>
         </div>
         <div class="social-compose-upload-hint"><i class="fas fa-mobile-screen"></i><span>${forceReals ? 'En fazla 3 dakikalık ve 500 MB boyutunda Reals paylaşabilirsin.' : 'En fazla 500 MB boyutunda videolar paylaşabilirsin.'}</span></div>
       </section>
@@ -12113,6 +12113,17 @@ async function showNewVideoModal(existing = null, forceReals = false) {
   videoInput?.addEventListener('change', async () => {
     const file = videoInput.files[0];
     if (!file) return;
+    // Eskiden video olmayan bir dosya secilince hicbir sey olmuyordu;
+    // kullanici neden "almadigini" goremiyordu.
+    if (!isLikelyVideoFile(file)) {
+      videoInput.value = '';
+      const error = $('#video-error');
+      if (error) error.textContent = `"${file.name}" bir video dosyası değil. MP4, MOV, WEBM veya MKV dene.`;
+      toast('Bu dosya video değil.', 'error');
+      return;
+    }
+    const error = $('#video-error');
+    if (error) error.textContent = '';
     videoDurationSeconds = 0;
     const uploadPreview = $('#video-upload-preview');
     if (uploadPreview) {
@@ -27652,6 +27663,31 @@ function photoCardHTML(p, showSave = false) {
 }
 // Paylasim ekranlarinda onizleme cercevesinin tamami birakma alani olsun:
 // dosyayi suruklemek de, uzerine tiklamak da ayni secimi acar.
+// Bazi tarayicilar .mkv, .avi, hatta .mov dosyalarina bos ya da
+// "application/octet-stream" turu veriyor. Sunucu "video/" ile baslamayan
+// turu reddettigi icin yukleme hic baslamiyordu; turu uzantidan toparliyoruz.
+const VIDEO_EXTENSION_MIMES = {
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', qt: 'video/quicktime',
+  webm: 'video/webm', ogv: 'video/ogg', ogg: 'video/ogg', mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo', '3gp': 'video/3gpp', '3g2': 'video/3gpp2',
+  ts: 'video/mp2t', mts: 'video/mp2t', m2ts: 'video/mp2t',
+  flv: 'video/x-flv', wmv: 'video/x-ms-wmv'
+};
+
+function videoFileMimetype(file) {
+  const reported = String(file?.type || '').toLowerCase();
+  if (reported.startsWith('video/')) return reported;
+  const extension = String(file?.name || '').split('.').pop()?.toLowerCase() || '';
+  return VIDEO_EXTENSION_MIMES[extension] || 'video/mp4';
+}
+
+function isLikelyVideoFile(file) {
+  if (!file) return false;
+  if (String(file.type || '').toLowerCase().startsWith('video/')) return true;
+  const extension = String(file.name || '').split('.').pop()?.toLowerCase() || '';
+  return Object.prototype.hasOwnProperty.call(VIDEO_EXTENSION_MIMES, extension);
+}
+
 function bindComposerDropzone(frameSelector, inputId) {
   const frame = document.querySelector(frameSelector);
   const input = document.getElementById(inputId);
@@ -27669,7 +27705,17 @@ function bindComposerDropzone(frameSelector, inputId) {
   frame.addEventListener('drop', event => {
     stop(event);
     frame.classList.remove('is-dragover');
-    const files = [...(event.dataTransfer?.files || [])].filter(file => file && file.size >= 0);
+    let files = [...(event.dataTransfer?.files || [])].filter(file => file && file.size >= 0);
+    // Video alanina resim/belge surukleninca sessizce kabul edilip yukleme
+    // sirasinda hata veriyordu; burada eleyip hemen soyluyoruz.
+    if (inputId === 'video-file') {
+      const videoFiles = files.filter(isLikelyVideoFile);
+      if (!videoFiles.length) {
+        toast('Buraya yalnızca video dosyası bırakabilirsin.', 'error');
+        return;
+      }
+      files = videoFiles;
+    }
     if (!files.length) return;
     try {
       const transfer = new DataTransfer();
