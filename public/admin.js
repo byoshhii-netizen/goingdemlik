@@ -4725,9 +4725,16 @@ async function renderCcOverview(main) {
   const users = data.users || {};
   const e = data.emergency || {};
   const groups = {};
-  Object.entries(data.types).forEach(([key, meta]) => { (groups[meta.group] ||= []).push(key); });
-  const totalContent = Object.values(data.content).reduce((sum, row) => sum + (Number(row?.total) || 0), 0);
-  const content24 = Object.values(data.content).reduce((sum, row) => sum + (Number(row?.last_24h) || 0), 0);
+  // Sunucu beklenen alanlari dondurmezse eskiden burada TypeError atiliyor ve
+  // ekranda hicbir sey cikmiyordu. Artik eksik alan sayfayi oldurmez.
+  const types = (data && typeof data.types === 'object' && data.types) || {};
+  const contentRows = (data && typeof data.content === 'object' && data.content) || {};
+  Object.entries(types).forEach(([key, meta]) => { (groups[meta?.group || 'Diğer'] ||= []).push(key); });
+  const totalContent = Object.values(contentRows).reduce((sum, row) => sum + (Number(row?.total) || 0), 0);
+  const content24 = Object.values(contentRows).reduce((sum, row) => sum + (Number(row?.last_24h) || 0), 0);
+  if (!Object.keys(types).length) {
+    console.warn('[panel] /cc/overview beklenen "types" alanini dondurmedi:', data);
+  }
 
   main.innerHTML = `
     <div class="cc-page">
@@ -4770,8 +4777,8 @@ async function renderCcOverview(main) {
           <div class="cc-tile-group"><h3>${escHtml(group)}</h3>
             <div class="cc-tiles">
               ${keys.map(key => {
-                const row = data.content[key] || {};
-                const meta = data.types[key];
+                const row = contentRows[key] || {};
+                const meta = types[key];
                 return `<button class="cc-tile" data-type="${key}" type="button">
                   <i class="fas fa-${escHtml(meta.icon)}"></i>
                   <span class="cc-tile-label">${escHtml(meta.label)}</span>
@@ -5183,7 +5190,7 @@ async function ccUserDrawer(id, tab = 'profile') {
       </section>
       <section data-pane="content" hidden>
         <div class="cc-tiles cc-tiles--compact">
-          ${Object.entries(data.content_counts).map(([key, total]) => `
+          ${Object.entries(data.content_counts || {}).map(([key, total]) => `
             <button class="cc-tile" data-goto-type="${key}" type="button" ${!total ? 'disabled' : ''}>
               <i class="fas fa-${escHtml(typeIcon(key))}"></i><span class="cc-tile-label">${escHtml(typeLabel(key))}</span><strong>${total === null ? '—' : ccNumber(total)}</strong>
             </button>`).join('')}
