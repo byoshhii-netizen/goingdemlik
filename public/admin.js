@@ -896,7 +896,41 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     , 'chat-appearance': renderChatAppearance
     , nsfw: renderNsfwProtection
   };
-  if (map[section]) map[section](main);
+  // Bir bolum cokerse ekran bos kalmasin: hatayi oldugu gibi goster.
+  // Eskiden hata sessizce yutuluyordu ve geriye siyah bir ekran kaliyordu.
+  if (!map[section]) {
+    showSectionError(main, section, new Error('Bu bölüm için ekran bulunamadı.'));
+    return;
+  }
+  try {
+    const result = map[section](main);
+    if (result && typeof result.catch === 'function') {
+      result.catch(error => showSectionError(main, section, error));
+    }
+  } catch (error) {
+    showSectionError(main, section, error);
+  }
+}
+
+// Bolum cizilemediginde sebebini ekrana yazar.
+function showSectionError(main, section, error) {
+  console.error(`[panel] "${section}" bölümü açılamadı:`, error);
+  const message = (error && error.message) || String(error || 'Bilinmeyen hata');
+  const stack = (error && error.stack) ? String(error.stack).split('\n').slice(0, 4).join('\n') : '';
+  main.innerHTML = `
+    <div class="card" style="margin:24px;border:1px solid var(--red2)">
+      <div class="card-body" style="padding:22px">
+        <div style="font-size:16px;font-weight:800;margin-bottom:10px;color:var(--red2)">
+          <i class="fas fa-triangle-exclamation"></i> Bu bölüm açılamadı
+        </div>
+        <div style="margin-bottom:12px;color:var(--text2)">Bölüm: <code>${escHtml(section)}</code></div>
+        <div style="margin-bottom:14px;font-size:14px">${escHtml(message)}</div>
+        ${stack ? `<pre style="white-space:pre-wrap;font-size:11.5px;color:var(--text3);background:var(--bg3);padding:12px;border-radius:8px;overflow:auto">${escHtml(stack)}</pre>` : ''}
+        <button class="btn btn-outline btn-sm" onclick="loadSection('${escHtml(section)}', { history: 'none' })" style="margin-top:14px">
+          <i class="fas fa-rotate"></i> Tekrar dene
+        </button>
+      </div>
+    </div>`;
 }
 
 async function renderAccountDeletions(main) {
