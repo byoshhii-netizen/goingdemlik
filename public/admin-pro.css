@@ -233,3 +233,202 @@
 .adm-access-event.is-red { background: rgba(239, 68, 68, .14); color: #fca5a5; }
 /* Başarısız giriş satırı listede göze çarpsın: aranan şey bu. */
 .adm-access-row.is-red td { background: rgba(239, 68, 68, .05); }
+
+/* ==================================================================
+ * PANEL DÜZENİ — .adm-shell
+ * HTML yeni düzene geçmiş (sidebar + .adm-shell kardeş), CSS ise hâlâ
+ * eski .adm-body düzenine göreydi. .adm-shell için hiçbir kural
+ * olmadığından yan yana dizilim kurulmuyor, kenar menüsü ana alanın
+ * ÜSTÜNE yığılıyor ve içerik ~3000 piksel aşağı kayıyordu: ekran boş
+ * görünüyordu. Aşağısı o eksik düzeni tamamlar.
+ * ================================================================== */
+#admin-panel.visible { flex-direction: row; align-items: stretch; }
+
+#adm-sidebar.adm-sidebar {
+  width: 248px;
+  flex-shrink: 0;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  z-index: 60;
+  border-right: 1px solid var(--border);
+  border-bottom: 0;
+}
+
+.adm-shell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+.adm-shell > .adm-main { flex: 1; }
+
+/* Çekmece denetimleri masaüstünde görünmez. */
+.adm-menu-toggle,
+.adm-sidebar-close { display: none; }
+.adm-scrim { display: none; }
+
+/* Dar ekranda kenar menüsü çekmeceye döner. */
+@media (max-width: 1024px) {
+  #adm-sidebar.adm-sidebar {
+    position: fixed;
+    left: 0; top: 0; bottom: 0;
+    width: min(300px, 86vw);
+    height: 100vh;
+    padding: 20px 12px;
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.55);
+  }
+  body.adm-drawer-open #adm-sidebar.adm-sidebar { transform: none; }
+
+  .adm-scrim {
+    display: block;
+    position: fixed; inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    z-index: 55;
+  }
+  .adm-scrim[hidden] { display: none; }
+
+  .adm-menu-toggle,
+  .adm-sidebar-close { display: inline-flex; }
+
+  /* Eski yatay-şerit menü kuralları çekmecede geçersiz. */
+  .adm-section-label { display: block; }
+  .adm-nav-item { white-space: normal; flex-shrink: 0; padding: 10px 12px; font-size: 13px; }
+  .adm-nav-item.active::before { display: block; }
+}
+
+/* ==================================================================
+ * KOMUTA MERKEZİ (.cc-*)
+ * Bu bölümlerin arayüzü için sitede hiç stil kuralı yoktu; işaretleme
+ * çıplak metin olarak çiziliyordu. Panelin geri kalanıyla aynı dili
+ * konuşan temel bir katman.
+ * ================================================================== */
+.cc-page { display: flex; flex-direction: column; gap: 18px; }
+
+.cc-hero {
+  display: flex; align-items: center; gap: 16px;
+  padding: 20px 22px; border-radius: 16px;
+  background: linear-gradient(135deg, rgba(225, 29, 72, .10), rgba(88, 101, 242, .07));
+  border: 1px solid var(--border);
+}
+.cc-hero-icon {
+  width: 46px; height: 46px; flex-shrink: 0;
+  display: grid; place-items: center;
+  border-radius: 12px; font-size: 18px;
+  background: rgba(225, 29, 72, .15); color: var(--red2);
+}
+.cc-hero-text { display: grid; gap: 4px; min-width: 0; }
+.cc-hero-text h1, .cc-hero-text h2 { font-size: 20px; font-weight: 800; margin: 0; }
+.cc-hero-text p { margin: 0; color: var(--text3); font-size: 13px; line-height: 1.5; }
+.cc-hero .cc-btn { margin-left: auto; }
+
+.cc-kpi {
+  display: grid; gap: 12px; margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+.cc-kpi > div, .cc-mini {
+  display: grid; gap: 2px; padding: 14px 16px;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 12px;
+}
+.cc-mini-text { display: grid; gap: 2px; min-width: 0; }
+.cc-mini-list { display: grid; gap: 8px; }
+
+.cc-card {
+  background: var(--bg2); border: 1px solid var(--border);
+  border-radius: 14px; overflow: hidden;
+}
+.cc-card-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+  font-size: 14px; font-weight: 700;
+}
+.cc-card-head .cc-btn { margin-left: auto; }
+.cc-card > *:not(.cc-card-head) { padding: 0 18px 16px; }
+.cc-subhead { font-size: 12px; font-weight: 700; color: var(--text3); text-transform: uppercase; letter-spacing: .08em; }
+
+.cc-tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.cc-tile {
+  display: grid; gap: 4px; padding: 14px 16px; cursor: pointer;
+  background: var(--bg3); border: 1px solid var(--border); border-radius: 12px;
+  transition: border-color .18s, transform .18s;
+}
+.cc-tile:hover { border-color: var(--border-red); transform: translateY(-1px); }
+.cc-tile-label { font-size: 12px; color: var(--text3); }
+
+.cc-btn, .cc-link-btn, .cc-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 9px 15px; border-radius: 10px; cursor: pointer;
+  font-size: 13px; font-weight: 600; font-family: inherit;
+  background: var(--bg3); color: var(--text);
+  border: 1px solid var(--border);
+  transition: border-color .18s, background .18s;
+}
+.cc-btn:hover, .cc-link-btn:hover, .cc-icon-btn:hover { border-color: var(--border-red); background: rgba(255, 255, 255, .05); }
+.cc-btn--sm { padding: 6px 11px; font-size: 12px; }
+.cc-btn--danger { background: rgba(239, 68, 68, .14); color: #fca5a5; border-color: rgba(239, 68, 68, .35); }
+.cc-icon-btn { padding: 8px; width: 34px; height: 34px; }
+.cc-link-btn { background: transparent; border-color: transparent; color: var(--text2); text-decoration: none; }
+
+.cc-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  background: var(--bg3); color: var(--text2);
+}
+.cc-pill--warn { background: rgba(234, 179, 8, .15); color: #fde047; }
+.cc-pill--danger { background: rgba(239, 68, 68, .15); color: #fca5a5; }
+.cc-pill--ok { background: rgba(74, 222, 128, .14); color: #86efac; }
+
+.cc-empty {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 30px 18px; border-radius: 12px;
+  background: var(--bg2); border: 1px dashed var(--border);
+  color: var(--text3); font-size: 13px; text-align: center;
+}
+.cc-empty--sm { padding: 16px; }
+.cc-empty--error { border-color: rgba(239, 68, 68, .45); color: #fca5a5; border-style: solid; }
+
+.cc-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.cc-search { flex: 1; min-width: 200px; }
+.cc-field, .cc-search input, .cc-field input, .cc-field select {
+  width: 100%; padding: 9px 12px; border-radius: 10px;
+  background: var(--bg3); color: var(--text);
+  border: 1px solid var(--border); font-family: inherit; font-size: 13px;
+}
+.cc-field { background: none; border: 0; padding: 0; display: grid; gap: 5px; }
+.cc-field > span { font-size: 12px; color: var(--text3); }
+.cc-form-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.cc-split { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+
+.cc-toggle-list { display: grid; gap: 10px; }
+.cc-toggle, .cc-switch {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 14px; border-radius: 12px;
+  background: var(--bg3); border: 1px solid var(--border);
+}
+.cc-toggle input, .cc-switch input { flex-shrink: 0; width: 18px; height: 18px; accent-color: var(--red2); }
+
+.cc-note { font-size: 12px; color: var(--text3); line-height: 1.55; }
+.cc-saved { font-size: 12px; color: #86efac; }
+.cc-steps { display: grid; gap: 8px; font-size: 13px; color: var(--text2); }
+.cc-result { display: grid; gap: 8px; padding: 14px 16px; background: var(--bg3); border: 1px solid var(--border); border-radius: 12px; }
+.cc-result-head-row { display: flex; align-items: center; gap: 10px; }
+.cc-result-error { color: #fca5a5; }
+.cc-provider-panel { display: grid; gap: 12px; padding: 14px 16px; background: var(--bg3); border: 1px solid var(--border); border-radius: 12px; }
+.cc-user-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.cc-pager { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; padding: 14px 0; }
+.cc-pager button { padding: 6px 12px; border-radius: 8px; background: var(--bg3); color: var(--text2); border: 1px solid var(--border); cursor: pointer; font-family: inherit; }
+.cc-pager button:hover { border-color: var(--border-red); }
+
+@media (max-width: 700px) {
+  .cc-hero { flex-wrap: wrap; }
+  .cc-hero .cc-btn { margin-left: 0; }
+  .cc-card > *:not(.cc-card-head) { padding: 0 14px 14px; }
+}
