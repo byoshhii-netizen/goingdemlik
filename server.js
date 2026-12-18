@@ -9761,6 +9761,102 @@ app.put('/api/admin/user/:id/2fa', adminMiddleware, async (req, res) => {
   res.json(rows[0]);
 });
 
+// ===== Adminden kullanici iliskileri =======================================
+// Bir kullanicinin engel listesi, hikaye gizledikleri ve yakin arkadaslari
+// tek yerden gorulur ve duzenlenir.
+const ADMIN_RELATION_KINDS = {
+  __proto__: null,
+  'block': { table: 'blocks', ownerColumn: 'blocker_id', targetColumn: 'blocked_id', canAdd: false },
+  'story-hidden': { table: 'user_story_visibility', ownerColumn: 'user_id', targetColumn: 'hidden_user_id', canAdd: true },
+  'close-friends': { table: 'close_friends', ownerColumn: 'user_id', targetColumn: 'friend_id', canAdd: true }
+};
+
+async function adminRelationUser(idOrUsername) {
+  const { rows } = await query(
+    'SELECT id, username, nickname, avatar, avatar_removed FROM users WHERE id::text=$1 OR username=$1 LIMIT 1',
+    [String(idOrUsername)]
+  );
+  return rows[0] || null;
+}
+
+app.get('/api/admin/users/:id/relations', adminMiddleware, async (req, res) => {
+  try {
+    await ensureStoryVisibilitySchema();
+    const owner = await adminRelationUser(req.params.id);
+    if (!owner) return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    const personColumns = 'u.id, u.username, u.nickname, u.avatar, u.avatar_removed, COALESCE(u.is_deleted,0) AS is_deleted';
+    const [blocks, storyHidden, closeFriends] = await Promise.all([
+      query(`SELECT ${personColumns}, b.created_at, b.hide_until, b.fake_profile
+               FROM blocks b JOIN users u ON u.id = b.blocked_id
+              WHERE b.blocker_id = $1 ORDER BY b.created_at DESC`, [owner.id]),
+      query(`SELECT ${personColumns}, v.created_at
+               FROM user_story_visibility v JOIN users u ON u.id = v.hidden_user_id
+              WHERE v.user_id = $1 ORDER BY v.created_at DESC`, [owner.id]),
+      query(`SELECT ${personColumns}, c.created_at
+               FROM close_friends c JOIN users u ON u.id = c.friend_id
+              WHERE c.user_id = $1 ORDER BY c.created_at DESC`, [owner.id])
+    ]);
+    // Bu kisiyi kimlerin engelledigi de gosterilir: sikayet incelerken
+    // iliskinin hangi yonde oldugunu bilmek gerekiyor.
+    const { rows: blockedBy } = await query(
+      `SELECT ${personColumns}, b.created_at
+         FROM blocks b JOIN users u ON u.id = b.blocker_id
+        WHERE b.blocked_id = $1 ORDER BY b.created_at DESC`, [owner.id]
+    );
+    res.json({
+      user: owner,
+      blocks: blocks.rows,
+      blocked_by: blockedBy,
+      story_hidden: storyHidden.rows,
+      close_friends: closeFriends.rows
+    });
+  } catch (error) {
+    console.error('[admin/relations] başarısız:', error.message);
+    res.status(500).json({ error: 'İlişkiler yüklenemedi.' });
+  }
+});
+
+app.post('/api/admin/users/:id/relations/:kind', adminMiddleware, async (req, res) => {
+  try {
+    await ensureStoryVisibilitySchema();
+    const kind = Object.hasOwn(ADMIN_RELATION_KINDS, req.params.kind) ? ADMIN_RELATION_KINDS[req.params.kind] : null;
+    if (!kind || !kind.canAdd) return res.status(400).json({ error: 'Bu listeye admin üzerinden ekleme yapılamaz.' });
+    const owner = await adminRelationUser(req.params.id);
+    if (!owner) return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    const target = await adminRelationUser(String(req.body?.username || '').trim().replace(/^@/, ''));
+    if (!target) return res.status(404).json({ error: 'Eklenecek kullanıcı bulunamadı' });
+    if (String(target.id) === String(owner.id)) return res.status(400).json({ error: 'Kullanıcı kendisini ekleyemez.' });
+    await query(
+      `INSERT INTO ${kind.table} (${kind.ownerColumn}, ${kind.targetColumn})
+       VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [owner.id, target.id]
+    );
+    res.json({ ok: true, added: { id: target.id, username: target.username, nickname: target.nickname } });
+  } catch (error) {
+    console.error('[admin/relations:add] başarısız:', error.message);
+    res.status(500).json({ error: 'Ekleme yapılamadı.' });
+  }
+});
+
+app.delete('/api/admin/users/:id/relations/:kind/:targetId', adminMiddleware, async (req, res) => {
+  try {
+    await ensureStoryVisibilitySchema();
+    const kind = Object.hasOwn(ADMIN_RELATION_KINDS, req.params.kind) ? ADMIN_RELATION_KINDS[req.params.kind] : null;
+    if (!kind) return res.status(400).json({ error: 'Geçersiz liste' });
+    const owner = await adminRelationUser(req.params.id);
+    const target = await adminRelationUser(req.params.targetId);
+    if (!owner || !target) return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    const result = await query(
+      `DELETE FROM ${kind.table} WHERE ${kind.ownerColumn}=$1 AND ${kind.targetColumn}=$2`,
+      [owner.id, target.id]
+    );
+    res.json({ ok: true, removed: result.rowCount > 0 });
+  } catch (error) {
+    console.error('[admin/relations:remove] başarısız:', error.message);
+    res.status(500).json({ error: 'Kaldırma yapılamadı.' });
+  }
+});
+
 app.get('/api/admin/users', adminMiddleware, async (req, res) => {
   const { rows } = await query(`
     SELECT u.*,
@@ -11466,7 +11562,7 @@ app.post('/api/admin/settings', adminMiddleware, async (req, res) => {
   const { key } = req.body;
   let { value } = req.body;
   if (!key) return res.status(400).json({ error: 'Key zorunlu' });
-  if (['level_system_enabled', 'badge_system_enabled', 'beta_mode_enabled', 'other_songs_enabled', 'reals_maintenance_enabled', 'reals_in_media_enabled', 'mobile_home_auth_required', 'reals_fully_disabled', 'onboarding_interests_enabled', 'light_theme_enabled'].includes(key)) {
+  if (['level_system_enabled', 'badge_system_enabled', 'beta_mode_enabled', 'other_songs_enabled', 'reals_maintenance_enabled', 'reals_in_media_enabled', 'mobile_home_auth_required', 'reals_fully_disabled', 'onboarding_interests_enabled', 'light_theme_enabled', 'cigstudio_enabled'].includes(key)) {
     if (!['0', '1', 0, 1, true, false].includes(value)) {
       return res.status(400).json({ error: 'Özellik durumu 0 veya 1 olmalı' });
     }
@@ -11682,7 +11778,7 @@ app.get('/api/kvkk', async (req, res) => {
 
 app.get('/api/public-settings', async (req, res) => {
   setNoStoreHeaders(res);
-  const keys = ['site_name', 'footer_copyright_text', 'primary_color', 'background_color', 'dark_theme_style', 'light_primary_color', 'light_background_color', 'device_theme_enabled', 'theme_picker_enabled', 'book_bg_color', 'book_reader_font', 'book_page_char_limit', 'book_page_image_weight', 'book_line_height', 'book_letter_spacing', 'first_visit_auth', 'mobile_home_auth_required', 'photo_song_clip_seconds', 'beta_mode_enabled', 'founder_color', 'default_avatar_url', 'default_avatar_size'];
+  const keys = ['site_name', 'footer_copyright_text', 'primary_color', 'background_color', 'dark_theme_style', 'light_primary_color', 'light_background_color', 'device_theme_enabled', 'theme_picker_enabled', 'book_bg_color', 'book_reader_font', 'book_page_char_limit', 'book_page_image_weight', 'book_line_height', 'book_letter_spacing', 'first_visit_auth', 'mobile_home_auth_required', 'photo_song_clip_seconds', 'beta_mode_enabled', 'founder_color', 'default_avatar_url', 'default_avatar_size', 'cigstudio_logo_url', 'cigstudio_enabled'];
   const result = {};
   for (const k of keys) {
     const { rows } = await query('SELECT value FROM settings WHERE key=$1', [k]);
@@ -13472,9 +13568,9 @@ app.get('/api/settings/public', async (req, res) => {
     'device_theme_enabled','theme_picker_enabled','homepage_sections','homepage_sections_desktop','profile_tabs','footer_copyright_text',
     'first_visit_auth','mobile_home_auth_required','quick_registration_enabled','message_notification_sound_url','mention_notification_sound_url','content_count_combined',
     'photo_song_clip_seconds','music_page_tagline','level_system_enabled','badge_system_enabled','other_songs_enabled','beta_mode_enabled','newspaper_left_quote','newspaper_right_quote','newspaper_author',
-    'newspaper_flag_url','newspaper_background_url','loading_screen_title','loading_screen_tagline','loading_screen_status','default_avatar_url','default_avatar_size',
+    'newspaper_flag_url','newspaper_background_url','loading_screen_title','loading_screen_tagline','loading_screen_status','default_avatar_url','default_avatar_size','cigstudio_logo_url',
     'dm_wallpaper_enabled','dm_wallpaper_url','dm_wallpaper_opacity','dm_wallpaper_size','dm_wallpaper_tint',
-    'nsfw_protection_enabled','nsfw_blur_enabled','onboarding_interests_enabled','call_voice_effects_scope','light_theme_enabled'
+    'nsfw_protection_enabled','nsfw_blur_enabled','onboarding_interests_enabled','call_voice_effects_scope','light_theme_enabled','cigstudio_enabled'
   ];
   const { rows } = await query('SELECT key, value FROM settings WHERE key = ANY($1)', [keys]);
   const obj = {};
@@ -14732,23 +14828,107 @@ async function getListeningRoomState(roomId) {
   return { members: members.rows, tracks: tracks.rows, requests: requests.rows };
 }
 
+// Sira bosaldiginda ortak dinleyis susmasin: oda bir playlistten
+// baslatildiysa o playlistten sirayla, degilse rastgele bir sarki secilir.
+// Odada daha once calinmis sarkilar atlanir; hepsi calindiysa basa donulur.
+async function pickAutoContinueSong(room) {
+  if (Number(room.auto_continue) === 0) return null;
+  if (room.source_playlist_id) {
+    const { rows } = await query(
+      `SELECT s.id FROM playlist_songs ps
+         JOIN songs s ON s.id = ps.song_id
+        WHERE ps.playlist_id = $1 AND s.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM listening_room_tracks t
+             WHERE t.room_id = $2 AND t.song_id = s.id
+          )
+        ORDER BY ps.position ASC, ps.added_at ASC
+        LIMIT 1`,
+      [room.source_playlist_id, room.id]
+    );
+    if (rows[0]) return rows[0].id;
+    // Playlistin tamami calindi: en eski calinani tekrar sıraya al.
+    const { rows: again } = await query(
+      `SELECT s.id FROM playlist_songs ps
+         JOIN songs s ON s.id = ps.song_id
+        WHERE ps.playlist_id = $1 AND s.status = 'active'
+        ORDER BY ps.position ASC, ps.added_at ASC
+        LIMIT 1`,
+      [room.source_playlist_id]
+    );
+    return again[0]?.id || null;
+  }
+  // Playlist yoksa rastgele: once odada hic calinmamislar arasindan secilir.
+  const { rows } = await query(
+    `SELECT s.id FROM songs s
+      WHERE s.status = 'active'
+        AND NOT EXISTS (
+          SELECT 1 FROM listening_room_tracks t
+           WHERE t.room_id = $1 AND t.song_id = s.id
+        )
+      ORDER BY random() LIMIT 1`,
+    [room.id]
+  );
+  if (rows[0]) return rows[0].id;
+  const { rows: anySong } = await query(
+    "SELECT id FROM songs WHERE status='active' ORDER BY random() LIMIT 1"
+  );
+  return anySong[0]?.id || null;
+}
+
+// Siradaki parcayi baslatir; sira bosken otomatik devam secimini yapar.
+async function advanceListeningRoom(room, addedBy) {
+  const { rows: next } = await query(
+    "SELECT id FROM listening_room_tracks WHERE room_id=$1 AND state='queued' ORDER BY position,id LIMIT 1",
+    [room.id]
+  );
+  if (next[0]) {
+    await query("UPDATE listening_room_tracks SET state='playing',started_at=NOW(),position_seconds=0 WHERE id=$1", [next[0].id]);
+    return true;
+  }
+  const autoSongId = await pickAutoContinueSong(room);
+  if (!autoSongId) return false;
+  const { rows: positionRows } = await query(
+    'SELECT COALESCE(MAX(position), -1) + 1 AS next_position FROM listening_room_tracks WHERE room_id=$1',
+    [room.id]
+  );
+  await query(
+    `INSERT INTO listening_room_tracks(room_id,song_id,added_by,position,state,started_at,position_seconds)
+     VALUES($1,$2,$3,$4,'playing',NOW(),0)`,
+    [room.id, autoSongId, addedBy, positionRows[0].next_position]
+  );
+  return true;
+}
+
 app.post('/api/listening-rooms', authMiddleware, async (req, res) => {
   const title = String(req.body?.title || 'Ortak dinleyiş').trim().slice(0, 80) || 'Ortak dinleyiş';
   const requestedSongId = req.body?.song_id;
   const initialSong = requestedSongId == null ? null : await getSongForListening(requestedSongId);
   if (requestedSongId != null && !initialSong) return res.status(404).json({ error: 'Şarkı bulunamadı veya ortak dinleyişte kullanılamıyor' });
+  // Ortak dinleyis baslatan kisi sarkinin ortasindaysa oda da oradan devam
+  // eder; bastan sarmasi "aaa bastan basladi" diye bir kesinti yaratiyordu.
+  const startAt = Math.max(0, Math.min(36000, Math.floor(Number(req.body?.position_seconds) || 0)));
+  // Oda bir playlistten acildiysa sira bitince o playlistten devam edilir.
+  let playlistId = null;
+  if (req.body?.playlist_id != null) {
+    const { rows: playlistRows } = await query(
+      'SELECT id FROM playlists WHERE public_id=$1 OR id::text=$1 LIMIT 1',
+      [String(req.body.playlist_id)]
+    );
+    playlistId = playlistRows[0]?.id || null;
+  }
   const publicId = createListeningRoomId();
   const client = await pool.connect();
   let room;
   try {
     await client.query('BEGIN');
-    const { rows } = await client.query(`INSERT INTO listening_rooms(public_id,owner_id,title)
-      VALUES($1,$2,$3) RETURNING *`, [publicId, req.user.id, title]);
+    const { rows } = await client.query(`INSERT INTO listening_rooms(public_id,owner_id,title,source_playlist_id)
+      VALUES($1,$2,$3,$4) RETURNING *`, [publicId, req.user.id, title, playlistId]);
     room = rows[0];
     await client.query(`INSERT INTO listening_room_members(room_id,user_id,role) VALUES($1,$2,'owner')`, [room.id, req.user.id]);
     if (initialSong) {
-      await client.query(`INSERT INTO listening_room_tracks(room_id,song_id,added_by,position,state,started_at)
-        VALUES($1,$2,$3,0,'playing',NOW())`, [room.id, initialSong.id, req.user.id]);
+      await client.query(`INSERT INTO listening_room_tracks(room_id,song_id,added_by,position,state,started_at,position_seconds)
+        VALUES($1,$2,$3,0,'playing',NOW(),$4)`, [room.id, initialSong.id, req.user.id, startAt]);
     }
     await client.query('COMMIT');
   } catch (error) {
@@ -15017,8 +15197,10 @@ app.post('/api/listening-rooms/:publicId/control', authMiddleware, async (req, r
       WHERE room_id=$2 AND state IN ('playing','paused')`, [position, room.id]);
   } else if (action === 'skip') {
     await query("UPDATE listening_room_tracks SET state='played' WHERE room_id=$1 AND state IN ('playing','paused')", [room.id]);
-    const { rows: next } = await query("SELECT id FROM listening_room_tracks WHERE room_id=$1 AND state='queued' ORDER BY position,id LIMIT 1", [room.id]);
-    if (next[0]) await query("UPDATE listening_room_tracks SET state='playing',started_at=NOW(),position_seconds=0 WHERE id=$1", [next[0].id]);
+    await advanceListeningRoom(room, req.user.id);
+  } else if (action === 'auto-continue') {
+    await query('UPDATE listening_rooms SET auto_continue=$1 WHERE id=$2',
+      [req.body?.enabled === false ? 0 : 1, room.id]);
   } else return res.status(400).json({ error: 'Geçersiz ortak dinleyiş işlemi' });
   await query('UPDATE listening_rooms SET updated_at=NOW() WHERE id=$1', [room.id]);
   res.json({ ok: true, state: await getListeningRoomState(room.id) });
@@ -17354,8 +17536,14 @@ app.get('/api/admin/messages/search', adminMiddleware, async (req, res) => {
 app.get('/api/admin/conversations/:id/messages', adminMiddleware, async (req, res) => {
   const conversationId = Number(req.params.id);
   if (!Number.isSafeInteger(conversationId) || conversationId < 1) return res.status(400).json({ error: 'Geçersiz konuşma.' });
+  // Sohbeti gercek DM ekrani gibi gosterebilmek icin iki tarafin adi ve
+  // profil fotografi da gonderiliyor.
   const { rows: conversations } = await query(`
-    SELECT c.id,u1.username AS user1,u2.username AS user2
+    SELECT c.id,
+           u1.username AS user1, u1.nickname AS user1_nickname,
+           u1.avatar AS user1_avatar, u1.avatar_removed AS user1_avatar_removed,
+           u2.username AS user2, u2.nickname AS user2_nickname,
+           u2.avatar AS user2_avatar, u2.avatar_removed AS user2_avatar_removed
     FROM dm_conversations c
     JOIN users u1 ON u1.id=c.user1_id JOIN users u2 ON u2.id=c.user2_id
     WHERE c.id=$1
@@ -18098,12 +18286,136 @@ const videoSelect = `SELECT v.*, v.thumbnail_url AS banner_image, u.username, u.
   s.title AS song_title, s.artist_name AS song_artist, s.audio_url AS song_audio_url, s.cover_url AS song_cover_url,
   (SELECT COUNT(*) FROM video_likes vl WHERE vl.video_id=v.id) AS like_count,
   (SELECT COUNT(*) FROM video_comments vc WHERE vc.video_id=v.id) AS comment_count,
+  (SELECT COUNT(*) FROM follows vfc WHERE vfc.following_id=u.id AND vfc.status='accepted') AS follower_count,
   (CASE WHEN $1::bigint = 0 THEN false ELSE EXISTS(SELECT 1 FROM video_likes vl2 WHERE vl2.video_id=v.id AND vl2.user_id=$1) END) AS liked,
   (CASE WHEN $1::bigint = 0 THEN false ELSE EXISTS(SELECT 1 FROM video_saves vs WHERE vs.video_id=v.id AND vs.user_id=$1) END) AS saved
   FROM videos v JOIN users u ON u.id=v.user_id AND COALESCE(u.is_deleted,0)=0 LEFT JOIN songs s ON s.id=v.song_id
   WHERE NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type=CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END AND cs.content_id=v.id)
     AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type=CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END AND a.content_id=v.id::text)
-    AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=v.user_id AND bl.blocked_id=$1 AND bl.hide_until<=NOW())`;
+    AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=v.user_id AND bl.blocked_id=$1 AND bl.hide_until<=NOW())
+    -- CigStudio: sahibi askiya aldiysa ya da gizli yaptiysa baskasina gosterilmez.
+    -- "unlisted" (baglanti ile) burada elenmez; yalnizca listelerden cikarilir.
+    AND (v.user_id=$1 OR (COALESCE(v.is_suspended,0)=0 AND COALESCE(v.visibility,'public') <> 'private'))`;
+
+// ===== CigStudio ==========================================================
+// Kullanicinin kendi uzun videolarini yonettigi alan: gorunurluk, askiya
+// alma, duzenleme ve istatistikler. Reals bu alana girmez.
+const STUDIO_VISIBILITIES = new Set(['public', 'unlisted', 'private']);
+
+app.get('/api/studio/videos', authMiddleware, async (req, res) => {
+  try {
+    const search = String(req.query.q || '').trim();
+    const params = [req.user.id];
+    let searchClause = '';
+    if (search) {
+      params.push(`%${search}%`);
+      searchClause = ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+    }
+    const { rows } = await query(
+      `SELECT v.id, v.slug, v.title, v.description, v.thumbnail_url, v.video_url,
+              v.views, v.duration_seconds, v.created_at,
+              COALESCE(v.visibility,'public') AS visibility,
+              COALESCE(v.is_suspended,0) AS is_suspended,
+              v.suspended_at, v.suspended_reason,
+              COALESCE(v.allow_comments,1) AS allow_comments,
+              COALESCE(v.show_likes,1) AS show_likes,
+              (SELECT COUNT(*) FROM video_likes vl WHERE vl.video_id=v.id) AS like_count,
+              (SELECT COUNT(*) FROM video_comments vc WHERE vc.video_id=v.id) AS comment_count,
+              EXISTS (SELECT 1 FROM content_suspensions cs
+                       WHERE cs.content_type='video' AND cs.content_id=v.id) AS admin_suspended
+         FROM videos v
+        WHERE v.user_id=$1 AND v.is_reals=0
+          AND NOT EXISTS (SELECT 1 FROM user_content_archive a
+                           WHERE a.content_type='video' AND a.content_id=v.id::text)
+          ${searchClause}
+        ORDER BY v.created_at DESC
+        LIMIT 200`,
+      params
+    );
+    res.json(rows);
+  } catch (error) {
+    console.error('[studio/videos] başarısız:', error.message);
+    res.status(500).json({ error: 'Videolar yüklenemedi.' });
+  }
+});
+
+app.get('/api/studio/summary', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await query(
+      `SELECT COUNT(*)::int AS video_count,
+              COALESCE(SUM(v.views),0)::bigint AS total_views,
+              COALESCE(SUM(v.duration_seconds),0)::bigint AS total_seconds,
+              COUNT(*) FILTER (WHERE COALESCE(v.is_suspended,0)=1)::int AS suspended_count,
+              COUNT(*) FILTER (WHERE COALESCE(v.visibility,'public')='private')::int AS private_count,
+              COALESCE((SELECT COUNT(*) FROM video_likes vl
+                         JOIN videos v2 ON v2.id=vl.video_id
+                        WHERE v2.user_id=$1 AND v2.is_reals=0),0)::bigint AS total_likes,
+              COALESCE((SELECT COUNT(*) FROM video_comments vc
+                         JOIN videos v3 ON v3.id=vc.video_id
+                        WHERE v3.user_id=$1 AND v3.is_reals=0),0)::bigint AS total_comments
+         FROM videos v
+        WHERE v.user_id=$1 AND v.is_reals=0
+          AND NOT EXISTS (SELECT 1 FROM user_content_archive a
+                           WHERE a.content_type='video' AND a.content_id=v.id::text)`,
+      [req.user.id]
+    );
+    const { rows: followerRows } = await query(
+      "SELECT COUNT(*)::int AS c FROM follows WHERE following_id=$1 AND status='accepted'",
+      [req.user.id]
+    );
+    res.json({ ...rows[0], follower_count: followerRows[0].c });
+  } catch (error) {
+    console.error('[studio/summary] başarısız:', error.message);
+    res.status(500).json({ error: 'Özet yüklenemedi.' });
+  }
+});
+
+app.patch('/api/studio/videos/:slug', authMiddleware, async (req, res) => {
+  try {
+    const { rows: owned } = await query(
+      'SELECT id FROM videos WHERE slug=$1 AND user_id=$2 AND is_reals=0 LIMIT 1',
+      [req.params.slug, req.user.id]
+    );
+    if (!owned.length) return res.status(404).json({ error: 'Video bulunamadı' });
+    const updates = [];
+    const params = [];
+    const push = (column, value) => { params.push(value); updates.push(`${column}=$${params.length}`); };
+
+    if (typeof req.body?.title === 'string') {
+      const title = req.body.title.trim();
+      if (!title) return res.status(400).json({ error: 'Başlık boş olamaz' });
+      push('title', title.slice(0, 200));
+    }
+    if (typeof req.body?.description === 'string') push('description', req.body.description.slice(0, 5000));
+    if (req.body?.visibility != null) {
+      const visibility = String(req.body.visibility);
+      if (!STUDIO_VISIBILITIES.has(visibility)) return res.status(400).json({ error: 'Görünürlük geçersiz' });
+      push('visibility', visibility);
+    }
+    if (req.body?.is_suspended != null) {
+      const suspended = req.body.is_suspended ? 1 : 0;
+      push('is_suspended', suspended);
+      push('suspended_at', suspended ? new Date() : null);
+      push('suspended_reason', suspended ? String(req.body.suspended_reason || '').slice(0, 300) : '');
+    }
+    if (req.body?.allow_comments != null) push('allow_comments', req.body.allow_comments ? 1 : 0);
+    if (req.body?.show_likes != null) push('show_likes', req.body.show_likes ? 1 : 0);
+    if (!updates.length) return res.status(400).json({ error: 'Güncellenecek alan yok' });
+
+    params.push(owned[0].id);
+    const { rows } = await query(
+      `UPDATE videos SET ${updates.join(', ')} WHERE id=$${params.length}
+       RETURNING slug, title, description, COALESCE(visibility,'public') AS visibility,
+                 COALESCE(is_suspended,0) AS is_suspended, suspended_reason,
+                 COALESCE(allow_comments,1) AS allow_comments, COALESCE(show_likes,1) AS show_likes`,
+      params
+    );
+    res.json({ ok: true, video: rows[0] });
+  } catch (error) {
+    console.error('[studio/videos:patch] başarısız:', error.message);
+    res.status(500).json({ error: 'Video güncellenemedi.' });
+  }
+});
 
 app.get('/api/videos', optionalAuth, async (req, res) => {
   const search = String(req.query.q || '').trim();
@@ -18128,13 +18440,23 @@ app.get('/api/videos', optionalAuth, async (req, res) => {
   const requestedOffset = Number.parseInt(req.query.offset, 10);
   const offset = Number.isInteger(requestedOffset) ? Math.min(Math.max(requestedOffset, 0), 1000000) : 0;
   params.push(limit, offset);
-  const order = search || req.query.sort === 'latest'
+  const sort = String(req.query.sort || '');
+  const order = sort === 'popular'
+    ? 'ORDER BY COALESCE(v.views,0) DESC, v.created_at DESC'
+    : sort === 'liked'
+    ? 'ORDER BY (SELECT COUNT(*) FROM video_likes vl4 WHERE vl4.video_id=v.id) DESC, v.created_at DESC'
+    : sort === 'oldest'
+    ? 'ORDER BY v.created_at ASC'
+    : search || sort === 'latest'
     ? 'ORDER BY v.created_at DESC'
     : `ORDER BY ((COALESCE(v.views,0) * 0.45) +
         ((SELECT COUNT(*) FROM video_likes vl3 WHERE vl3.video_id=v.id) * 8) +
         ((SELECT COUNT(*) FROM video_comments vc3 WHERE vc3.video_id=v.id) * 3) +
         (EXTRACT(EPOCH FROM (NOW() - v.created_at)) / -86400.0)) DESC`;
-  const { rows } = await query(`${videoSelect}${searchClause} AND v.is_reals=0 ${order} LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+  // Listede yalnizca herkese acik videolar; "baglanti ile" olanlar sadece
+  // sahibine gorunur, baskasina link uzerinden acilir ama listelerde cikmaz.
+  const visibilityClause = " AND (v.user_id=$1 OR COALESCE(v.visibility,'public')='public')";
+  const { rows } = await query(`${videoSelect}${searchClause} AND v.is_reals=0${visibilityClause} ${order} LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
   res.json(rows);
 });
 

@@ -2516,6 +2516,7 @@ function renderRoute(fullPath) {
     return renderStoryRoute(app, segs[1]);
   }
   if (path.startsWith('/grup/')) return renderGroupDetail(app, segs[1]);
+  if (path === '/cigstudio') return renderCigStudio(app);
   if (path === '/video' || path === '/videolar') return renderVideoList(app);
   if (path.startsWith('/video/')) return renderVideoDetail(app, segs[1]);
   if (path === '/reals' || path.startsWith('/reals/')) return renderRealsFeed(app, path.startsWith('/reals/') ? segs[1] : null);
@@ -4319,6 +4320,8 @@ function updateNavUI() {
   syncRealtimeSocket();
   syncPresenceHeartbeat();
   updateAppIcon(currentUser);
+  // CigStudio girisi yalnizca giris yapmis kullanicida gorunur.
+  if (typeof applyCigStudioChrome === 'function') applyCigStudioChrome();
   const authEl = $('#nav-auth');
   const userEl = $('#nav-user');
   const mobAuth = $('#mobile-menu-auth');
@@ -12436,33 +12439,403 @@ async function showNewVideoModal(existing = null, forceReals = false) {
   });
 }
 
-async function renderVideoList(app) {
-  app.innerHTML = `<div class="container page"><div class="loading-center"><div class="spinner"></div></div></div>`;
-  try {
-    let videos = await api('/videos');
-    const blocked = JSON.parse(localStorage.getItem('cigcig_video_not_interested') || '[]');
-    videos = videos.filter(video => !blocked.includes(String(video.slug)));
-    document.title = 'Video – ' + siteName;
-    updatePageMeta('Video – ' + siteName, 'CigCig video akışını keşfet.', '');
-    app.innerHTML = `<div class="container page">
-      <div class="video-home-header">
-        <div><div class="page-title"><i class="fas fa-video"></i> Video</div></div>
+// YouTube benzeri video akisi: kapak 16:9, altinda kanal avatari ve
+// iki satirlik baslik, sonra kanal adi ve "N goruntuleme · X gun once".
+function ytCount(value) {
+  const number = Number(value) || 0;
+  if (number >= 1000000) return (number / 1000000).toFixed(number % 1000000 === 0 ? 0 : 1).replace('.', ',') + ' Mn';
+  if (number >= 1000) return (number / 1000).toFixed(number % 1000 === 0 ? 0 : 1).replace('.', ',') + ' B';
+  return String(number);
+}
+function ytAgo(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const days = Math.floor((Date.now() - date.getTime()) / 86400000);
+  if (days <= 0) return 'bugün';
+  if (days === 1) return 'dün';
+  if (days < 30) return `${days} gün önce`;
+  if (days < 365) return `${Math.floor(days / 30)} ay önce`;
+  return `${Math.floor(days / 365)} yıl önce`;
+}
+
+function ytVideoCardHTML(video) {
+  const duration = studioDurationLabel(video.duration_seconds);
+  return `<article class="yt-card">
+    <a class="yt-card-thumb" href="/video/${encodeURIComponent(video.slug)}" data-link aria-label="${escHtml(video.title)}">
+      ${video.banner_image
+        ? `<img src="${escHtml(video.banner_image)}" alt="" loading="lazy" />`
+        : '<span class="yt-card-thumb-empty"><i class="fas fa-video"></i></span>'}
+      ${duration ? `<span class="yt-card-duration">${escHtml(duration)}</span>` : ''}
+    </a>
+    <div class="yt-card-body">
+      <a class="yt-card-avatar" href="${video.username ? profileRoute(video.username) : '#'}" data-link aria-hidden="${video.username ? 'false' : 'true'}">
+        ${avatarImg(video, 'yt-card-avatar-img')}
+      </a>
+      <div class="yt-card-copy">
+        <a class="yt-card-title" href="/video/${encodeURIComponent(video.slug)}" data-link title="${escHtml(video.title)}">${escHtml(video.title)}</a>
+        <a class="yt-card-channel" href="${video.username ? profileRoute(video.username) : '#'}" data-link>${escHtml(video.nickname || video.username || 'Silinmiş kullanıcı')}</a>
+        <div class="yt-card-stats">${ytCount(video.views || 0)} görüntüleme · ${escHtml(ytAgo(video.created_at))}</div>
       </div>
-      <div class="video-search-bar"><i class="fas fa-search"></i><input id="video-search-input" type="search" placeholder="Videolarda ara..." autocomplete="off" /></div>
-      <div class="video-feed-label"><span><i class="fas fa-video"></i> Video akışı</span><small>${videos.length} video</small></div>
-      <div id="video-home-grid" class="video-list-grid">${videos.length ? videos.map(v => videoCardHTML(v)).join('') : '<div class="empty-state" style="grid-column:1/-1"><i class="fas fa-video"></i><p>Henüz video yok.</p></div>'}</div>
-    </div>`;
-    $('#video-search-input')?.addEventListener('input', async event => {
-      const query = event.target.value.trim();
-      const grid = $('#video-home-grid');
-      if (!grid) return;
-      if (!query) { grid.innerHTML = videos.map(videoCardHTML).join(''); return; }
-      try {
-        const results = await api('/videos?q=' + encodeURIComponent(query));
-        grid.innerHTML = results.length ? results.map(videoCardHTML).join('') : '<div class="empty-state" style="grid-column:1/-1"><i class="fas fa-search"></i><p>Video bulunamadı.</p></div>';
-      } catch { grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><p>Arama yapılamadı.</p></div>'; }
+    </div>
+  </article>`;
+}
+
+const YT_SORTS = [
+  { key: '', label: 'Önerilen' },
+  { key: 'latest', label: 'Yeni' },
+  { key: 'popular', label: 'Popüler' },
+  { key: 'liked', label: 'En beğenilen' },
+  { key: 'oldest', label: 'En eski' }
+];
+
+async function renderVideoList(app) {
+  document.title = 'Video – ' + siteName;
+  updatePageMeta('Video – ' + siteName, 'CigCig video akışını keşfet.', '');
+  app.innerHTML = `<div class="container page yt-page">
+    <div class="yt-topbar">
+      <label class="yt-search">
+        <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+        <input id="video-search-input" type="search" placeholder="Videolarda ara..." autocomplete="off" aria-label="Videolarda ara" />
+      </label>
+      ${currentUser && window.cigStudioEnabled !== false
+        ? '<a class="yt-studio-link" href="/cigstudio" data-link><span class="cigstudio-mark"><i class="fas fa-clapperboard"></i></span><span>CigStudio</span></a>'
+        : ''}
+    </div>
+    <div class="yt-chips" id="yt-chips" role="tablist">
+      ${YT_SORTS.map((item, index) => `<button type="button" class="yt-chip${index === 0 ? ' is-active' : ''}" data-sort="${item.key}" role="tab" aria-selected="${index === 0}">${item.label}</button>`).join('')}
+    </div>
+    <div id="video-home-grid" class="yt-grid"><div class="loading-center" style="grid-column:1/-1"><div class="spinner"></div></div></div>
+  </div>`;
+
+  const grid = document.getElementById('video-home-grid');
+  const notInterested = (() => {
+    try { return JSON.parse(localStorage.getItem('cigcig_video_not_interested') || '[]'); }
+    catch { return []; }
+  })();
+
+  let activeSort = '';
+  let searchTerm = '';
+
+  const emptyHTML = message =>
+    `<div class="yt-empty"><span class="yt-empty-icon"><i class="fas fa-video"></i></span><strong>${escHtml(message)}</strong></div>`;
+
+  const load = async () => {
+    if (!grid?.isConnected) return;
+    grid.innerHTML = '<div class="loading-center" style="grid-column:1/-1"><div class="spinner"></div></div>';
+    try {
+      const params = new URLSearchParams();
+      if (searchTerm) params.set('q', searchTerm);
+      if (activeSort) params.set('sort', activeSort);
+      const list = await api('/videos' + (params.toString() ? `?${params}` : ''));
+      if (!grid.isConnected) return;
+      const videos = (Array.isArray(list) ? list : []).filter(video => !notInterested.includes(String(video.slug)));
+      grid.innerHTML = videos.length
+        ? videos.map(ytVideoCardHTML).join('')
+        : emptyHTML(searchTerm ? 'Bu aramayla video bulunamadı.' : 'Henüz video yok.');
+    } catch {
+      if (grid?.isConnected) grid.innerHTML = emptyHTML('Videolar yüklenemedi.');
+    }
+  };
+
+  let searchTimer = 0;
+  document.getElementById('video-search-input')?.addEventListener('input', event => {
+    const value = event.target.value.trim();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (value === searchTerm) return;
+      searchTerm = value;
+      load();
+    }, 280);
+  });
+
+  document.getElementById('yt-chips')?.addEventListener('click', event => {
+    const chip = event.target.closest('.yt-chip');
+    if (!chip || chip.classList.contains('is-active')) return;
+    document.querySelectorAll('.yt-chip').forEach(item => {
+      const on = item === chip;
+      item.classList.toggle('is-active', on);
+      item.setAttribute('aria-selected', String(on));
     });
-  } catch {}
+    activeSort = chip.dataset.sort || '';
+    load();
+  });
+
+  load();
+}
+
+// ===== CigStudio ==========================================================
+// Uzun videolarin yonetildigi alan. Logo adminden gelir; konulmadiysa
+// Font Awesome klaket simgesi kullanilir.
+function cigStudioLogoHTML(size = 'md') {
+  const url = window.cigStudioLogoUrl;
+  return url
+    ? `<span class="cigstudio-mark is-${size} has-image"><img src="${escHtml(url)}" alt="CigStudio" /></span>`
+    : `<span class="cigstudio-mark is-${size}"><i class="fas fa-clapperboard" aria-hidden="true"></i></span>`;
+}
+
+function applyCigStudioChrome() {
+  const enabled = window.cigStudioEnabled !== false;
+  const show = !!currentUser && enabled;
+  const navItem = document.getElementById('nav-cigstudio');
+  const menuItem = document.getElementById('dropdown-cigstudio');
+  [navItem, menuItem].forEach(item => { if (item) item.hidden = !show; });
+  if (!window.cigStudioLogoUrl) return;
+  // Admin logo koyduysa menudeki simgeler de onunla degisir.
+  document.querySelectorAll('.cigstudio-mark').forEach(mark => {
+    if (mark.querySelector('img')) return;
+    mark.classList.add('has-image');
+    mark.innerHTML = `<img src="${escHtml(window.cigStudioLogoUrl)}" alt="" />`;
+  });
+}
+
+const STUDIO_VISIBILITY_LABELS = {
+  public: { label: 'Herkese açık', icon: 'earth-americas' },
+  unlisted: { label: 'Bağlantı ile', icon: 'link' },
+  private: { label: 'Gizli', icon: 'lock' }
+};
+
+function studioDurationLabel(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (!total) return '';
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const pad = value => String(value).padStart(2, '0');
+  return h ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
+
+function studioVideoRowHTML(video) {
+  const visibility = STUDIO_VISIBILITY_LABELS[video.visibility] || STUDIO_VISIBILITY_LABELS.public;
+  const suspended = Number(video.is_suspended) === 1;
+  const adminSuspended = video.admin_suspended === true;
+  const duration = studioDurationLabel(video.duration_seconds);
+  return `<article class="studio-row${suspended || adminSuspended ? ' is-suspended' : ''}" data-slug="${escHtml(video.slug)}">
+    <a class="studio-row-thumb" href="/video/${encodeURIComponent(video.slug)}" data-link>
+      ${video.thumbnail_url
+        ? `<img src="${escHtml(video.thumbnail_url)}" alt="" loading="lazy" />`
+        : '<span class="studio-thumb-empty"><i class="fas fa-video"></i></span>'}
+      ${duration ? `<span class="studio-row-duration">${escHtml(duration)}</span>` : ''}
+    </a>
+    <div class="studio-row-main">
+      <a class="studio-row-title" href="/video/${encodeURIComponent(video.slug)}" data-link title="${escHtml(video.title)}">${escHtml(video.title)}</a>
+      <p class="studio-row-desc">${escHtml((video.description || '').slice(0, 120) || 'Açıklama eklenmemiş')}</p>
+      ${adminSuspended ? '<span class="studio-flag is-admin"><i class="fas fa-triangle-exclamation"></i> Yönetim tarafından askıya alındı</span>' : ''}
+      ${suspended && !adminSuspended ? `<span class="studio-flag"><i class="fas fa-pause"></i> Yayından kaldırdın${video.suspended_reason ? ' · ' + escHtml(video.suspended_reason) : ''}</span>` : ''}
+    </div>
+    <div class="studio-row-cell studio-row-visibility">
+      <span class="studio-cell-label">Görünürlük</span>
+      <select class="studio-visibility-select" data-slug="${escHtml(video.slug)}" ${adminSuspended ? 'disabled' : ''}>
+        ${Object.entries(STUDIO_VISIBILITY_LABELS).map(([value, info]) =>
+          `<option value="${value}" ${video.visibility === value ? 'selected' : ''}>${info.label}</option>`).join('')}
+      </select>
+    </div>
+    <div class="studio-row-cell"><span class="studio-cell-label">Tarih</span><b>${escHtml(new Date(video.created_at).toLocaleDateString('tr-TR'))}</b></div>
+    <div class="studio-row-cell"><span class="studio-cell-label">İzlenme</span><b>${Number(video.views) || 0}</b></div>
+    <div class="studio-row-cell"><span class="studio-cell-label">Beğeni</span><b>${Number(video.like_count) || 0}</b></div>
+    <div class="studio-row-cell"><span class="studio-cell-label">Yorum</span><b>${Number(video.comment_count) || 0}</b></div>
+    <div class="studio-row-actions">
+      <button type="button" class="studio-icon-btn" data-studio-edit="${escHtml(video.slug)}" title="Düzenle"><i class="fas fa-pen"></i></button>
+      <button type="button" class="studio-icon-btn${suspended ? ' is-on' : ''}" data-studio-suspend="${escHtml(video.slug)}" data-suspended="${suspended ? 1 : 0}" title="${suspended ? 'Yeniden yayınla' : 'Yayından kaldır'}" ${adminSuspended ? 'disabled' : ''}><i class="fas fa-${suspended ? 'play' : 'pause'}"></i></button>
+      <a class="studio-icon-btn" href="/video/${encodeURIComponent(video.slug)}" data-link title="Videoyu aç"><i class="fas fa-arrow-up-right-from-square"></i></a>
+      <button type="button" class="studio-icon-btn is-danger" data-studio-delete="${escHtml(video.slug)}" title="Sil"><i class="fas fa-trash"></i></button>
+    </div>
+  </article>`;
+}
+
+async function renderCigStudio(app) {
+  if (!currentUser) { navigate('/giris'); return; }
+  if (window.cigStudioEnabled === false) {
+    app.innerHTML = '<div class="container page"><div class="empty-state"><i class="fas fa-clapperboard"></i><p>CigStudio şu anda kapalı.</p></div></div>';
+    return;
+  }
+  document.title = 'CigStudio – ' + siteName;
+  app.innerHTML = `<div class="container page studio-page">
+    <header class="studio-header">
+      ${cigStudioLogoHTML('lg')}
+      <div class="studio-header-copy">
+        <h1>CigStudio</h1>
+        <p>Videolarını yönet, görünürlüğünü değiştir, performansını takip et.</p>
+      </div>
+      <button type="button" class="btn btn-primary studio-upload" id="studio-upload"><i class="fas fa-upload"></i><span>Video yükle</span></button>
+    </header>
+    <div class="studio-summary" id="studio-summary"></div>
+    <div class="studio-toolbar">
+      <label class="studio-search">
+        <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+        <input type="search" id="studio-search" placeholder="Videolarında ara..." maxlength="80" autocomplete="off" aria-label="Videolarında ara" />
+      </label>
+      <select id="studio-filter" aria-label="Süzgeç">
+        <option value="all">Tüm videolar</option>
+        <option value="public">Herkese açık</option>
+        <option value="unlisted">Bağlantı ile</option>
+        <option value="private">Gizli</option>
+        <option value="suspended">Yayından kaldırılanlar</option>
+      </select>
+      <select id="studio-sort" aria-label="Sıralama">
+        <option value="new">En yeni</option>
+        <option value="old">En eski</option>
+        <option value="views">En çok izlenen</option>
+        <option value="likes">En çok beğenilen</option>
+      </select>
+    </div>
+    <div class="studio-table-head">
+      <span>Video</span><span>Görünürlük</span><span>Tarih</span><span>İzlenme</span><span>Beğeni</span><span>Yorum</span><span></span>
+    </div>
+    <div id="studio-list"><div class="loading-center"><div class="spinner"></div></div></div>
+  </div>`;
+
+  document.getElementById('studio-upload')?.addEventListener('click', () => showNewVideoModal());
+
+  let videos = [];
+  const listEl = document.getElementById('studio-list');
+
+  const draw = () => {
+    if (!listEl?.isConnected) return;
+    const term = String(document.getElementById('studio-search')?.value || '').trim().toLocaleLowerCase('tr-TR');
+    const filter = String(document.getElementById('studio-filter')?.value || 'all');
+    const sort = String(document.getElementById('studio-sort')?.value || 'new');
+    let list = videos.filter(video => {
+      if (filter === 'suspended' && Number(video.is_suspended) !== 1) return false;
+      if (['public', 'unlisted', 'private'].includes(filter) && video.visibility !== filter) return false;
+      if (!term) return true;
+      return `${video.title} ${video.description || ''}`.toLocaleLowerCase('tr-TR').includes(term);
+    });
+    const byDate = (a, b) => new Date(b.created_at) - new Date(a.created_at);
+    if (sort === 'old') list = [...list].sort((a, b) => -byDate(a, b));
+    else if (sort === 'views') list = [...list].sort((a, b) => (Number(b.views) || 0) - (Number(a.views) || 0));
+    else if (sort === 'likes') list = [...list].sort((a, b) => (Number(b.like_count) || 0) - (Number(a.like_count) || 0));
+    else list = [...list].sort(byDate);
+
+    listEl.innerHTML = list.length
+      ? list.map(studioVideoRowHTML).join('')
+      : `<div class="studio-empty"><span class="studio-empty-icon"><i class="fas fa-video"></i></span>
+           <strong>${videos.length ? 'Bu süzgeçle video yok' : 'Henüz video yüklemedin'}</strong>
+           <span>${videos.length ? 'Arama veya süzgeci değiştirmeyi dene.' : 'İlk videonu yükleyince burada yönetebilirsin.'}</span></div>`;
+  };
+
+  const load = async () => {
+    try {
+      const [list, summary] = await Promise.all([
+        api('/studio/videos'),
+        api('/studio/summary').catch(() => null)
+      ]);
+      if (!listEl?.isConnected) return;
+      videos = Array.isArray(list) ? list : [];
+      const summaryEl = document.getElementById('studio-summary');
+      if (summaryEl && summary) {
+        const card = (icon, value, label, tone = '') =>
+          `<div class="studio-stat${tone}"><span class="studio-stat-icon"><i class="fas fa-${icon}"></i></span>
+            <b>${value}</b><small>${label}</small></div>`;
+        summaryEl.innerHTML = card('video', Number(summary.video_count) || 0, 'video')
+          + card('eye', Number(summary.total_views) || 0, 'izlenme')
+          + card('thumbs-up', Number(summary.total_likes) || 0, 'beğeni')
+          + card('comment', Number(summary.total_comments) || 0, 'yorum')
+          + card('users', Number(summary.follower_count) || 0, 'takipçi')
+          + (Number(summary.suspended_count) ? card('pause', summary.suspended_count, 'yayından kaldırılan', ' is-warn') : '');
+      }
+      draw();
+    } catch (error) {
+      if (listEl) listEl.innerHTML = `<div class="studio-empty"><strong>Videolar yüklenemedi</strong><span>${escHtml(error.message || '')}</span></div>`;
+    }
+  };
+
+  let searchTimer = 0;
+  document.getElementById('studio-search')?.addEventListener('input', () => {
+    clearTimeout(searchTimer); searchTimer = setTimeout(draw, 200);
+  });
+  document.getElementById('studio-filter')?.addEventListener('change', draw);
+  document.getElementById('studio-sort')?.addEventListener('change', draw);
+
+  const patchVideo = async (slug, payload) => {
+    const result = await api(`/studio/videos/${encodeURIComponent(slug)}`, {
+      method: 'PATCH', body: JSON.stringify(payload)
+    });
+    const index = videos.findIndex(video => video.slug === slug);
+    if (index >= 0) videos[index] = { ...videos[index], ...result.video };
+    return result;
+  };
+
+  listEl?.addEventListener('change', async event => {
+    const select = event.target.closest('.studio-visibility-select');
+    if (!select) return;
+    const previous = videos.find(video => video.slug === select.dataset.slug)?.visibility;
+    try {
+      await patchVideo(select.dataset.slug, { visibility: select.value });
+      toast('Görünürlük güncellendi');
+      draw();
+    } catch (error) {
+      toast(error.message || 'Görünürlük değiştirilemedi.', 'error');
+      if (previous) select.value = previous;
+    }
+  });
+
+  listEl?.addEventListener('click', async event => {
+    const suspendButton = event.target.closest('[data-studio-suspend]');
+    if (suspendButton) {
+      const willSuspend = suspendButton.dataset.suspended !== '1';
+      if (willSuspend && !await CigCigDialogs.confirm('Video yayından kaldırılsın mı? Sadece sen görebileceksin, silinmez.')) return;
+      try {
+        await patchVideo(suspendButton.dataset.studioSuspend, { is_suspended: willSuspend });
+        toast(willSuspend ? 'Video yayından kaldırıldı' : 'Video yeniden yayında');
+        draw();
+      } catch (error) { toast(error.message || 'İşlem başarısız.', 'error'); }
+      return;
+    }
+    const editButton = event.target.closest('[data-studio-edit]');
+    if (editButton) {
+      const video = videos.find(item => item.slug === editButton.dataset.studioEdit);
+      if (video) showStudioEditModal(video, patchVideo, draw);
+      return;
+    }
+    const deleteButton = event.target.closest('[data-studio-delete]');
+    if (deleteButton) {
+      if (!await CigCigDialogs.confirm('Video kalıcı olarak silinsin mi? Bu işlem geri alınamaz.')) return;
+      try {
+        await api('/video/' + encodeURIComponent(deleteButton.dataset.studioDelete), { method: 'DELETE' });
+        videos = videos.filter(video => video.slug !== deleteButton.dataset.studioDelete);
+        toast('Video silindi');
+        draw();
+      } catch (error) { toast(error.message || 'Video silinemedi.', 'error'); }
+    }
+  });
+
+  load();
+}
+
+function showStudioEditModal(video, patchVideo, onSaved) {
+  showModal('Videoyu düzenle', `
+    <div class="form-group"><label>Başlık</label>
+      <input type="text" id="studio-edit-title" maxlength="200" value="${escHtml(video.title)}" /></div>
+    <div class="form-group"><label>Açıklama</label>
+      <textarea id="studio-edit-desc" rows="5" maxlength="5000">${escHtml(video.description || '')}</textarea></div>
+    <div class="form-group"><label>Görünürlük</label>
+      <select id="studio-edit-visibility">
+        ${Object.entries(STUDIO_VISIBILITY_LABELS).map(([value, info]) =>
+          `<option value="${value}" ${video.visibility === value ? 'selected' : ''}>${info.label}</option>`).join('')}
+      </select></div>
+    <label class="studio-switch-row"><input type="checkbox" id="studio-edit-comments" ${Number(video.allow_comments) !== 0 ? 'checked' : ''} /> <span>Yorumlara izin ver</span></label>
+    <label class="studio-switch-row"><input type="checkbox" id="studio-edit-likes" ${Number(video.show_likes) !== 0 ? 'checked' : ''} /> <span>Beğeni sayısını göster</span></label>
+    <div class="studio-modal-actions">
+      <button type="button" class="btn btn-outline" id="studio-edit-cancel">Vazgeç</button>
+      <button type="button" class="btn btn-primary" id="studio-edit-save">Kaydet</button>
+    </div>`);
+  document.getElementById('studio-edit-cancel')?.addEventListener('click', hideModal);
+  document.getElementById('studio-edit-save')?.addEventListener('click', async () => {
+    const title = document.getElementById('studio-edit-title').value.trim();
+    if (!title) { toast('Başlık boş olamaz', 'error'); return; }
+    try {
+      await patchVideo(video.slug, {
+        title,
+        description: document.getElementById('studio-edit-desc').value,
+        visibility: document.getElementById('studio-edit-visibility').value,
+        allow_comments: document.getElementById('studio-edit-comments').checked,
+        show_likes: document.getElementById('studio-edit-likes').checked
+      });
+      hideModal();
+      toast('Video güncellendi');
+      onSaved?.();
+    } catch (error) { toast(error.message || 'Kaydedilemedi.', 'error'); }
+  });
 }
 
 async function renderVideoDetail(app, slug) {
@@ -12506,43 +12879,134 @@ async function renderVideoDetail(app, slug) {
   }
   const descriptionText = video.description && video.description.trim() ? video.description.trim() : (videoSettings.emptyDescriptionText || 'Bu videoya bir açıklama eklenmemiş.');
   const formattedDescription = contentTextHTML(descriptionText);
-  app.innerHTML = `<div class="container page">
-    <div class="video-page-layout">
-      <div class="video-main-column">
-        <div class="video-player-card">
-          <div class="video-player-shell">
-            <video controls preload="none" playsinline class="video-player" poster="${escHtml(video.banner_image || '')}" id="video-player-el">
-              <source src="${escHtml(getVideoPlaybackUrl(video.video_url))}" />
-            </video>
-            <div class="video-ad-overlay hidden" id="video-ad-overlay"></div>
+  // YouTube duzeni: oynatici, baslik, kanal satiri, aksiyonlar, aciklama ve
+  // yorumlar ana sutunda; oneriler sagda. Eskiden yorumlar solda, baslik ve
+  // aksiyonlar sagdaki dar panelde kaliyordu.
+  const watchCount = value => {
+    const number = Number(value) || 0;
+    if (number >= 1000000) return (number / 1000000).toFixed(number % 1000000 === 0 ? 0 : 1).replace('.', ',') + ' Mn';
+    if (number >= 1000) return (number / 1000).toFixed(number % 1000 === 0 ? 0 : 1).replace('.', ',') + ' B';
+    return String(number);
+  };
+  const watchAgo = value => {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    const days = Math.floor((Date.now() - date.getTime()) / 86400000);
+    if (days <= 0) return 'bugün';
+    if (days === 1) return 'dün';
+    if (days < 30) return `${days} gün önce`;
+    if (days < 365) return `${Math.floor(days / 30)} ay önce`;
+    return `${Math.floor(days / 365)} yıl önce`;
+  };
+  const showLikes = Number(video.show_likes) !== 0;
+  const allowComments = Number(video.allow_comments) !== 0;
+
+  app.innerHTML = `<div class="container page watch-page">
+    <div class="watch-layout">
+      <div class="watch-main">
+        <div class="watch-player">
+          <video controls preload="none" playsinline class="video-player" poster="${escHtml(video.banner_image || '')}" id="video-player-el">
+            <source src="${escHtml(getVideoPlaybackUrl(video.video_url))}" />
+          </video>
+          <div class="video-ad-overlay hidden" id="video-ad-overlay"></div>
+        </div>
+
+        <h1 class="watch-title">${escHtml(video.title)}</h1>
+
+        <div class="watch-owner-bar">
+          <a href="${profileRoute(video.username)}" data-link class="watch-channel">
+            ${avatarImg(video, 'watch-channel-avatar')}
+            <span class="watch-channel-copy">
+              <b>${userDisplayName(video)}</b>
+              <small>${watchCount(video.follower_count || 0)} takipçi</small>
+            </span>
+          </a>
+          ${currentUser && currentUser.username !== video.username && !followBlocked ? (followState
+            ? '<button class="watch-follow is-following" id="follow-btn"><i class="fas fa-check"></i> Takip ediliyor</button>'
+            : `<button class="watch-follow" id="follow-btn">${followPending ? 'İstek gönderildi' : 'Takip et'}</button>`) : ''}
+
+          <div class="watch-actions">
+            <div class="watch-pill">
+              <button type="button" class="watch-pill-btn${liked ? ' is-on' : ''}" id="video-like-btn" title="Beğen">
+                <i class="fas fa-thumbs-up"></i>${showLikes ? `<span id="video-like-count">${watchCount(video.like_count || 0)}</span>` : '<span id="video-like-count" hidden></span>'}
+              </button>
+              <span class="watch-pill-divider" aria-hidden="true"></span>
+              <button type="button" class="watch-pill-btn" id="video-dislike-btn" title="Beğenme"><i class="fas fa-thumbs-down"></i></button>
+            </div>
+            <button type="button" class="watch-action" id="video-copy-btn"><i class="fas fa-share"></i><span>Paylaş</span></button>
+            ${currentUser ? '<button type="button" class="watch-action" id="video-share-btn"><i class="fas fa-paper-plane"></i><span>İlet</span></button>' : ''}
+            <button type="button" class="watch-action${saved ? ' is-on' : ''}" id="video-save-btn"><i class="fas fa-bookmark"></i><span>${saved ? 'Kaydedildi' : 'Kaydet'}</span></button>
+            ${isOwner ? '<button type="button" class="watch-action" id="video-edit-btn"><i class="fas fa-pen"></i><span>Düzenle</span></button>' : ''}
+            ${isOwner ? '<a class="watch-action" href="/cigstudio" data-link><span class="cigstudio-mark"><i class="fas fa-clapperboard"></i></span><span>CigStudio</span></a>' : ''}
+            ${isOwner ? '<button type="button" class="watch-action is-danger" id="video-delete-btn"><i class="fas fa-trash"></i><span>Sil</span></button>' : ''}
           </div>
         </div>
-        <div class="video-comments-card">
-          <div class="comments-title"><i class="fas fa-comments"></i> Yorumlar (${comments.length})</div>
-          ${currentUser ? `<div class="comment-form"><textarea id="video-comment-input" placeholder="Yorum yaz..."></textarea><button type="button" class="comment-gif-btn" data-gif-input="#video-comment-input" data-gif-submit="#video-comment-submit" title="GIF ara ve gönder" aria-label="GIF ara ve gönder">GIF</button><button class="btn btn-primary btn-sm" id="video-comment-submit"><i class="fas fa-paper-plane"></i></button></div>` : '<div class="empty-state"><i class="fas fa-sign-in-alt"></i><p>Yorum yapmak için giriş yapın.</p></div>'}
+
+        <div class="watch-description" id="watch-description">
+          <div class="watch-description-meta">
+            <b>${watchCount(video.views || 0)} görüntüleme</b>
+            <span>${escHtml(watchAgo(video.created_at))}</span>
+          </div>
+          <div class="watch-description-text" id="video-description-text">${formattedDescription}</div>
+          <button type="button" class="watch-description-toggle" id="watch-description-toggle">Daha fazla göster</button>
+        </div>
+
+        <section class="watch-comments">
+          <div class="watch-comments-head">
+            <h2>${comments.length} Yorum</h2>
+          </div>
+          ${allowComments
+            ? (currentUser
+              ? `<div class="watch-comment-form">
+                  ${avatarImg(currentUser, 'watch-comment-avatar')}
+                  <div class="watch-comment-input">
+                    <textarea id="video-comment-input" rows="1" placeholder="Yorum ekle..."></textarea>
+                    <div class="watch-comment-actions">
+                      <button type="button" class="comment-gif-btn" data-gif-input="#video-comment-input" data-gif-submit="#video-comment-submit" title="GIF ara ve gönder" aria-label="GIF ara ve gönder">GIF</button>
+                      <button class="btn btn-primary btn-sm" id="video-comment-submit">Yorum yap</button>
+                    </div>
+                  </div>
+                </div>`
+              : '<div class="watch-comment-login"><i class="fas fa-right-to-bracket"></i> Yorum yapmak için giriş yap.</div>')
+            : '<div class="watch-comment-login"><i class="fas fa-comment-slash"></i> Bu videoda yorumlar kapalı.</div>'}
           <div id="video-comments-list">${comments.map(c => renderVideoComment(c, isOwner)).join('')}</div>
-        </div>
+        </section>
       </div>
-      <aside class="video-side-panel">
-        <div class="video-meta-block">
-          <div class="video-title">${escHtml(video.title)}</div>
-          <div class="video-author-row">
-            <a href="${profileRoute(video.username)}" data-link class="video-author-link">${avatarImg(video, 'avatar-sm')} ${userDisplayName(video)}</a>
-            ${currentUser && currentUser.username !== video.username && !followBlocked ? (followState
-              ? '<span class="profile-follow-status"><i class="fas fa-check"></i> Takip edildi</span>'
-              : `<button class="btn btn-outline btn-sm" id="follow-btn">${followPending ? 'İstek gönderildi' : 'Takip et'}</button>`) : ''}
-          </div>
-          <div class="video-stats-row"><span><i class="fas fa-eye"></i> ${video.views || 0} izlenme</span><span><i class="fas fa-heart"></i> <span id="video-like-count">${video.like_count || 0}</span></span><span><i class="fas fa-comment"></i> ${comments.length}</span></div>
-          <div class="video-actions"><button class="btn btn-outline btn-sm" id="video-like-btn"><i class="fas fa-thumbs-up"></i> Beğen</button><button class="btn btn-outline btn-sm" id="video-dislike-btn"><i class="fas fa-thumbs-down"></i> Beğenme</button><button class="btn btn-outline btn-sm" id="video-copy-btn"><i class="fas fa-share-nodes"></i> Paylaş</button><button class="btn btn-outline btn-sm" id="video-save-btn"><i class="fas fa-bookmark"></i> ${saved ? 'Kaydedildi' : 'Kaydet'}</button>${currentUser ? `<button class="btn btn-outline btn-sm" id="video-share-btn"><i class="fas fa-paper-plane"></i> İlet</button>` : ''}${isOwner ? `<button class="btn btn-outline btn-sm" id="video-edit-btn"><i class="fas fa-edit"></i> Düzenle</button>` : ''}${isOwner ? `<button class="btn btn-danger btn-sm" id="video-delete-btn"><i class="fas fa-trash"></i> Sil</button>` : ''}</div>
-          <div class="video-description-card">
-            <div class="video-description-title">Açıklama</div>
-            <div class="video-description-text" id="video-description-text">${formattedDescription}</div>
-          </div>
+
+      <aside class="watch-side">
+        <div class="watch-side-head">Sonraki videolar</div>
+        <div class="watch-side-list">
+          ${recommendedVideos.length
+            ? recommendedVideos.map(item => `<a class="watch-side-item" href="/video/${encodeURIComponent(item.slug)}" data-link>
+                <span class="watch-side-thumb">
+                  ${item.banner_image ? `<img src="${escHtml(item.banner_image)}" alt="" loading="lazy" />` : '<span class="watch-side-thumb-empty"><i class="fas fa-video"></i></span>'}
+                  ${item.duration_seconds ? `<span class="watch-side-duration">${escHtml(studioDurationLabel(item.duration_seconds))}</span>` : ''}
+                </span>
+                <span class="watch-side-copy">
+                  <b>${escHtml(item.title)}</b>
+                  <small>${escHtml(item.nickname || item.username || '')}</small>
+                  <small>${watchCount(item.views || 0)} görüntüleme · ${escHtml(watchAgo(item.created_at))}</small>
+                </span>
+              </a>`).join('')
+            : '<div class="watch-side-empty">Henüz öneri yok.</div>'}
         </div>
-        <section class="video-recommended-panel"><div class="video-recommended-title"><i class="fas fa-list"></i> Önerilen videolar</div><div class="video-recommended-list">${recommendedVideos.length ? recommendedVideos.map(videoCardHTML).join('') : '<div class="empty-state"><p>Henüz öneri yok.</p></div>'}</div></section>
       </aside>
     </div>
   </div>`;
+
+  // Aciklama varsayilan olarak kisa durur, uzunsa "daha fazla" ile acilir.
+  const descriptionBox = document.getElementById('watch-description');
+  const descriptionToggle = document.getElementById('watch-description-toggle');
+  const descriptionBody = document.getElementById('video-description-text');
+  if (descriptionBox && descriptionToggle && descriptionBody) {
+    const needsToggle = descriptionBody.scrollHeight > 68;
+    descriptionToggle.hidden = !needsToggle;
+    if (needsToggle) descriptionBox.classList.add('is-clamped');
+    descriptionToggle.addEventListener('click', () => {
+      const clamped = descriptionBox.classList.toggle('is-clamped');
+      descriptionToggle.textContent = clamped ? 'Daha fazla göster' : 'Daha az göster';
+    });
+  }
 
   $('#video-like-btn')?.addEventListener('click', async () => {
     if (!currentUser) { navigate('/giris'); return; }
@@ -16713,6 +17177,10 @@ async function init() {
     // Acik tema yalnizca yonetim panelinden aciksa var olur: kapaliyken
     // ne stil dosyasi yuklenir ne de ayarlarda secenek gorunur.
     window.lightThemeEnabled = ps.light_theme_enabled === '1';
+    // CigStudio: logo adminden gelir, konulmadiysa simge kullanilir.
+    window.cigStudioLogoUrl = ps.cigstudio_logo_url || '';
+    window.cigStudioEnabled = ps.cigstudio_enabled !== '0';
+    applyCigStudioChrome();
     window.CigCigTheme?.configure({ ...ps, device_theme_enabled: '0' });
     applyDefaultAvatar(ps.default_avatar_url);
     applyDefaultAvatarSize(ps.default_avatar_size);
@@ -23494,7 +23962,18 @@ function syncListeningAudio() {
       startAt: serverPosition
     });
     listeningInternalOpen = false;
-    if (currentAudio) currentAudio.dataset.listeningTrackId = String(track.id);
+    if (currentAudio) {
+      currentAudio.dataset.listeningTrackId = String(track.id);
+      // Parca bitince sira kendiliginden ilerlesin. Haberi yalnizca oda
+      // sahibi verir, yoksa herkes ayni anda ilerletmeye calisirdi.
+      currentAudio.addEventListener('ended', () => {
+        if (!listeningRoom?.isOwner) return;
+        if (String(currentListeningTrack()?.id) !== String(track.id)) return;
+        api(`/listening-rooms/${listeningRoom.public_id}/control`, {
+          method: 'POST', body: JSON.stringify({ action: 'skip' })
+        }).then(() => refreshListeningRoom()).catch(() => { /* bir sonraki nabiz toparlar */ });
+      }, { once: true });
+    }
   }
   if (!currentAudio) return;
 
@@ -23538,7 +24017,19 @@ function syncListeningAudio() {
   }
 }
 
-async function createListeningRoomFromSong(song) {
+// Sarki su anda caliyorsa kac saniyesinde oldugunu dondurur. Ortak dinleyis
+// bu noktadan devam eder; eskiden her zaman bastan sariyordu.
+function livePlaybackPosition(song) {
+  if (!currentAudio || !song?.slug || currentSlug !== song.slug) return 0;
+  const position = Number(currentAudio.currentTime);
+  if (!Number.isFinite(position) || position < 1) return 0;
+  const duration = Number(currentAudio.duration);
+  // Parcanin son 3 saniyesindeyse bastan baslamak daha dogru.
+  if (Number.isFinite(duration) && duration > 0 && position > duration - 3) return 0;
+  return Math.floor(position);
+}
+
+async function createListeningRoomFromSong(song, options = {}) {
   const songId = Number(song?.id);
   if (!Number.isSafeInteger(songId) || songId < 1 || !song?.audio_url) {
     toast('Bu şarkı ortak dinleyişte kullanılamıyor.', 'error');
@@ -23546,7 +24037,12 @@ async function createListeningRoomFromSong(song) {
   }
   let createdRoom = null;
   try {
-    const room = await api('/listening-rooms', { method: 'POST', body: JSON.stringify({ title: `${song.title || 'Şarkı'} ortak dinleyişi`, song_id: songId }) });
+    const room = await api('/listening-rooms', { method: 'POST', body: JSON.stringify({
+      title: `${song.title || 'Şarkı'} ortak dinleyişi`,
+      song_id: songId,
+      position_seconds: livePlaybackPosition(song),
+      playlist_id: options.playlistId || null
+    }) });
     createdRoom = room;
     listeningRoom = { ...room, isMember: true, isOwner: true };
     await refreshListeningRoom();
@@ -23561,7 +24057,7 @@ async function createListeningRoomFromSong(song) {
   }
 }
 
-async function createListeningRoomFromQueue(queue) {
+async function createListeningRoomFromQueue(queue, options = {}) {
   const validQueue = Array.isArray(queue) ? queue.filter(song => song && Number.isSafeInteger(Number(song?.id))) : [];
   const firstSong = validQueue[0];
   if (!firstSong) {
@@ -23569,7 +24065,12 @@ async function createListeningRoomFromQueue(queue) {
     return;
   }
   try {
-    const room = await api('/listening-rooms', { method: 'POST', body: JSON.stringify({ title: 'Ortak playlist dinleyişi', song_id: Number(firstSong.id) }) });
+    const room = await api('/listening-rooms', { method: 'POST', body: JSON.stringify({
+      title: options.title || 'Ortak playlist dinleyişi',
+      song_id: Number(firstSong.id),
+      position_seconds: livePlaybackPosition(firstSong),
+      playlist_id: options.playlistId || null
+    }) });
     listeningRoom = { ...room, isMember: true, isOwner: true };
     const remainingIds = validQueue.slice(1).map(song => Number(song.id)).filter(Number.isSafeInteger);
     if (remainingIds.length) await api(`/listening-rooms/${room.public_id}/tracks/bulk`, { method: 'POST', body: JSON.stringify({ song_ids: remainingIds }) });
@@ -23746,6 +24247,7 @@ function renderListeningRoomView(app, quiet = false) {
                 <i class="fas fa-${track?.state === 'playing' ? 'pause' : 'play'}"></i>
               </button>
               <button class="lr-control" data-room-action="skip" title="Sıradakini çal"><i class="fas fa-forward-step"></i></button>
+              <button class="lr-control lr-auto${Number(listeningRoom.auto_continue) === 0 ? '' : ' is-on'}" data-room-action="auto" title="${Number(listeningRoom.auto_continue) === 0 ? 'Otomatik devam kapalı' : (listeningRoom.source_playlist_id ? 'Sıra bitince playlistten devam ediyor' : 'Sıra bitince rastgele devam ediyor')}"><i class="fas fa-infinity"></i></button>
             ` : '<p class="lr-hint"><i class="fas fa-circle-info"></i> Çalma kontrolü yöneticide. Müziklerden şarkı seçip istek gönderebilirsin.</p>'}
           </div>
         </section>
@@ -23879,6 +24381,14 @@ function renderListeningRoomView(app, quiet = false) {
             });
             await refreshListeningRoom();
             syncListeningAudio();
+          } else if (action === 'auto' && listeningRoom.isOwner) {
+            const enabled = Number(listeningRoom.auto_continue) === 0;
+            await api(`/listening-rooms/${listeningRoom.public_id}/control`, {
+              method: 'POST', body: JSON.stringify({ action: 'auto-continue', enabled })
+            });
+            listeningRoom.auto_continue = enabled ? 1 : 0;
+            actionButton.classList.toggle('is-on', enabled);
+            toast(enabled ? 'Sıra bitince otomatik devam edecek' : 'Otomatik devam kapatıldı');
           } else if (action === 'skip' && listeningRoom.isOwner) {
             await api(`/listening-rooms/${listeningRoom.public_id}/control`, { method: 'POST', body: JSON.stringify({ action: 'skip' }) });
             await refreshListeningRoom();
@@ -29192,7 +29702,10 @@ async function renderPlaylistDetail(app, plId) {
       openMiniPlayer(songs[0].audio_url, songs[0].slug, songs[0], songs, 0);
     });
 
-    document.getElementById('pl-listen-together')?.addEventListener('click', () => createListeningRoomFromQueue(songs));
+    document.getElementById('pl-listen-together')?.addEventListener('click', () => createListeningRoomFromQueue(songs, {
+      playlistId: plId,
+      title: `${playlist.name || 'Playlist'} ortak dinleyişi`
+    }));
 
     document.getElementById('pl-copy-link')?.addEventListener('click', async e => {
       const copyButton = e.currentTarget;

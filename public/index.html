@@ -102,7 +102,7 @@
   <link rel="stylesheet" href="/style.css?v=20261217-playlist2" />
   <link rel="stylesheet" href="/dialogs.css?v=20261017-native-dialogs" />
   <link rel="stylesheet" href="/cigcig-pro.css?v=20261130-yt" />
-  <link rel="stylesheet" href="/cigcig-upgrade.css?v=20261218-engel" />
+  <link rel="stylesheet" href="/cigcig-upgrade.css?v=20261218-video" />
   <style>
     .badge-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 8px;border-radius:999px;font-size:0.85rem;color:#fff;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.06)}
     .user-icons{display:inline-flex;gap:6px;margin-left:8px}
@@ -128,6 +128,7 @@
           <a href="/arkadaslar" data-link class="nav-link"><i class="fas fa-user-friends"></i><span>Arkadaşlar</span></a>
           <a href="/rozetler" data-link class="nav-link"><i class="fas fa-award"></i><span>Rozetler</span></a>
           <a href="/mesajlar" data-link class="nav-link"><i class="fas fa-paper-plane"></i><span>Mesajlar</span></a>
+          <a href="/cigstudio" data-link class="nav-link nav-cigstudio" id="nav-cigstudio" hidden><span class="cigstudio-mark"><i class="fas fa-clapperboard"></i></span><span>CigStudio</span></a>
         </div>
         <div class="nav-link-group">
           <span class="nav-link-heading">CigCig</span>
@@ -200,6 +201,7 @@
             <a href="/rozetler" data-link id="dropdown-badges" class="dropdown-item"><i class="fas fa-award"></i> Rozetler</a>
             <a href="/admin" id="dropdown-admin" class="dropdown-item" hidden><i class="fas fa-screwdriver-wrench"></i> Yönetim Paneli</a>
             <a href="/video" data-link class="dropdown-item" id="dropdown-videos"><i class="fas fa-video"></i> Videolar</a>
+            <a href="/cigstudio" data-link class="dropdown-item" id="dropdown-cigstudio" hidden><span class="cigstudio-mark"><i class="fas fa-clapperboard"></i></span> CigStudio</a>
           <a href="/medyakesfet" data-link class="dropdown-item" id="dropdown-media-explore"><i class="fas fa-magnifying-glass"></i> Keşfet</a>
           <div class="dropdown-divider"></div>
             <button class="dropdown-item text-danger" id="logout-btn"><i class="fas fa-sign-out-alt"></i> Çıkış Yap</button>
@@ -307,7 +309,7 @@
   <script src="/voice-notes.js?v=1"></script>
   <script src="/calls.js?v=20261216-arama"></script>
   <script src="/stories.js?v=20261121"></script>
-  <script src="/app.js?v=20261218-engel"></script>
+  <script src="/app.js?v=20261218-video"></script>
 
   <script>
   // --- CigCig Badge & Icon Helpers (localStorage-based - lightweight port from Cambaz) ---

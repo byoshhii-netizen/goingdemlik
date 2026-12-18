@@ -1658,6 +1658,7 @@ function renderUsersTable(users) {
         <button class="btn btn-blue btn-xs perm-user-btn" data-id="${u.id}" title="Yetkiler"><i class="fas fa-shield"></i></button>
         <button class="btn btn-ad-panel btn-xs ad-panel-user-btn" data-id="${u.id}" title="Reklam Paneli"><i class="fas fa-bullhorn"></i>${u.ad_panel_count ? ` <span>${u.ad_panel_count}</span>` : ''}</button>
         <button class="btn btn-outline btn-xs restrict-user-btn" data-id="${u.id}" title="Kısıtlama"><i class="fas fa-user-lock"></i></button>
+        <button class="btn btn-outline btn-xs user-relations-btn" data-id="${u.id}" title="Engeller, hikâye gizledikleri ve yakın arkadaşlar"><i class="fas fa-user-group"></i></button>
         ${canBanUsers ? (u.banned
           ? `<button class="btn btn-green btn-xs unban-user-btn" data-id="${u.id}" title="Ban Kaldır"><i class="fas fa-unlock"></i></button>`
           : `<button class="btn btn-danger btn-xs ban-user-btn" data-id="${u.id}" title="Banla"><i class="fas fa-ban"></i></button>`) : ''}
@@ -1677,6 +1678,7 @@ function renderUsersTable(users) {
     const badges = e.target.closest('.user-badges-btn');
     const redTick = e.target.closest('.user-red-tick-btn');
     const adPanel = e.target.closest('.ad-panel-user-btn');
+    const relations = e.target.closest('.user-relations-btn');
     if (edit) { const u = users.find(x => x.id == edit.dataset.id); if (u) showEditUserModal(u); }
     if (ban) showBanModal(ban.dataset.id);
     if (unban) { if (!await CigCigDialogs.confirm('Ban kaldırılsın mı?')) return; try { await adminApi('/user/'+unban.dataset.id+'/unban',{method:'POST'}); toast('Ban kaldırıldı'); loadSection('users'); } catch(e){toast(e.message,'error');} }
@@ -1687,7 +1689,107 @@ function renderUsersTable(users) {
     if (badges) { const u = users.find(x => x.id == badges.dataset.id); if (u) openUserBadgesModal(u); }
     if (redTick) { const u = users.find(x => x.id == redTick.dataset.id); if (u) openRedTickModal(u); }
     if (adPanel) { const u = users.find(x => x.id == adPanel.dataset.id); if (u) showAdminAdPanelModal(u); }
+    if (relations) { const u = users.find(x => x.id == relations.dataset.id); if (u) openUserRelationsModal(u); }
   };
+}
+
+// Adminden kullanici iliskileri: engel listesi, hikaye gizledikleri ve
+// yakin arkadaslar. Engel kaldirilabilir, diger iki listeye ekleme/cikarma
+// yapilabilir, kisilerin profilleri yeni sekmede acilabilir.
+const ADMIN_RELATION_TABS = [
+  { key: 'blocks', kind: 'block', label: 'Engelledikleri', icon: 'user-slash', canAdd: false,
+    empty: 'Bu kullanıcı kimseyi engellememiş.' },
+  { key: 'blocked_by', kind: null, label: 'Onu engelleyenler', icon: 'ban', canAdd: false,
+    empty: 'Bu kullanıcıyı kimse engellememiş.' },
+  { key: 'story_hidden', kind: 'story-hidden', label: 'Hikâye gizledikleri', icon: 'eye-slash', canAdd: true,
+    empty: 'Hikâyeleri kimseden gizlenmemiş.' },
+  { key: 'close_friends', kind: 'close-friends', label: 'Yakın arkadaşlar', icon: 'star', canAdd: true,
+    empty: 'Yakın arkadaş listesi boş.' }
+];
+
+function admRelationPersonHTML(person, tab) {
+  const name = person.nickname || person.username;
+  const extra = tab.key === 'blocks' && Number(person.fake_profile) === 1
+    ? '<span class="badge badge-gray" title="Engellenen kişiye sahte profil gösteriliyor">Sahte profil</span>'
+    : '';
+  const deleted = Number(person.is_deleted) === 1
+    ? '<span class="badge badge-red">Silinmiş hesap</span>' : '';
+  return `<div class="adm-relation-row">
+    ${person.avatar && Number(person.avatar_removed) !== 1
+      ? `<img src="${escHtml(person.avatar)}" alt="" class="adm-relation-avatar" />`
+      : '<span class="adm-relation-avatar is-placeholder"><i class="fas fa-user"></i></span>'}
+    <span class="adm-relation-copy">
+      <b>${escHtml(name)}</b>
+      <small>@${escHtml(person.username)}${person.created_at ? ' · ' + new Date(person.created_at).toLocaleString('tr-TR') : ''}</small>
+    </span>
+    ${extra}${deleted}
+    <a class="btn btn-outline btn-xs" href="/profil/${encodeURIComponent(person.username)}" target="_blank" rel="noopener noreferrer" title="Profili yeni sekmede aç"><i class="fas fa-arrow-up-right-from-square"></i></a>
+    ${tab.kind ? `<button type="button" class="btn btn-danger btn-xs adm-relation-remove" data-kind="${tab.kind}" data-target="${person.id}" title="${tab.kind === 'block' ? 'Engeli kaldır' : 'Listeden çıkar'}"><i class="fas fa-${tab.kind === 'block' ? 'unlock' : 'xmark'}"></i></button>` : ''}
+  </div>`;
+}
+
+async function openUserRelationsModal(user) {
+  let data;
+  try { data = await adminApi(`/users/${user.id}/relations`); }
+  catch (error) { toast(error.message, 'error'); return; }
+
+  let activeKey = 'blocks';
+  const render = () => {
+    const tab = ADMIN_RELATION_TABS.find(item => item.key === activeKey);
+    const list = Array.isArray(data[activeKey]) ? data[activeKey] : [];
+    showModal(`@${escHtml(user.username)} · İlişkiler`, `
+      <div class="adm-relation-tabs">
+        ${ADMIN_RELATION_TABS.map(item => `<button type="button" class="adm-relation-tab${item.key === activeKey ? ' is-active' : ''}" data-rel-tab="${item.key}">
+          <i class="fas fa-${item.icon}"></i> ${item.label}
+          <span>${(data[item.key] || []).length}</span>
+        </button>`).join('')}
+      </div>
+      ${tab.canAdd ? `<div class="adm-relation-add">
+        <input type="text" id="adm-relation-username" placeholder="Eklenecek kullanıcı adı" maxlength="40" autocomplete="off" />
+        <button type="button" class="btn btn-primary btn-sm" id="adm-relation-add-btn"><i class="fas fa-plus"></i> Ekle</button>
+      </div>` : ''}
+      <div class="adm-relation-list">
+        ${list.length ? list.map(person => admRelationPersonHTML(person, tab)).join('')
+          : `<p class="adm-relation-empty">${tab.empty}</p>`}
+      </div>`);
+
+    document.querySelectorAll('[data-rel-tab]').forEach(button => {
+      button.addEventListener('click', () => { activeKey = button.dataset.relTab; render(); });
+    });
+
+    const refresh = async () => {
+      try { data = await adminApi(`/users/${user.id}/relations`); render(); }
+      catch (error) { toast(error.message, 'error'); }
+    };
+
+    document.getElementById('adm-relation-add-btn')?.addEventListener('click', async () => {
+      const input = document.getElementById('adm-relation-username');
+      const username = String(input?.value || '').trim();
+      if (!username) { toast('Kullanıcı adı gerekli', 'error'); return; }
+      try {
+        await adminApi(`/users/${user.id}/relations/${tab.kind}`, {
+          method: 'POST', body: JSON.stringify({ username })
+        });
+        toast('Listeye eklendi');
+        await refresh();
+      } catch (error) { toast(error.message, 'error'); }
+    });
+
+    document.querySelectorAll('.adm-relation-remove').forEach(button => {
+      button.addEventListener('click', async () => {
+        const isBlock = button.dataset.kind === 'block';
+        if (!await CigCigDialogs.confirm(isBlock
+          ? 'Bu engel kaldırılsın mı? Kullanıcılar birbirini yeniden görebilecek.'
+          : 'Bu kişi listeden çıkarılsın mı?')) return;
+        try {
+          await adminApi(`/users/${user.id}/relations/${button.dataset.kind}/${button.dataset.target}`, { method: 'DELETE' });
+          toast(isBlock ? 'Engel kaldırıldı' : 'Listeden çıkarıldı');
+          await refresh();
+        } catch (error) { toast(error.message, 'error'); }
+      });
+    });
+  };
+  render();
 }
 
 async function openRedTickModal(user) {
@@ -5128,52 +5230,121 @@ async function renderAdminMessages(main) {
   searchResults.className = 'card admin-message-search-results';
   searchResults.style.display = 'none';
   main.appendChild(searchResults);
+  // Sohbeti yonetici gozuyle degil, o sohbete girmis gibi gosterir:
+  // iki taraf baloncuk olarak karsilikli dizilir, gun ayraclari konur,
+  // medya ve musik ekleri kart olarak cizilir. Silinen mesajlar da
+  // gorunur kalir ama ne zaman ve kim tarafindan silindigi isaretlenir.
+  const auditAvatarHTML = (avatar, removed, name) =>
+    avatar && Number(removed) !== 1
+      ? `<img src="${escHtml(avatar)}" alt="" class="adm-dm-avatar" />`
+      : `<span class="adm-dm-avatar is-placeholder">${escHtml((name || '?').slice(0, 1).toLocaleUpperCase('tr-TR'))}</span>`;
+
+  const auditDayLabel = value => {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    return date.toLocaleDateString('tr-TR', { day: '2-digit', month: 'long', year: 'numeric' });
+  };
+  const auditTimeLabel = value => {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    return date.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  };
+
   const showAudit = async (conversationId, title, focusMessageId = '') => {
     const audit = await adminApi('/conversations/' + conversationId + '/messages');
     const messages = audit.messages.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-    const renderAuditMessages = (query = '') => messages.map(message => {
-      const deletedForAll = Number(message.deleted_for_all) === 1;
-      const deletedBySender = Number(message.deleted_by_sender) === 1;
-      const deletedByReceiver = Number(message.deleted_by_receiver) === 1;
-      const deleted = deletedForAll || deletedBySender || deletedByReceiver;
-      const mediaCount = Array.isArray(message.image_urls) ? message.image_urls.length : 0;
-      const mediaLabel = message.image_url || mediaCount
-        ? `<span class="admin-chat-attachment"><i class="fas fa-image"></i> Medya eki${mediaCount > 1 ? ` · ${mediaCount} fotoğraf` : ''}</span>`
-        : '';
-      const songLabel = message.shared_song_id ? '<span class="admin-chat-attachment"><i class="fas fa-music"></i> Paylaşılan müzik</span>' : '';
-      const searchText = `${message.content || ''} ${message.sender_username || ''} ${message.shared_song_id ? 'müzik' : ''}`.toLocaleLowerCase('tr-TR');
-      if (query && !searchText.includes(query.toLocaleLowerCase('tr-TR'))) return '';
-      const side = message.sender_username === audit.conversation?.user1 ? 'is-left' : 'is-right';
-      const deletionNotes = [
-        deletedForAll ? `<em>Herkesten silindi${message.deleted_for_all_at ? ` · ${formatDate(message.deleted_for_all_at)}` : ''}</em>` : '',
-        deletedBySender ? `<em>Gönderen tarafından silindi${message.deleted_by_sender_at ? ` · ${formatDate(message.deleted_by_sender_at)}` : ''}</em>` : '',
-        deletedByReceiver ? `<em>Alıcı tarafından silindi${message.deleted_by_receiver_at ? ` · ${formatDate(message.deleted_by_receiver_at)}` : ''}</em>` : ''
-      ].join('');
-      return `<article class="admin-chat-message ${side}${deleted ? ' is-deleted' : ''}" data-message-id="${escHtml(String(message.id))}">
-        <div class="admin-chat-message-meta"><strong>${escHtml(message.sender_username || 'Silinmiş kullanıcı')}</strong><time>${formatDate(message.created_at)}</time></div>
-        <div class="admin-chat-message-content">${escHtml(message.content || (mediaLabel || songLabel ? '' : '[Boş mesaj]'))}</div>
-        ${mediaLabel}${songLabel}${deletionNotes}
-      </article>`;
-    }).join('') || '<div class="admin-audit-empty">Bu aramayla eşleşen mesaj yok.</div>';
-    showModal(title, `<div class="admin-chat-audit">
-      <div class="admin-chat-audit-search"><button type="button" class="btn btn-outline" id="admin-chat-audit-search-toggle" aria-label="Sohbette ara" aria-expanded="true"><i class="fas fa-magnifying-glass"></i></button><input id="admin-chat-audit-search" type="search" placeholder="Bu sohbette mesaj ara..." aria-label="Bu sohbette mesaj ara" value="${escHtml(focusMessageId ? (messages.find(message => String(message.id) === String(focusMessageId))?.content || '') : '')}" /></div>
-      <div class="admin-chat-audit-notice"><i class="fas fa-shield-halved"></i> Sohbet kaydı; kullanıcıların sildiği mesajlar ve silinme bilgileri dahil.</div>
-      <div class="admin-chat-audit-messages" id="admin-chat-audit-messages">${renderAuditMessages(focusMessageId ? (messages.find(message => String(message.id) === String(focusMessageId))?.content || '') : '')}</div>
+    const conversation = audit.conversation || {};
+    const leftName = conversation.user1_nickname || conversation.user1 || '';
+    const rightName = conversation.user2_nickname || conversation.user2 || '';
+
+    const renderAuditMessages = (query = '') => {
+      const needle = query.trim().toLocaleLowerCase('tr-TR');
+      let lastDay = '';
+      const parts = [];
+      messages.forEach(message => {
+        const searchText = `${message.content || ''} ${message.sender_username || ''} ${message.shared_song_id ? 'müzik' : ''}`.toLocaleLowerCase('tr-TR');
+        if (needle && !searchText.includes(needle)) return;
+        const day = auditDayLabel(message.created_at);
+        if (day && day !== lastDay) {
+          lastDay = day;
+          parts.push(`<div class="adm-dm-day"><span>${escHtml(day)}</span></div>`);
+        }
+        const deletedForAll = Number(message.deleted_for_all) === 1;
+        const deletedBySender = Number(message.deleted_by_sender) === 1;
+        const deletedByReceiver = Number(message.deleted_by_receiver) === 1;
+        const deleted = deletedForAll || deletedBySender || deletedByReceiver;
+        const side = message.sender_username === conversation.user1 ? 'is-left' : 'is-right';
+        const mediaCount = Array.isArray(message.image_urls) ? message.image_urls.length : 0;
+        const images = mediaCount ? message.image_urls : (message.image_url ? [message.image_url] : []);
+        const mediaHTML = images.length
+          ? `<div class="adm-dm-media" data-count="${Math.min(images.length, 4)}">
+               ${images.slice(0, 4).map(url => `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer"><img src="${escHtml(url)}" alt="" loading="lazy" /></a>`).join('')}
+               ${images.length > 4 ? `<span class="adm-dm-media-more">+${images.length - 4}</span>` : ''}
+             </div>`
+          : '';
+        const songHTML = message.shared_song_id
+          ? '<span class="adm-dm-chip"><i class="fas fa-music"></i> Paylaşılan müzik</span>' : '';
+        const callHTML = message.call_event
+          ? '<span class="adm-dm-chip"><i class="fas fa-phone"></i> Arama kaydı</span>' : '';
+        const notes = [
+          deletedForAll ? `Herkesten silindi${message.deleted_for_all_at ? ' · ' + formatDate(message.deleted_for_all_at) : ''}` : '',
+          deletedBySender ? `Gönderen sildi${message.deleted_by_sender_at ? ' · ' + formatDate(message.deleted_by_sender_at) : ''}` : '',
+          deletedByReceiver ? `Alıcı sildi${message.deleted_by_receiver_at ? ' · ' + formatDate(message.deleted_by_receiver_at) : ''}` : ''
+        ].filter(Boolean);
+        const body = message.content
+          ? `<div class="adm-dm-text">${escHtml(message.content)}</div>`
+          : (mediaHTML || songHTML || callHTML ? '' : '<div class="adm-dm-text is-empty">[Boş mesaj]</div>');
+        parts.push(`<div class="adm-dm-line ${side}${deleted ? ' is-deleted' : ''}" data-message-id="${escHtml(String(message.id))}">
+          <div class="adm-dm-bubble">
+            ${body}${mediaHTML}${songHTML}${callHTML}
+            <span class="adm-dm-time">${escHtml(auditTimeLabel(message.created_at))}</span>
+            ${notes.length ? `<span class="adm-dm-note"><i class="fas fa-trash-can"></i> ${escHtml(notes.join(' · '))}</span>` : ''}
+          </div>
+        </div>`);
+      });
+      return parts.length ? parts.join('') : '<div class="admin-audit-empty">Bu aramayla eşleşen mesaj yok.</div>';
+    };
+
+    const initialQuery = focusMessageId
+      ? (messages.find(message => String(message.id) === String(focusMessageId))?.content || '') : '';
+
+    showModal(title, `<div class="admin-chat-audit adm-dm-audit">
+      <div class="adm-dm-header">
+        <div class="adm-dm-party is-left">
+          ${auditAvatarHTML(conversation.user1_avatar, conversation.user1_avatar_removed, leftName)}
+          <span><b>${escHtml(leftName)}</b><small>@${escHtml(conversation.user1 || '')}</small></span>
+        </div>
+        <i class="fas fa-right-left adm-dm-header-icon" aria-hidden="true"></i>
+        <div class="adm-dm-party is-right">
+          <span><b>${escHtml(rightName)}</b><small>@${escHtml(conversation.user2 || '')}</small></span>
+          ${auditAvatarHTML(conversation.user2_avatar, conversation.user2_avatar_removed, rightName)}
+        </div>
+      </div>
+      <div class="admin-chat-audit-search"><button type="button" class="btn btn-outline" id="admin-chat-audit-search-toggle" aria-label="Sohbette ara"><i class="fas fa-magnifying-glass"></i></button><input id="admin-chat-audit-search" type="search" placeholder="Bu sohbette mesaj ara..." aria-label="Bu sohbette mesaj ara" value="${escHtml(initialQuery)}" /></div>
+      <div class="adm-dm-thread" id="admin-chat-audit-messages">${renderAuditMessages(initialQuery)}</div>
+      <div class="adm-dm-footer"><i class="fas fa-shield-halved"></i> ${messages.length} mesaj · silinenler dahil moderasyon görünümü</div>
     </div>`);
+
     const searchInput = $('#admin-chat-audit-search');
     const messagesContainer = $('#admin-chat-audit-messages');
+    const scrollToEnd = () => { if (messagesContainer) messagesContainer.scrollTop = messagesContainer.scrollHeight; };
     const renderSearchResults = () => {
       messagesContainer.innerHTML = renderAuditMessages(searchInput.value.trim());
-      const focus = messagesContainer.querySelector(`[data-message-id="${CSS.escape(String(focusMessageId))}"]`);
-      focus?.scrollIntoView({ block: 'center' });
-      focus?.classList.add('is-focused');
+      const focus = focusMessageId
+        ? messagesContainer.querySelector(`[data-message-id="${CSS.escape(String(focusMessageId))}"]`)
+        : null;
+      if (focus) {
+        focus.scrollIntoView({ block: 'center' });
+        focus.classList.add('is-focused');
+      } else scrollToEnd();
     };
     searchInput?.addEventListener('input', renderSearchResults);
     $('#admin-chat-audit-search-toggle')?.addEventListener('click', () => {
       searchInput?.focus();
       searchInput?.select();
     });
-    if (focusMessageId) renderSearchResults();
+    // Sohbete girmis gibi: en alttan, yani son mesajdan baslar.
+    if (focusMessageId) renderSearchResults(); else scrollToEnd();
   };
   const conversationsBody = $('#admin-conversations-body');
   if (conversationsBody) {
@@ -6793,6 +6964,22 @@ async function renderSettings(main) {
         </div>
       </div>
       <div class="card settings-wide">
+        <div class="card-header"><span><i class="fas fa-clapperboard" style="color:var(--red2);margin-right:8px"></i>CigStudio</span></div>
+        <div class="card-body">
+          <label class="adm-toggle-row" for="s-cigstudio-enabled"><span><i class="fas fa-toggle-on"></i> CigStudio açık</span><span class="adm-toggle"><input type="checkbox" id="s-cigstudio-enabled" ${settings['cigstudio_enabled'] !== '0' ? 'checked' : ''}><span></span></span></label>
+          <p style="font-size:12px;color:var(--text3);margin:8px 0 16px">Kapalıyken menüde CigStudio görünmez ve sayfası açılmaz.</p>
+          <div class="form-group">
+            <label>CigStudio logosu (görsel adresi)</label>
+            <input type="url" id="s-cigstudio-logo" placeholder="https://... (boş bırakılırsa klaket simgesi kullanılır)" value="${escHtml(settings['cigstudio_logo_url'] || '')}" />
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">
+            <span style="font-size:12px;color:var(--text3)">Önizleme:</span>
+            <span id="s-cigstudio-preview" style="display:inline-grid;place-items:center;width:46px;height:46px;border-radius:12px;background:var(--bg3);color:var(--text2);font-size:20px;overflow:hidden">${settings['cigstudio_logo_url'] ? `<img src="${escHtml(settings['cigstudio_logo_url'])}" alt="" style="width:100%;height:100%;object-fit:contain">` : '<i class="fas fa-clapperboard"></i>'}</span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn btn-primary btn-sm" id="s-cigstudio-save"><i class="fas fa-save"></i> Kaydet</button><div id="s-cigstudio-msg" class="form-error"></div></div>
+        </div>
+      </div>
+      <div class="card settings-wide">
         <div class="card-header"><span><i class="fas fa-mobile-screen-button" style="color:var(--red2);margin-right:8px"></i>Kullanıcı Tema Davranışı</span></div>
         <div class="card-body">
           <label class="adm-toggle-row" for="s-light-theme-enabled"><span><i class="fas fa-circle-half-stroke"></i> Açık tema (deneysel)</span><span class="adm-toggle"><input type="checkbox" id="s-light-theme-enabled" ${settings['light_theme_enabled'] === '1' ? 'checked' : ''}><span></span></span></label>
@@ -7239,6 +7426,26 @@ async function renderSettings(main) {
   });
 
   // Acik tema ana anahtari
+  document.getElementById('s-cigstudio-logo')?.addEventListener('input', event => {
+    const preview = document.getElementById('s-cigstudio-preview');
+    if (!preview) return;
+    const url = event.target.value.trim();
+    preview.innerHTML = url
+      ? `<img src="${escHtml(url)}" alt="" style="width:100%;height:100%;object-fit:contain">`
+      : '<i class="fas fa-clapperboard"></i>';
+  });
+  document.getElementById('s-cigstudio-save')?.addEventListener('click', async () => {
+    const message = document.getElementById('s-cigstudio-msg');
+    try {
+      await saveSetting('cigstudio_enabled', document.getElementById('s-cigstudio-enabled').checked ? '1' : '0');
+      await saveSetting('cigstudio_logo_url', document.getElementById('s-cigstudio-logo').value.trim());
+      if (message) { message.style.color = 'var(--green)'; message.textContent = 'CigStudio ayarları kaydedildi.'; }
+      toast('CigStudio ayarları kaydedildi');
+    } catch (error) {
+      if (message) { message.style.color = ''; message.textContent = error.message; }
+    }
+  });
+
   document.getElementById('s-light-theme-enabled-save')?.addEventListener('click', async () => {
     const msg = document.getElementById('s-light-theme-enabled-msg');
     msg.textContent = '';

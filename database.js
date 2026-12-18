@@ -1197,6 +1197,14 @@ async function initDb() {
     ALTER TABLE videos ADD COLUMN IF NOT EXISTS song_id BIGINT;
     ALTER TABLE videos ADD COLUMN IF NOT EXISTS song_start_seconds INTEGER DEFAULT 0;
     ALTER TABLE videos ADD COLUMN IF NOT EXISTS media_filter TEXT NOT NULL DEFAULT 'none';
+    -- CigStudio: video gorunurlugu ve askiya alma.
+    -- visibility: public (herkese acik) | unlisted (baglanti ile) | private (gizli)
+    ALTER TABLE videos ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public';
+    -- Askiya alinan video yayindan kalkar ama silinmez; sahibi ve admin gorur.
+    ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_suspended INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP;
+    ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_reason TEXT DEFAULT '';
+    CREATE INDEX IF NOT EXISTS idx_videos_owner_studio ON videos(user_id, is_reals, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS video_likes (
       id BIGSERIAL PRIMARY KEY,
@@ -2149,6 +2157,10 @@ Talepleriniz için platform üzerinden iletişime geçebilirsiniz.`]);
       updated_at TIMESTAMP DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_listening_rooms_owner ON listening_rooms(owner_id, is_active);
+    -- Oda bir playlistten baslatildiysa sira bitince o playlistten devam
+    -- edilir; bos ise rastgele sarki secilir.
+    ALTER TABLE listening_rooms ADD COLUMN IF NOT EXISTS source_playlist_id BIGINT;
+    ALTER TABLE listening_rooms ADD COLUMN IF NOT EXISTS auto_continue INTEGER NOT NULL DEFAULT 1;
 
     CREATE TABLE IF NOT EXISTS listening_room_members (
       room_id BIGINT NOT NULL REFERENCES listening_rooms(id) ON DELETE CASCADE,
