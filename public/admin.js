@@ -410,18 +410,33 @@ function formatDate(dt) {
   return new Date(dt).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+// Oturum bittiginde paneli kapatip giris ekranini geri getirir. Tek yerden
+// yonetiliyor ki hicbir yol "bos siyah ekran" ile bitmesin.
+function endAdminSession(message) {
+  adminToken = '';
+  adminProfile = null;
+  try {
+    sessionStorage.removeItem('admin_token');
+    sessionStorage.removeItem('admin_profile');
+    sessionStorage.removeItem('admin_expires_at');
+  } catch (error) { /* gizli sekmede sessionStorage kapali olabilir */ }
+  const panel = document.getElementById('admin-panel');
+  const login = document.getElementById('login-screen');
+  if (panel) panel.classList.remove('visible');
+  if (login) {
+    login.style.display = '';
+    const error = document.getElementById('admin-login-err');
+    if (error && message) error.textContent = message;
+  }
+}
+
 async function adminApi(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', 'X-Admin-Token': adminToken, ...(options.headers || {}) };
   const res = await fetch('/api/admin' + path, { ...options, headers });
   const data = await res.json();
   if (!res.ok) {
     if (res.status === 401 && adminToken) {
-      adminToken = '';
-      adminProfile = null;
-      sessionStorage.removeItem('admin_token');
-      sessionStorage.removeItem('admin_profile');
-      sessionStorage.removeItem('admin_expires_at');
-      location.reload();
+      endAdminSession(data.error || 'Oturumun süresi doldu. Lütfen yeniden giriş yap.');
     }
     throw new Error(data.error || 'Hata');
   }
@@ -466,7 +481,9 @@ if (adminToken) {
   scheduleAdminExpiry();
   fetch('/api/admin/me', { headers: { 'X-Admin-Token': adminToken } })
     .then(response => { if (!response.ok) throw new Error('Geçersiz oturum'); showPanel(); })
-    .catch(() => { adminToken = ''; adminProfile = null; sessionStorage.removeItem('admin_token'); sessionStorage.removeItem('admin_profile'); sessionStorage.removeItem('admin_expires_at'); });
+    // Eskiden burada yalnizca token siliniyordu: panel acik kalip bos ekran
+    // gosteriyordu. Artik dogrudan giris ekranina donup sebebini yaziyor.
+    .catch(() => endAdminSession('Oturumun süresi doldu. Lütfen yeniden giriş yap.'));
 }
 if (profileEntry) {
   const usernameInput = $('#admin-username-input');

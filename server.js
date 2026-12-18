@@ -2332,11 +2332,16 @@ app.post('/api/admin/auth/login', async (req, res) => {
       await query('UPDATE settings SET value=$1 WHERE key=$2', [hashPassword(password), 'admin_password']);
     }
     const token = generateToken('admin');
-    await query('INSERT INTO admin_sessions (token) VALUES ($1)', [token]);
+    // expires_at geri donuyor: panel oturumun ne zaman bitecegini bilmezse
+    // sure dolunca hicbir uyari vermeden bos ekranda kaliyordu.
+    const { rows: masterSession } = await query(
+      'INSERT INTO admin_sessions (token) VALUES ($1) RETURNING expires_at',
+      [token]
+    );
     await logAdminAccess(req, 'login_success', {
       username, isSuperAdmin: true, success: true, token, reason: 'Ana admin şifresi'
     });
-    return res.json({ token, is_super_admin: true, username });
+    return res.json({ token, is_super_admin: true, username, expires_at: masterSession[0].expires_at });
   }
   const { rows: users } = await query(
     'SELECT id, username, is_admin, password_hash, banned FROM users WHERE LOWER(username)=LOWER($1) AND is_admin=1',
@@ -10710,8 +10715,11 @@ app.get('/api/admin/access-log', adminMiddleware, async (req, res) => {
 app.get('/api/admin/active-sessions', adminMiddleware, async (req, res) => {
   try {
     const { rows: master } = await query(
-      `SELECT s.token, 'super' AS kind, NULL::bigint AS user_id, NULL AS username, s.created_at, NULL::timestamp AS expires_at
-         FROM admin_sessions s ORDER BY s.created_at DESC LIMIT 100`
+      `SELECT s.token, 'super' AS kind, NULL::bigint AS user_id, NULL AS username,
+              (s.expires_at - INTERVAL '8 hours') AS created_at, s.expires_at
+         FROM admin_sessions s
+        WHERE s.expires_at > NOW()
+        ORDER BY s.expires_at DESC LIMIT 100`
     );
     const { rows: staff } = await query(
       `SELECT s.token, 'staff' AS kind, s.user_id, u.username, s.created_at, s.expires_at
