@@ -3076,3 +3076,110 @@ html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
   .npt-readout { display: none; }
   .np-row-2 { grid-template-columns: 1fr; }
 }
+
+/* ==================================================================
+ * ALTTAKİ MÜZİK OYNATICISI
+ *
+ * 1) TELEFONDAKİ SIKIŞMA — "Playliste ekle" (+) düğmesi mobil ızgarada
+ *    hiçbir alana atanmamıştı (grid-area: auto). Izgara iki satırlık
+ *    tanımlıyken bu düğme kendine üçüncü bir satır açıyor, ortada tek
+ *    başına duran bir "+" çıkıyor ve oynatıcı alt menüye yapışıyordu.
+ *    Düğmeye kendi sütunu verildi.
+ * 2) BİLGİSAYARDA KÜÇÜK KALMASI — kapak 44px, başlık 13px, çalma düğmesi
+ *    36px'ti; geniş ekranda minik duruyordu. Büyük ekranlarda ölçekleniyor.
+ * ================================================================== */
+
+@media (max-width: 768px) {
+  #global-music-player:not(.music-ad-player) .gplayer-inner {
+    grid-template-columns: minmax(0, 1fr) auto 32px 32px;
+    grid-template-rows: 42px 18px;
+    grid-template-areas:
+      "info controls add close"
+      "progress progress progress progress";
+    gap: 2px 6px;
+    padding: 7px 10px 6px;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-add-playlist {
+    grid-area: add;
+    justify-self: center; align-self: center;
+    width: 32px; height: 32px;
+    margin: 0; padding: 4px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-close {
+    align-self: center;
+  }
+  /* Satırlar biraz nefes alınca yazılar da okunur boyuta çıkabiliyor. */
+  #global-music-player:not(.music-ad-player) .gplayer-title { font-size: 12.5px; }
+  #global-music-player:not(.music-ad-player) .gplayer-artist { font-size: 11px; }
+  #global-music-player .gplayer-time { min-width: 30px; font-size: 10px; }
+  #global-music-player:not(.music-ad-player) .gplayer-cover,
+  #global-music-player:not(.music-ad-player) .gplayer-cover-ph {
+    width: 38px !important; height: 38px !important;
+  }
+}
+
+@media (min-width: 1280px) {
+  #global-music-player:not(.music-ad-player) .gplayer-inner {
+    max-width: 1560px;
+    padding: 12px 28px;
+    gap: 18px;
+  }
+  /* Künye sütunu ve ses kaydırağı biraz daraltıldı ki ilerleme çubuğuna
+     daha fazla yer kalsın; geniş ekranda çubuk kısa kalıyordu. */
+  #global-music-player:not(.music-ad-player) .gplayer-info {
+    flex: 0 0 272px; min-width: 272px; gap: 14px;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-cover,
+  #global-music-player:not(.music-ad-player) .gplayer-cover-ph {
+    width: 56px !important; height: 56px !important; border-radius: 8px;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-cover-ph { font-size: 18px; }
+  #global-music-player:not(.music-ad-player) .gplayer-title {
+    font-size: 15px; max-width: 228px;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-artist {
+    font-size: 12.5px; max-width: 228px;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-controls { gap: 10px; }
+  #global-music-player:not(.music-ad-player) .gplayer-btn { font-size: 19px; padding: 8px; }
+  #global-music-player:not(.music-ad-player) .gplayer-play {
+    width: 46px; height: 46px; font-size: 17px;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-mode-btn {
+    width: 36px; height: 36px; font-size: 14px;
+  }
+  #global-music-player:not(.music-ad-player) .gplayer-progress-wrap { gap: 14px; }
+  #global-music-player:not(.music-ad-player) .gplayer-bar-bg { height: 6px; border-radius: 6px; }
+  #global-music-player:not(.music-ad-player) .gplayer-seek { height: 20px; }
+  #global-music-player .gplayer-time { font-size: 12.5px; min-width: 42px; }
+  #global-music-player:not(.music-ad-player) .gplayer-vol-wrap { gap: 9px; }
+  #global-music-player:not(.music-ad-player) .gplayer-vol-btn { font-size: 16px; }
+  #global-music-player:not(.music-ad-player) .gplayer-vol-slider { width: 88px; height: 5px; }
+  #global-music-player:not(.music-ad-player) .gplayer-vol-slider::-webkit-slider-thumb { width: 14px; height: 14px; }
+  #global-music-player:not(.music-ad-player) .gplayer-vol-slider::-moz-range-thumb { width: 14px; height: 14px; }
+  #global-music-player:not(.music-ad-player) .gplayer-close { font-size: 18px; padding: 8px; }
+}
+
+@media (min-width: 1700px) {
+  #global-music-player:not(.music-ad-player) .gplayer-inner { max-width: 1760px; }
+  #global-music-player:not(.music-ad-player) .gplayer-title { max-width: 280px; }
+  #global-music-player:not(.music-ad-player) .gplayer-artist { max-width: 280px; }
+}
+
+/* Kullanıcı aramasında engel durumu: arkadaş ekle düğmesi yerine
+   ne olduğunu söyleyen bir rozet gelir. */
+.search-blocked-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px;
+  background: rgba(239, 68, 68, .12);
+  border: 1px solid rgba(239, 68, 68, .34);
+  color: #fca5a5; font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.search-blocked-pill i { font-size: 11px; opacity: .9; }
+.search-blocked-pill.is-muted {
+  background: var(--bg-card2); border-color: var(--border); color: var(--text-muted);
+}
+/* Engelli satırda isim ve avatar biraz soluklaşsın ki listede ayrışsın. */
+.search-user-row.is-blocked .avatar-sm,
+.search-user-row.is-blocked .user-identity { opacity: .62; }

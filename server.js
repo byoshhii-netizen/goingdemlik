@@ -7058,6 +7058,13 @@ app.get('/api/profile/:username', optionalAuth, async (req, res) => {
   const blockByMe = req.user && !isNaN(Number(req.user.id)) ? await getBlockForViewer(user.id, req.user.id) : null;
   const blockedRelationship = !!block || !!blockByMe;
   const hideBlockedProfile = !!block && new Date(block.hide_until).getTime() <= Date.now();
+  // Seni engelleyen hesap senin icin hic var olmamis gibi davranir: profil
+  // adresine girsen bile "kullanici bulunamadi" dondurulur. Tek istisna,
+  // engelleyen kisinin bilerek sectigi "sahte profil goster" secenegidir;
+  // orada zaten gercek hesap degil, bir vitrin gosteriliyor.
+  if (hideBlockedProfile && Number(block.fake_profile) !== 1) {
+    return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+  }
   if (hideBlockedProfile) {
     const counts = fakeProfileCounts(user.id, block.created_at);
     const { rows: musicTracks } = await query(`SELECT slug,title,cover_url,audio_url,published_at
@@ -14243,10 +14250,33 @@ app.get('/grup/:slug', async (req, res) => {
 // /profil/:username artık seo.js içinde (sunucu taraflı profil sayfası).
 
 // ===== KULLANICI ARAMA =====
-app.get('/api/search/users', async (req, res) => {
+app.get('/api/search/users', optionalAuth, async (req, res) => {
   const q = String(req.query.q || '').trim().replace(/^@/, '');
   if (!q || q.length < 2) return res.json([]);
-  const { rows } = await query(`SELECT id, username, nickname, avatar, name_color FROM users WHERE (username ILIKE $1 OR nickname ILIKE $1) AND banned=0 AND COALESCE(is_deleted,0)=0 LIMIT 20`, [`%${q}%`]);
+  const viewerId = Number(req.user?.id) || 0;
+  // Arama sonucunda engellenen kullanici da gorunur ama "engellendi" olarak
+  // isaretlenir; arayuz ona arkadas ekle dugmesi yerine durumu gosterir.
+  const { rows } = await query(
+    `SELECT u.id, u.username, u.nickname, u.avatar, u.avatar_removed, u.name_color,
+            CASE WHEN $2 > 0 AND EXISTS (
+              SELECT 1 FROM blocks b WHERE b.blocker_id = $2 AND b.blocked_id = u.id
+            ) THEN 1 ELSE 0 END AS blocked_by_me,
+            CASE WHEN $2 > 0 AND EXISTS (
+              SELECT 1 FROM blocks b WHERE b.blocker_id = u.id AND b.blocked_id = $2
+            ) THEN 1 ELSE 0 END AS blocked_me
+       FROM users u
+      WHERE (u.username ILIKE $1 OR u.nickname ILIKE $1)
+        AND u.banned = 0 AND COALESCE(u.is_deleted, 0) = 0
+        -- Seni engelleyen hesap aramada hic gorunmez (sahte profil secilmisse
+        -- vitrin gosterildigi icin o durum disarida birakilir).
+        AND NOT EXISTS (
+          SELECT 1 FROM blocks b
+           WHERE b.blocker_id = u.id AND b.blocked_id = $2
+             AND b.hide_until <= NOW() AND COALESCE(b.fake_profile, 0) = 0
+        )
+      LIMIT 20`,
+    [`%${q}%`, viewerId]
+  );
   res.json(rows);
 });
 
@@ -14413,6 +14443,26 @@ app.get('/api/search', optionalAuth, async (req, res) => {
     groupChannels.rows.forEach(r => results.push({ type: 'group_channel', title: `${r.name} · #${r.channel_name}`, excerpt: r.description, route: `/grup/${r.slug}`, author: r.author, created_at: r.created_at }));
     stories.rows.forEach(r => results.push({ type: 'story', title: 'Hikâye', excerpt: r.caption, route: `/hikaye/${r.public_id || r.id}`, author: r.author, created_at: r.created_at }));
     playlists.rows.forEach(r => results.push({ type: 'playlist', title: r.name, excerpt: r.description, route: `/playlist/${r.public_id || r.id}`, author: r.author, created_at: r.created_at }));
+
+    // Seni engelleyen hesaplar ve ustlerindeki icerikler site genelindeki
+    // aramada da cikmaz. Tek sorgu ile kullanici adlari alinip sonuclar
+    // suzuluyor; her alt sorguya ayri kosul eklemekten daha guvenli, cunku
+    // sorgularin sahip sutunlari birbirinden farkli.
+    if (viewerId) {
+      const { rows: hiddenRows } = await query(
+        `SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocker_id
+          WHERE b.blocked_id = $1 AND b.hide_until <= NOW()
+            AND COALESCE(b.fake_profile, 0) = 0`,
+        [viewerId]
+      );
+      if (hiddenRows.length) {
+        const hidden = new Set(hiddenRows.map(row => String(row.username).toLocaleLowerCase('tr-TR')));
+        for (let index = results.length - 1; index >= 0; index -= 1) {
+          const author = results[index]?.author;
+          if (author && hidden.has(String(author).toLocaleLowerCase('tr-TR'))) results.splice(index, 1);
+        }
+      }
+    }
 
     res.json(results);
   } catch (err) {

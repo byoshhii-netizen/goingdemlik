@@ -13015,7 +13015,7 @@ async function renderProfile(app, username) {
       <section class="card profile-blocked-header">
         ${avatarImg(blockedUser, 'profile-blocked-avatar')}
         <div class="profile-blocked-identity">
-          <h1>${escHtml(userDisplayName(blockedUser))}</h1>
+          <h1>${escHtml(blockedUser.nickname || blockedUser.username || username)}</h1>
           <small>@${escHtml(blockedUser.username || username)}</small>
           ${blockedUser.title ? `<span class="profile-blocked-title">${escHtml(blockedUser.title)}</span>` : ''}
           ${blockedUser.bio ? descriptionPreviewHTML(blockedUser.bio, 'profile-blocked-bio', 240) : ''}
@@ -13301,7 +13301,7 @@ async function renderProfile(app, username) {
     const image = photoImageUrls(photo)[0];
     return `<a class="profile-saved-photo-card" href="/foto/${encodeURIComponent(photo.id)}" data-link>
       <img src="${escHtml(image || '')}" alt="${escHtml(photo.title || 'Kaydedilen fotoğraf')}" loading="lazy" />
-      <span><strong>${escHtml(userDisplayName(photo))}</strong><small>${escHtml(formatDateTime(photo.created_at))}</small></span>
+      <span><strong>${escHtml(photo.nickname || photo.username || '')}</strong><small>${escHtml(formatDateTime(photo.created_at))}</small></span>
     </a>`;
   });
   const savedContentHTML = profileSavedVideos.length || savedPhotoCards.length
@@ -22346,10 +22346,23 @@ async function renderFriends(app) {
     try {
       const users = await api(`/search/users?q=${encodeURIComponent(q)}`);
       if (!users.length) { res.innerHTML = '<p style="color:var(--text-muted);font-size:13px;text-align:center">Sonuç bulunamadı</p>'; return; }
-      res.innerHTML = users.map(u => { const relation = friends.find(friend => friend.other_username === u.username); const requestPending = relation?.status === 'pending' && String(relation.requester_id) === String(currentUser.id); const accepted = relation?.status === 'accepted'; return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
-        ${u.avatar ? `<img src="${escHtml(u.avatar)}" class="avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
+      res.innerHTML = users.map(u => {
+        const relation = friends.find(friend => friend.other_username === u.username);
+        const requestPending = relation?.status === 'pending' && String(relation.requester_id) === String(currentUser.id);
+        const accepted = relation?.status === 'accepted';
+        const blockedByMe = Number(u.blocked_by_me) === 1;
+        const blockedMe = Number(u.blocked_me) === 1;
+        // Engel varsa arkadaslik dugmesi hic cizilmez; yerine durumu soyleyen
+        // bir rozet gelir, boylece calismayacak bir dugmeye basilmaz.
+        const action = blockedByMe
+          ? '<span class="search-blocked-pill" title="Bu kullanıcıyı engelledin"><i class="fas fa-user-slash" aria-hidden="true"></i> Engellendi</span>'
+          : blockedMe
+            ? '<span class="search-blocked-pill is-muted" title="Bu kullanıcı seni engelledi"><i class="fas fa-ban" aria-hidden="true"></i> Erişim yok</span>'
+            : `<button class="btn ${requestPending || accepted ? 'btn-outline' : 'btn-primary'} btn-sm send-friend-btn" data-username="${escHtml(u.username)}" ${requestPending || accepted ? 'disabled' : ''}><i class="fas fa-user-plus"></i> ${accepted ? 'Arkadaşsınız' : requestPending ? 'İstek gönderildi' : 'Arkadaş ekle'}</button>`;
+        return `<div class="search-user-row${blockedByMe || blockedMe ? ' is-blocked' : ''}" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
+        ${hasUsableAvatar(u) ? `<img src="${escHtml(u.avatar)}" class="avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
         <a href="${profileRoute(u.username)}" data-link class="user-identity" style="flex:1;color:var(--text-primary);font-size:14px"><strong>${escHtml(u.nickname || u.username)}</strong><small>@${escHtml(u.username)}</small></a>
-        <button class="btn ${requestPending || accepted ? 'btn-outline' : 'btn-primary'} btn-sm send-friend-btn" data-username="${escHtml(u.username)}" ${requestPending || accepted ? 'disabled' : ''}><i class="fas fa-user-plus"></i> ${accepted ? 'Arkadaşsınız' : requestPending ? 'İstek gönderildi' : 'Arkadaş ekle'}</button>
+        ${action}
       </div>`; }).join('');
       $$('.send-friend-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
