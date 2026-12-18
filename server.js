@@ -10679,6 +10679,201 @@ async function logAdminAccess(req, event, extra = {}) {
   }
 }
 
+// ===== AKILLI ALGORITMA — yonetim uclari ==================================
+app.get('/api/admin/music-filter', adminMiddleware, async (req, res) => {
+  try {
+    const { config } = await loadMusicFilter(true);
+    const { rows: entries } = await query(
+      `SELECT id, youtube_id, title, channel, mode, reason, created_by, created_at
+         FROM music_filter_entries ORDER BY created_at DESC LIMIT 500`
+    );
+    const { rows: log } = await query(
+      `SELECT youtube_id, title, channel, reason, source, created_at
+         FROM music_filter_log ORDER BY created_at DESC LIMIT 200`
+    );
+    const { rows: summary } = await query(
+      `SELECT COUNT(*)::int AS total_24h,
+              COUNT(DISTINCT youtube_id)::int AS distinct_24h
+         FROM music_filter_log WHERE created_at > NOW() - INTERVAL '24 hours'`
+    );
+    res.json({
+      config: { ...config, keywords: config.keywords.join('\\n'), channels: config.channels.join('\\n') },
+      defaults: { ...MUSIC_FILTER_DEFAULTS, keywords: MUSIC_FILTER_DEFAULTS.keywords.join('\\n'), channels: '' },
+      entries, log, summary: summary[0] || {}
+    });
+  } catch (error) {
+    console.error('[akilli-algoritma] yukleme hatasi:', error.message);
+    res.status(500).json({ error: 'Akıllı Algoritma ayarları yüklenemedi.' });
+  }
+});
+
+app.put('/api/admin/music-filter', adminMiddleware, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const pairs = [
+      ['music_filter_enabled', body.enabled ? '1' : '0'],
+      ['music_filter_require_category', body.requireMusicCategory ? '1' : '0'],
+      ['music_filter_min_seconds', String(Math.max(0, Math.min(3600, Number(body.minSeconds) || 0)))],
+      ['music_filter_max_seconds', String(Math.max(30, Math.min(36000, Number(body.maxSeconds) || 900)))],
+      ['music_filter_keywords', String(body.keywords || '').slice(0, 8000)],
+      ['music_filter_channels', String(body.channels || '').slice(0, 8000)]
+    ];
+    for (const [key, value] of pairs) {
+      await query(
+        `INSERT INTO settings (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [key, value]
+      );
+    }
+    youtubePopularCache = { at: 0, items: [] };
+    await loadMusicFilter(true);
+    await logAction(req.adminUser?.username || 'admin', 'music_filter_update', '', 'Akıllı Algoritma ayarları güncellendi', getIp(req));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[akilli-algoritma] kaydetme hatasi:', error.message);
+    res.status(500).json({ error: 'Ayarlar kaydedilemedi.' });
+  }
+});
+
+// Elle listeye ekle: mode 'allow' = bunu asla eleme, 'block' = her zaman ele.
+app.post('/api/admin/music-filter/entries', adminMiddleware, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const youtubeId = String(body.youtube_id || '').trim().slice(0, 64);
+    const mode = body.mode === 'allow' ? 'allow' : 'block';
+    if (!youtubeId) return res.status(400).json({ error: 'YouTube kimliği gerekli.' });
+    await query(
+      `INSERT INTO music_filter_entries (youtube_id, title, channel, mode, reason, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (youtube_id) DO UPDATE
+         SET mode = EXCLUDED.mode, title = EXCLUDED.title,
+             channel = EXCLUDED.channel, reason = EXCLUDED.reason`,
+      [youtubeId, String(body.title || '').slice(0, 200), String(body.channel || '').slice(0, 200),
+       mode, String(body.reason || '').slice(0, 200), req.adminUser?.username || 'admin']
+    );
+    youtubePopularCache = { at: 0, items: [] };
+    await loadMusicFilter(true);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[akilli-algoritma] ekleme hatasi:', error.message);
+    res.status(500).json({ error: 'Kayıt eklenemedi.' });
+  }
+});
+
+app.delete('/api/admin/music-filter/entries/:id', adminMiddleware, async (req, res) => {
+  try {
+    await query('DELETE FROM music_filter_entries WHERE id=$1', [req.params.id]);
+    youtubePopularCache = { at: 0, items: [] };
+    await loadMusicFilter(true);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Kayıt silinemedi.' });
+  }
+});
+
+// Katologa daha once girmis YouTube parcalarini tarar: hangileri kurala
+// takiliyor? "Siradaki sarki" olarak calinan saçma icerikler bunlar.
+app.get('/api/admin/music-filter/scan', adminMiddleware, async (req, res) => {
+  try {
+    const { config, entries } = await loadMusicFilter(true);
+    const { rows } = await query(
+      `SELECT id, slug, title, artist_name, youtube_id, duration_seconds, created_at
+         FROM songs
+        WHERE status='active' AND COALESCE(source,'')='youtube' AND youtube_id IS NOT NULL
+        ORDER BY id DESC LIMIT 300`
+    );
+    // Sure/kategori bilgisi 50'lik gruplar halinde cekilir.
+    const details = new Map();
+    for (let i = 0; i < rows.length; i += 50) {
+      const chunk = rows.slice(i, i + 50).map(row => row.youtube_id);
+      const part = await fetchYouTubeDetails(chunk);
+      part.forEach((value, key) => details.set(key, value));
+    }
+    const flagged = [];
+    for (const row of rows) {
+      const id = String(row.youtube_id);
+      if (entries.allow.has(id)) continue;
+      const detail = details.get(id) || (row.duration_seconds ? { seconds: Number(row.duration_seconds) } : null);
+      const reason = entries.block.has(id)
+        ? 'Elle engellendi'
+        : judgeTrack({ title: row.title, artist_name: row.artist_name }, detail, config);
+      if (reason) {
+        flagged.push({ ...row, duration_seconds: detail?.seconds || row.duration_seconds || 0, reason });
+      }
+    }
+    res.json({ scanned: rows.length, flagged });
+  } catch (error) {
+    console.error('[akilli-algoritma] tarama hatasi:', error.message);
+    res.status(500).json({ error: 'Katalog taranamadı.' });
+  }
+});
+
+// Taramada isaretlenenleri katologdan kaldirir (arsivlenir, geri alinabilir).
+app.post('/api/admin/music-filter/cleanup', adminMiddleware, async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isFinite).slice(0, 300) : [];
+    if (!ids.length) return res.status(400).json({ error: 'Kaldırılacak parça seçilmedi.' });
+    const { rows } = await query(
+      `UPDATE songs SET status='removed' WHERE id = ANY($1::bigint[]) AND status='active'
+       RETURNING id, title, artist_name, youtube_id`,
+      [ids]
+    );
+    for (const row of rows) {
+      await query(
+        `INSERT INTO music_filter_entries (youtube_id, title, channel, mode, reason, created_by)
+         VALUES ($1,$2,$3,'block','Katalog temizliğinde kaldırıldı',$4)
+         ON CONFLICT (youtube_id) DO UPDATE SET mode='block', reason=EXCLUDED.reason`,
+        [row.youtube_id, String(row.title || '').slice(0, 200), String(row.artist_name || '').slice(0, 200),
+         req.adminUser?.username || 'admin']
+      ).catch(() => {});
+    }
+    await loadMusicFilter(true);
+    await logAction(req.adminUser?.username || 'admin', 'music_filter_cleanup', '',
+      `${rows.length} parça katalogdan kaldırıldı`, getIp(req));
+    res.json({ ok: true, removed: rows.length });
+  } catch (error) {
+    console.error('[akilli-algoritma] temizlik hatasi:', error.message);
+    res.status(500).json({ error: 'Temizlik yapılamadı.' });
+  }
+});
+
+// Panelden arama: sonuclar SUZULMEDEN gelir, her satirda elenir miydi yazar.
+app.get('/api/admin/music-filter/search', adminMiddleware, async (req, res) => {
+  const key = process.env.YOUTUBE_API_KEY || '';
+  const q = String(req.query.q || '').trim();
+  if (!key) return res.status(503).json({ error: 'YOUTUBE_API_KEY tanımlı değil.' });
+  if (!q) return res.json([]);
+  try {
+    const url = 'https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=20&q='
+      + encodeURIComponent(q) + '&key=' + encodeURIComponent(key);
+    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const data = await response.json();
+    if (data.error) return res.status(502).json({ error: 'YouTube arama hatası.' });
+    const items = (data.items || []).filter(item => item.id?.videoId).map(item => ({
+      youtube_id: item.id.videoId,
+      title: decodeYouTubeEntities(item.snippet?.title).slice(0, 200),
+      artist_name: decodeYouTubeEntities(item.snippet?.channelTitle).slice(0, 200),
+      cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || ''
+    }));
+    const { config, entries } = await loadMusicFilter(true);
+    const details = await fetchYouTubeDetails(items.map(item => item.youtube_id));
+    res.json(items.map(item => {
+      const id = String(item.youtube_id);
+      const detail = details.get(id);
+      const listed = entries.allow.has(id) ? 'allow' : entries.block.has(id) ? 'block' : '';
+      return {
+        ...item,
+        duration_seconds: detail?.seconds || 0,
+        category_id: detail?.categoryId || '',
+        listed,
+        would_remove: listed === 'allow' ? '' : listed === 'block' ? 'Elle engellendi' : judgeTrack(item, detail, config)
+      };
+    }));
+  } catch (error) {
+    res.status(502).json({ error: 'YouTube bağlantı hatası.' });
+  }
+});
+
 app.get('/api/admin/access-log', adminMiddleware, async (req, res) => {
   try {
     const limit = Math.min(parseInt(req.query.limit, 10) || 200, 1000);
@@ -12342,6 +12537,167 @@ function decodeYouTubeEntities(text) {
 }
 
 // YouTube'da şarkı arama — API anahtarı yalnızca sunucuda tutulur (frontend'e sızmaz)
+// ===========================================================================
+// AKILLI ALGORITMA — YouTube muzik ayiklama
+// YouTube'un "populer muzik" listesi ve aramasi; reklam, fragman, shorts,
+// roportaj ve muzik olmayan videolar dondurebiliyor. Asagisi bunlari eler.
+// Elle "bunu cikarma" demek icin music_filter_entries tablosu kullanilir.
+// ===========================================================================
+const MUSIC_FILTER_DEFAULTS = {
+  enabled: true,
+  minSeconds: 45,        // bundan kisasi genelde shorts/reklam
+  maxSeconds: 900,       // 15 dk ustu genelde mix/podcast/full album
+  requireMusicCategory: true,
+  keywords: [
+    'reklam', 'sponsor', 'sponsorlu', 'fragman', 'teaser', 'trailer',
+    'tanıtım', 'tanitim', 'röportaj', 'roportaj', 'podcast', 'vlog',
+    'haber', 'shorts', '#shorts', 'edit', 'capcut', 'tiktok derleme',
+    'kamera arkası', 'kamera arkasi', 'behind the scenes', 'açıklama',
+    'commercial', 'advertisement', 'full album', 'mix 20', 'dj set'
+  ],
+  channels: []
+};
+
+let musicFilterCache = { at: 0, config: null, entries: null };
+
+function parseIsoDuration(value) {
+  // PT3M24S -> 204
+  const match = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/.exec(String(value || ''));
+  if (!match) return 0;
+  const [, d, h, m, s] = match;
+  return (Number(d) || 0) * 86400 + (Number(h) || 0) * 3600 + (Number(m) || 0) * 60 + Math.round(Number(s) || 0);
+}
+
+function normalizeFilterText(value) {
+  return String(value || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
+}
+
+function parseFilterList(value, fallback) {
+  if (value === null || value === undefined || value === '') return fallback;
+  return String(value)
+    .split(/[\n,]/)
+    .map(item => normalizeFilterText(item))
+    .filter(Boolean);
+}
+
+async function loadMusicFilter(force = false) {
+  if (!force && musicFilterCache.config && Date.now() - musicFilterCache.at < 60 * 1000) {
+    return musicFilterCache;
+  }
+  const config = { ...MUSIC_FILTER_DEFAULTS };
+  const entries = { allow: new Set(), block: new Set() };
+  try {
+    const { rows } = await query(
+      "SELECT key, value FROM settings WHERE key LIKE 'music_filter_%'"
+    );
+    const map = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    if (map.music_filter_enabled !== undefined) config.enabled = map.music_filter_enabled === '1';
+    if (map.music_filter_require_category !== undefined) config.requireMusicCategory = map.music_filter_require_category === '1';
+    const min = Number.parseInt(map.music_filter_min_seconds, 10);
+    const max = Number.parseInt(map.music_filter_max_seconds, 10);
+    if (Number.isFinite(min) && min >= 0) config.minSeconds = min;
+    if (Number.isFinite(max) && max > 0) config.maxSeconds = max;
+    config.keywords = parseFilterList(map.music_filter_keywords, MUSIC_FILTER_DEFAULTS.keywords);
+    config.channels = parseFilterList(map.music_filter_channels, MUSIC_FILTER_DEFAULTS.channels);
+  } catch (error) {
+    console.warn('[akilli-algoritma] ayarlar okunamadi:', error.message);
+  }
+  try {
+    const { rows } = await query('SELECT youtube_id, mode FROM music_filter_entries');
+    rows.forEach(row => {
+      const bucket = row.mode === 'allow' ? entries.allow : entries.block;
+      bucket.add(String(row.youtube_id));
+    });
+  } catch (error) {
+    console.warn('[akilli-algoritma] liste okunamadi:', error.message);
+  }
+  musicFilterCache = { at: Date.now(), config, entries };
+  return musicFilterCache;
+}
+
+// YouTube'dan sure ve kategori bilgisi cek (arama sonuclari bunlari vermiyor).
+async function fetchYouTubeDetails(ids) {
+  const key = process.env.YOUTUBE_API_KEY || '';
+  const list = [...new Set(ids.filter(Boolean))].slice(0, 50);
+  if (!key || !list.length) return new Map();
+  try {
+    const url = 'https://www.googleapis.com/youtube/v3/videos?part=contentDetails,snippet&id='
+      + encodeURIComponent(list.join(',')) + '&key=' + encodeURIComponent(key);
+    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const data = await response.json();
+    if (data.error) return new Map();
+    return new Map((data.items || []).map(item => [item.id, {
+      seconds: parseIsoDuration(item.contentDetails?.duration),
+      categoryId: String(item.snippet?.categoryId || ''),
+      liveBroadcast: String(item.snippet?.liveBroadcastContent || 'none')
+    }]));
+  } catch (error) {
+    console.warn('[akilli-algoritma] detay cekilemedi:', error.message);
+    return new Map();
+  }
+}
+
+// Tek bir parcanin elenip elenmeyecegine karar verir; eleniyorsa sebebini doner.
+function judgeTrack(item, detail, config) {
+  const title = normalizeFilterText(item.title);
+  const channel = normalizeFilterText(item.artist_name);
+  const hit = config.keywords.find(word => word && title.includes(word));
+  if (hit) return `Başlıkta engelli kelime: "${hit}"`;
+  const channelHit = config.channels.find(name => name && channel.includes(name));
+  if (channelHit) return `Engelli kanal: "${channelHit}"`;
+  if (detail) {
+    if (detail.liveBroadcast && detail.liveBroadcast !== 'none') return 'Canlı yayın';
+    if (config.requireMusicCategory && detail.categoryId && detail.categoryId !== '10') {
+      return `Müzik kategorisinde değil (kategori ${detail.categoryId})`;
+    }
+    if (detail.seconds > 0) {
+      if (detail.seconds < config.minSeconds) return `Çok kısa (${detail.seconds} sn)`;
+      if (detail.seconds > config.maxSeconds) return `Çok uzun (${Math.round(detail.seconds / 60)} dk)`;
+    }
+  }
+  return '';
+}
+
+// Listeyi suzer; elenenleri kayda yazar.
+async function filterYouTubeMusic(items, source) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return list;
+  const { config, entries } = await loadMusicFilter();
+  if (!config.enabled) return list;
+
+  const needDetails = list
+    .filter(item => !entries.allow.has(String(item.youtube_id)))
+    .map(item => item.youtube_id);
+  const details = await fetchYouTubeDetails(needDetails);
+
+  const kept = [];
+  const removed = [];
+  for (const item of list) {
+    const id = String(item.youtube_id || '');
+    if (entries.allow.has(id)) { kept.push(item); continue; }
+    if (entries.block.has(id)) { removed.push({ item, reason: 'Elle engellendi' }); continue; }
+    const reason = judgeTrack(item, details.get(id), config);
+    if (reason) removed.push({ item, reason });
+    else kept.push(item);
+  }
+
+  if (removed.length) {
+    const values = removed.slice(0, 40);
+    query(
+      `INSERT INTO music_filter_log (youtube_id, title, channel, reason, source)
+       SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])`,
+      [
+        values.map(row => String(row.item.youtube_id || '').slice(0, 64)),
+        values.map(row => String(row.item.title || '').slice(0, 200)),
+        values.map(row => String(row.item.artist_name || '').slice(0, 200)),
+        values.map(row => String(row.reason || '').slice(0, 200)),
+        values.map(() => String(source || '').slice(0, 32))
+      ]
+    ).catch(error => console.warn('[akilli-algoritma] kayit yazilamadi:', error.message));
+  }
+  return kept;
+}
+
 app.get('/api/youtube/search', authMiddleware, async (req, res) => {
   const key = process.env.YOUTUBE_API_KEY || '';
   if (!key) return res.status(503).json({ error: 'YouTube arama şu an kapalı (YOUTUBE_API_KEY tanımlı değil).' });
@@ -12363,7 +12719,7 @@ app.get('/api/youtube/search', authMiddleware, async (req, res) => {
       artist_name: decodeYouTubeEntities(item.snippet?.channelTitle).slice(0, 200),
       cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || ''
     }));
-    res.json(items);
+    res.json(await filterYouTubeMusic(items, 'search'));
   } catch (error) {
     res.status(502).json({ error: 'YouTube bağlantı hatası.' });
   }
@@ -12389,8 +12745,9 @@ app.get('/api/youtube/popular', authMiddleware, async (req, res) => {
       artist_name: decodeYouTubeEntities(item.snippet?.channelTitle).slice(0, 200),
       cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || ''
     }));
-    youtubePopularCache = { at: Date.now(), items };
-    res.json(items);
+    const clean = await filterYouTubeMusic(items, 'popular');
+    youtubePopularCache = { at: Date.now(), items: clean };
+    res.json(clean);
   } catch (error) {
     res.json(youtubePopularCache.items);
   }
@@ -12406,11 +12763,35 @@ app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
   // Aynı video zaten eklenmişse yenisini oluşturma, mevcut kaydı döndür
   const existing = await query("SELECT id, slug FROM songs WHERE youtube_id=$1 AND status='active' ORDER BY id LIMIT 1", [id]);
   if (existing.rows.length) return res.json({ ok: true, id: existing.rows[0].id, slug: existing.rows[0].slug, existed: true });
+  // Akilli Algoritma: reklam, fragman, 30 dakikalik alakasiz video gibi
+  // seyler katologa HIC girmesin. Katologa giren sey "siradaki sarki" olarak
+  // da calindigi icin asil sizinti noktasi burasiydi.
+  let durationSeconds = 0;
+  try {
+    const { config, entries } = await loadMusicFilter();
+    if (config.enabled && !entries.allow.has(id)) {
+      const detail = (await fetchYouTubeDetails([id])).get(id);
+      durationSeconds = detail?.seconds || 0;
+      const reason = entries.block.has(id)
+        ? 'Bu parça yönetim tarafından engellendi'
+        : judgeTrack({ title, artist_name }, detail, config);
+      if (reason) {
+        query(
+          `INSERT INTO music_filter_log (youtube_id, title, channel, reason, source)
+           VALUES ($1,$2,$3,$4,'ekleme')`,
+          [id, String(title).slice(0, 200), String(artist_name).slice(0, 200), String(reason).slice(0, 200)]
+        ).catch(() => {});
+        return res.status(400).json({ error: `Bu içerik müzik olarak eklenemez. ${reason}`, reason });
+      }
+    }
+  } catch (error) {
+    console.warn('[akilli-algoritma] ekleme kontrolu yapilamadi:', error.message);
+  }
   const audio_url = 'https://www.youtube.com/watch?v=' + id;
   const { rows } = await query(
-    `INSERT INTO songs (uploader_id, song_type, source, youtube_id, title, artist_name, cover_url, audio_url, slug)
-     VALUES ($1,'own','youtube',$2,$3,$4,$5,$6,'tmp') RETURNING id`,
-    [req.user.id, id, String(title).slice(0, 200), String(artist_name).slice(0, 200), String(cover_url || '').slice(0, 500), audio_url]
+    `INSERT INTO songs (uploader_id, song_type, source, youtube_id, title, artist_name, cover_url, audio_url, slug, duration_seconds)
+     VALUES ($1,'own','youtube',$2,$3,$4,$5,$6,'tmp',$7) RETURNING id`,
+    [req.user.id, id, String(title).slice(0, 200), String(artist_name).slice(0, 200), String(cover_url || '').slice(0, 500), audio_url, durationSeconds || null]
   );
   const newId = rows[0].id;
   const slug = makeSongSlug(title, newId);

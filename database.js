@@ -1208,6 +1208,33 @@ async function initDb() {
 
     -- Yonetim paneli erisim kaydi: paneli kim ne zaman acti, sifreyle
     -- girebildi mi, hangi cihaz ve IP ile.
+    -- Akilli Algoritma: YouTube muziklerinde reklam/alakasiz video ayiklama.
+    -- mode='block' o parcayi her zaman eler, mode='allow' hicbir kurala
+    -- takilmamasini saglar (elle "bunu cikarma" demek icin).
+    CREATE TABLE IF NOT EXISTS music_filter_entries (
+      id BIGSERIAL PRIMARY KEY,
+      youtube_id TEXT NOT NULL UNIQUE,
+      title TEXT DEFAULT '',
+      channel TEXT DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'block',
+      reason TEXT DEFAULT '',
+      created_by TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_music_filter_mode ON music_filter_entries(mode, created_at DESC);
+
+    -- Elenen parcalarin kaydi: neyin neden elendigi panelden gorulebilsin.
+    CREATE TABLE IF NOT EXISTS music_filter_log (
+      id BIGSERIAL PRIMARY KEY,
+      youtube_id TEXT NOT NULL,
+      title TEXT DEFAULT '',
+      channel TEXT DEFAULT '',
+      reason TEXT DEFAULT '',
+      source TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_music_filter_log_time ON music_filter_log(created_at DESC);
+
     CREATE TABLE IF NOT EXISTS admin_access_log (
       id BIGSERIAL PRIMARY KEY,
       event TEXT NOT NULL,

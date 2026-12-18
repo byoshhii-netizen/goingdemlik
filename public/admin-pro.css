@@ -1158,3 +1158,48 @@ a.adm-kpi:hover { border-color: var(--border-strong); background: var(--bg3); tr
 .adm-access-event.is-green { background: rgba(74, 222, 128, .14); color: #86efac; }
 .adm-access-event.is-red { background: rgba(239, 68, 68, .14); color: #fca5a5; }
 .adm-access-row.is-red td { background: rgba(239, 68, 68, .05); }
+
+/* ==================================================================
+ * AKILLI ALGORITMA
+ * ================================================================== */
+.smart-stats {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px; margin-bottom: 18px;
+}
+.smart-stat {
+  display: grid; justify-items: start; gap: 2px;
+  padding: 14px 16px; border-radius: 12px;
+  background: var(--bg2); border: 1px solid var(--border);
+}
+.smart-stat > span {
+  width: 30px; height: 30px; border-radius: 8px; margin-bottom: 5px;
+  display: grid; place-items: center;
+  background: var(--bg3); color: var(--red2); font-size: 12px;
+}
+.smart-stat b { font-size: 22px; font-weight: 800; }
+.smart-stat small { font-size: 11.5px; color: var(--text3); }
+
+.smart-table { width: 100%; border-collapse: collapse; }
+.smart-table th {
+  text-align: left; padding: 11px 14px;
+  font-size: 10.5px; font-weight: 800; letter-spacing: .08em;
+  color: var(--text3); text-transform: uppercase;
+  border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.smart-table td {
+  padding: 11px 14px; font-size: 12.5px;
+  border-bottom: 1px solid var(--border); vertical-align: middle;
+}
+.smart-table tr:last-child td { border-bottom: 0; }
+.smart-table small { color: var(--text3); }
+.smart-table code { font-size: 11.5px; padding: 1px 5px; border-radius: 4px; background: var(--bg3); }
+
+.smart-mode, .smart-verdict {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; white-space: nowrap;
+}
+.smart-mode.is-allow, .smart-verdict.is-in { background: rgba(74, 222, 128, .14); color: #86efac; }
+.smart-mode.is-block, .smart-verdict.is-out { background: rgba(239, 68, 68, .14); color: #fca5a5; }
+/* Elenecek satir listede hemen secilsin. */
+.smart-row-removed td { background: rgba(239, 68, 68, .05); }

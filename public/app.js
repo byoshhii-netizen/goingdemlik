@@ -12110,13 +12110,20 @@ async function showNewVideoModal(existing = null, forceReals = false) {
   videoFilter?.addEventListener('change', syncVideoComposer);
   syncVideoComposer();
 
-  videoInput?.addEventListener('change', async () => {
-    const file = videoInput.files[0];
-    if (!file) return;
+  // Dogrudan baglama bazi durumlarda hic kurulmuyordu (videoInput null
+  // oldugunda `?.` sessizce yutuyor): kullanici video seciyor, hicbir sey
+  // olmuyordu. Artik hem dogrudan hem de belge seviyesinde delege edilmis
+  // bir dinleyici var; ayni dosya iki kez islenmesin diye nobetci tutuluyor.
+  let lastPickedVideoFile = null;
+  const onVideoPicked = async () => {
+    const liveInput = document.getElementById('video-file') || videoInput;
+    const file = liveInput?.files?.[0];
+    if (!file || file === lastPickedVideoFile) return;
+    lastPickedVideoFile = file;
     // Eskiden video olmayan bir dosya secilince hicbir sey olmuyordu;
     // kullanici neden "almadigini" goremiyordu.
     if (!isLikelyVideoFile(file)) {
-      videoInput.value = '';
+      liveInput.value = '';
       const error = $('#video-error');
       if (error) error.textContent = `"${file.name}" bir video dosyası değil. MP4, MOV, WEBM veya MKV dene.`;
       toast('Bu dosya video değil.', 'error');
@@ -12144,10 +12151,10 @@ async function showNewVideoModal(existing = null, forceReals = false) {
     autoBannerFile = null;
     autoBannerPromise = new Promise(resolve => {
       window.setTimeout(async () => {
-        if (!videoInput.files[0] || videoInput.files[0] !== file || bannerInput?.files?.length) return resolve(null);
+        if (!liveInput.files[0] || liveInput.files[0] !== file || bannerInput?.files?.length) return resolve(null);
         try {
           const poster = await generateVideoPoster(file);
-          if (videoInput.files[0] !== file || bannerInput?.files?.length) return resolve(null);
+          if (liveInput.files[0] !== file || bannerInput?.files?.length) return resolve(null);
           autoBannerFile = poster;
           resolve(autoBannerFile);
         } catch (error) {
@@ -12156,7 +12163,19 @@ async function showNewVideoModal(existing = null, forceReals = false) {
         }
       }, 0);
     });
-  });
+  };
+  videoInput?.addEventListener('change', onVideoPicked);
+  // Yedek yol: belgeye bir kez baglanan tek bir dinleyici, her zaman en son
+  // acilan besteci penceresinin isleyicisini cagirir. Boylece dogrudan
+  // baglama kurulmasa bile video secimi kesinlikle islenir.
+  videoPickHandler = onVideoPicked;
+  if (!videoPickDelegateBound) {
+    videoPickDelegateBound = true;
+    document.addEventListener('change', event => {
+      if (event.target && event.target.id === 'video-file') videoPickHandler?.();
+    });
+  }
+
   bannerInput?.addEventListener('change', () => {
     const file = bannerInput.files[0];
     const preview = $('#video-banner-preview');
@@ -27673,6 +27692,10 @@ const VIDEO_EXTENSION_MIMES = {
   ts: 'video/mp2t', mts: 'video/mp2t', m2ts: 'video/mp2t',
   flv: 'video/x-flv', wmv: 'video/x-ms-wmv'
 };
+
+// Video secimi icin tek seferlik belge dinleyicisi (bkz. showNewVideoModal).
+let videoPickHandler = null;
+let videoPickDelegateBound = false;
 
 function videoFileMimetype(file) {
   const reported = String(file?.type || '').toLowerCase();

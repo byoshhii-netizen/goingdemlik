@@ -609,6 +609,7 @@ const ADMIN_SECTION_SLUGS = {
   'route-logs': 'route-loglari',
   firewall: 'guvenlik-duvari',
   'admin-access': 'panel-erisimi',
+  'smart-algorithm': 'akilli-algoritma',
   'cc-overview': 'ana-kontrol',
   'cc-content': 'icerik-yonetimi',
   'cc-users': 'kullanici-kontrolu',
@@ -879,6 +880,7 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     forums: renderForums, books: renderBooks, poems: renderPoems, videos: renderVideos, photos: renderAdminPhotos, stories: renderAdminStories, 'ad-submissions': renderAdSubmissions, 'video-ads': renderVideoAds, 'music-ads': renderMusicAds, 'reals-ads': renderRealsAds, groups: renderGroups, artists: renderArtists,
     levels: renderLevels, tags: renderTags, logs: renderLogs, 'route-logs': renderRouteLogs, firewall: renderFirewall,
     'admin-access': renderAdminAccess,
+    'smart-algorithm': renderSmartAlgorithm,
     'cc-overview': renderCcOverview, 'cc-content': renderCcContent, 'cc-users': renderCcUsers,
     'cc-switches': renderCcSwitches, 'cc-uploads': renderCcUploads, 'cc-audit': renderCcAudit, 'authority-logs': renderAuthorityLogs,
     settings: renderSettings, messages: renderAdminMessages, 'message-reports': renderMessageReports,
@@ -3797,6 +3799,272 @@ async function renderQuickRegistrationLogs(main) {
     const search = event.target.value.trim().toLocaleLowerCase('tr-TR');
     const filtered = logs.filter(log => JSON.stringify(log).toLocaleLowerCase('tr-TR').includes(search));
     $('#quick-registration-logs-list').innerHTML = render(filtered);
+  });
+}
+
+// ===== AKILLI ALGORITMA ====================================================
+// YouTube muziklerine karisan reklam, fragman, shorts ve muzik olmayan
+// videolari eleyen sistemin yonetim ekrani.
+function smartDurationLabel(seconds) {
+  const total = Math.max(0, Number(seconds) || 0);
+  if (!total) return '—';
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function smartEntryRowHTML(entry) {
+  const allow = entry.mode === 'allow';
+  return `<tr>
+    <td><span class="smart-mode ${allow ? 'is-allow' : 'is-block'}">
+      <i class="fas fa-${allow ? 'shield-halved' : 'ban'}"></i> ${allow ? 'Çıkarma' : 'Her zaman ele'}</span></td>
+    <td><b>${escHtml(entry.title || entry.youtube_id)}</b><br><small>${escHtml(entry.channel || '')}</small></td>
+    <td><a href="https://www.youtube.com/watch?v=${encodeURIComponent(entry.youtube_id)}" target="_blank" rel="noopener noreferrer"><code>${escHtml(entry.youtube_id)}</code></a></td>
+    <td><small>${escHtml(entry.reason || '—')}</small></td>
+    <td><small>${escHtml(entry.created_by || '')}</small></td>
+    <td><button class="btn btn-danger btn-xs smart-entry-del" data-id="${entry.id}" title="Listeden çıkar"><i class="fas fa-trash"></i></button></td>
+  </tr>`;
+}
+
+function smartSearchRowHTML(item) {
+  const removed = !!item.would_remove;
+  return `<tr class="${removed ? 'smart-row-removed' : ''}">
+    <td style="width:92px"><img src="${escHtml(item.cover_url || '')}" alt="" style="width:84px;height:48px;object-fit:cover;border-radius:6px" /></td>
+    <td><b>${escHtml(item.title)}</b><br><small>${escHtml(item.artist_name)}</small></td>
+    <td><small>${escHtml(smartDurationLabel(item.duration_seconds))}</small></td>
+    <td>${removed
+      ? `<span class="smart-verdict is-out"><i class="fas fa-filter-circle-xmark"></i> ${escHtml(item.would_remove)}</span>`
+      : '<span class="smart-verdict is-in"><i class="fas fa-check"></i> Listede kalır</span>'}</td>
+    <td style="white-space:nowrap">
+      <button class="btn btn-outline btn-xs smart-add" data-mode="allow"
+        data-id="${escHtml(item.youtube_id)}" data-title="${escHtml(item.title)}" data-channel="${escHtml(item.artist_name)}">
+        <i class="fas fa-shield-halved"></i> Çıkarma
+      </button>
+      <button class="btn btn-danger btn-xs smart-add" data-mode="block"
+        data-id="${escHtml(item.youtube_id)}" data-title="${escHtml(item.title)}" data-channel="${escHtml(item.artist_name)}">
+        <i class="fas fa-ban"></i> Ele
+      </button>
+    </td>
+  </tr>`;
+}
+
+async function renderSmartAlgorithm(main) {
+  main.innerHTML = '<div style="padding:40px;text-align:center"><div class="spinner"></div></div>';
+  let data;
+  try { data = await adminApi('/music-filter'); }
+  catch (error) { main.innerHTML = `<p style="color:var(--red2);padding:20px">${escHtml(error.message)}</p>`; return; }
+  const config = data.config || {};
+  const summary = data.summary || {};
+
+  main.innerHTML = `
+    <div class="adm-section-header">
+      <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-wand-magic-sparkles"></i></div> Akıllı Algoritma</div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-body" style="padding:16px 18px;color:var(--text2);font-size:12.5px;line-height:1.6">
+        YouTube'dan gelen müzik listelerine reklam, fragman, shorts, podcast ve müzik olmayan videolar karışabiliyor.
+        Bu bölüm onları otomatik eler. Elemeyi istemediğin bir parça varsa aşağıdan aratıp <b>"Çıkarma"</b> diyebilirsin.
+      </div>
+    </div>
+
+    <div class="smart-stats">
+      <div class="smart-stat"><span><i class="fas fa-filter-circle-xmark"></i></span><b>${summary.total_24h || 0}</b><small>eleme · son 24 saat</small></div>
+      <div class="smart-stat"><span><i class="fas fa-compact-disc"></i></span><b>${summary.distinct_24h || 0}</b><small>farklı parça · 24 saat</small></div>
+      <div class="smart-stat"><span><i class="fas fa-list-check"></i></span><b>${(data.entries || []).length}</b><small>elle kayıt</small></div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-sliders" style="color:var(--red2);margin-right:8px"></i>Kurallar</span></div>
+      <div class="card-body" style="display:grid;gap:14px">
+        <label class="checkbox-label"><input type="checkbox" id="smart-enabled" ${config.enabled ? 'checked' : ''} /> Akıllı Algoritma açık</label>
+        <label class="checkbox-label"><input type="checkbox" id="smart-category" ${config.requireMusicCategory ? 'checked' : ''} /> Yalnızca YouTube'un müzik kategorisindekiler kalsın</label>
+        <div class="form-row">
+          <div><label>En kısa süre (saniye)</label><input type="number" id="smart-min" min="0" max="3600" value="${Number(config.minSeconds) || 0}" />
+            <small style="color:var(--text3)">Bundan kısa olanlar elenir; shorts ve reklamlar genelde 45 saniyenin altında.</small></div>
+          <div><label>En uzun süre (saniye)</label><input type="number" id="smart-max" min="30" max="36000" value="${Number(config.maxSeconds) || 900}" />
+            <small style="color:var(--text3)">Bundan uzun olanlar elenir; mix, full album ve podcast'ler için.</small></div>
+        </div>
+        <div><label>Engelli kelimeler <small style="color:var(--text3)">(her satıra bir tane)</small></label>
+          <textarea id="smart-keywords" rows="7" style="font-family:ui-monospace,monospace;font-size:12px">${escHtml(config.keywords || '')}</textarea></div>
+        <div><label>Engelli kanallar <small style="color:var(--text3)">(her satıra bir tane, boş bırakılabilir)</small></label>
+          <textarea id="smart-channels" rows="4" style="font-family:ui-monospace,monospace;font-size:12px">${escHtml(config.channels || '')}</textarea></div>
+        <div style="display:flex;gap:10px;align-items:center">
+          <button class="btn btn-primary" id="smart-save"><i class="fas fa-floppy-disk"></i> Kaydet</button>
+          <button class="btn btn-outline" id="smart-reset"><i class="fas fa-rotate-left"></i> Varsayılanlara dön</button>
+          <span id="smart-saved" style="color:var(--green);font-size:12px"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-magnifying-glass" style="color:var(--red2);margin-right:8px"></i>Parça ara ve karar ver</span></div>
+      <div class="card-body">
+        <div class="adm-search" style="margin-bottom:12px">
+          <i class="fas fa-search"></i>
+          <input type="text" id="smart-search" placeholder="Şarkı veya sanatçı ara..." style="min-width:320px" />
+          <button class="btn btn-outline btn-sm" id="smart-search-btn" style="margin-left:8px">Ara</button>
+        </div>
+        <div style="overflow-x:auto"><table class="adm-table smart-table"><tbody id="smart-search-body">
+          <tr><td style="padding:22px;text-align:center;color:var(--text3)">Bir şey arat: her sonucun elenip elenmeyeceğini burada görürsün.</td></tr>
+        </tbody></table></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-broom" style="color:var(--red2);margin-right:8px"></i>Katalog temizliği</span>
+        <button class="btn btn-outline btn-sm" id="smart-scan" style="margin-left:auto"><i class="fas fa-radar"></i> Kataloğu tara</button>
+      </div>
+      <div class="card-body">
+        <p style="margin:0 0 12px;color:var(--text2);font-size:12.5px;line-height:1.6">
+          Kurallar yeni eklemeleri engeller. Daha önce eklenmiş olanlar katalogda kalır ve
+          <b>"sıradaki şarkı"</b> olarak çalınır. Burası onları bulur.
+        </p>
+        <div id="smart-scan-result"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-list-check" style="color:var(--red2);margin-right:8px"></i>Elle eklenenler</span></div>
+      <div class="card-body" style="padding:0;overflow-x:auto">
+        <table class="adm-table smart-table"><thead><tr>
+          <th>Karar</th><th>Parça</th><th>Kimlik</th><th>Not</th><th>Ekleyen</th><th></th>
+        </tr></thead><tbody id="smart-entries">
+          ${(data.entries || []).length ? data.entries.map(smartEntryRowHTML).join('')
+            : '<tr><td colspan="6" style="padding:24px;text-align:center;color:var(--text3)">Henüz elle eklenmiş kayıt yok.</td></tr>'}
+        </tbody></table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><span><i class="fas fa-clock-rotate-left" style="color:var(--red2);margin-right:8px"></i>Son elenenler</span></div>
+      <div class="card-body" style="padding:0;overflow-x:auto">
+        <table class="adm-table smart-table"><thead><tr>
+          <th>Parça</th><th>Kanal</th><th>Sebep</th><th>Kaynak</th><th>Zaman</th>
+        </tr></thead><tbody>
+          ${(data.log || []).length ? data.log.map(row => `<tr>
+            <td><b>${escHtml(row.title || row.youtube_id)}</b></td>
+            <td><small>${escHtml(row.channel || '')}</small></td>
+            <td><small>${escHtml(row.reason || '')}</small></td>
+            <td><small>${escHtml(row.source === 'popular' ? 'Popüler liste' : 'Arama')}</small></td>
+            <td><small>${escHtml(new Date(row.created_at).toLocaleString('tr-TR'))}</small></td>
+          </tr>`).join('')
+          : '<tr><td colspan="5" style="padding:24px;text-align:center;color:var(--text3)">Henüz eleme yapılmadı.</td></tr>'}
+        </tbody></table>
+      </div>
+    </div>`;
+
+  const save = async () => {
+    try {
+      await adminApi('/music-filter', { method: 'PUT', body: JSON.stringify({
+        enabled: $('#smart-enabled').checked,
+        requireMusicCategory: $('#smart-category').checked,
+        minSeconds: Number($('#smart-min').value),
+        maxSeconds: Number($('#smart-max').value),
+        keywords: $('#smart-keywords').value,
+        channels: $('#smart-channels').value
+      }) });
+      $('#smart-saved').textContent = 'Kaydedildi';
+      setTimeout(() => { const el = $('#smart-saved'); if (el) el.textContent = ''; }, 2500);
+    } catch (error) { toast(error.message, 'error'); }
+  };
+  $('#smart-save').addEventListener('click', save);
+  $('#smart-reset').addEventListener('click', async () => {
+    if (!await CigCigDialogs.confirm('Kurallar varsayılan haline dönsün mü? Elle eklediğin kayıtlar silinmez.')) return;
+    const d = data.defaults || {};
+    $('#smart-enabled').checked = !!d.enabled;
+    $('#smart-category').checked = !!d.requireMusicCategory;
+    $('#smart-min').value = d.minSeconds;
+    $('#smart-max').value = d.maxSeconds;
+    $('#smart-keywords').value = d.keywords || '';
+    $('#smart-channels').value = '';
+    save();
+  });
+
+  const searchBody = $('#smart-search-body');
+  const runSearch = async () => {
+    const q = $('#smart-search').value.trim();
+    if (!q) return;
+    searchBody.innerHTML = '<tr><td style="padding:22px;text-align:center"><div class="spinner"></div></td></tr>';
+    try {
+      const results = await adminApi('/music-filter/search?q=' + encodeURIComponent(q));
+      searchBody.innerHTML = results.length ? results.map(smartSearchRowHTML).join('')
+        : '<tr><td style="padding:22px;text-align:center;color:var(--text3)">Sonuç bulunamadı.</td></tr>';
+      bindSearchButtons();
+    } catch (error) {
+      searchBody.innerHTML = `<tr><td style="padding:22px;text-align:center;color:var(--red2)">${escHtml(error.message)}</td></tr>`;
+    }
+  };
+  $('#smart-search-btn').addEventListener('click', runSearch);
+  $('#smart-search').addEventListener('keydown', event => { if (event.key === 'Enter') runSearch(); });
+
+  function bindSearchButtons() {
+    main.querySelectorAll('.smart-add').forEach(button => {
+      button.addEventListener('click', async () => {
+        try {
+          await adminApi('/music-filter/entries', { method: 'POST', body: JSON.stringify({
+            youtube_id: button.dataset.id, title: button.dataset.title,
+            channel: button.dataset.channel, mode: button.dataset.mode,
+            reason: button.dataset.mode === 'allow' ? 'Elle korundu' : 'Elle engellendi'
+          }) });
+          toast(button.dataset.mode === 'allow' ? 'Bu parça artık elenmeyecek' : 'Bu parça artık elenecek');
+          renderSmartAlgorithm(main);
+        } catch (error) { toast(error.message, 'error'); }
+      });
+    });
+  }
+
+  $('#smart-scan').addEventListener('click', async () => {
+    const box = $('#smart-scan-result');
+    box.innerHTML = '<div style="padding:18px;text-align:center"><div class="spinner"></div></div>';
+    try {
+      const result = await adminApi('/music-filter/scan');
+      if (!result.flagged.length) {
+        box.innerHTML = `<p style="padding:14px;color:var(--green)"><i class="fas fa-circle-check"></i> ${result.scanned} parça tarandı, kurala takılan yok.</p>`;
+        return;
+      }
+      box.innerHTML = `
+        <p style="margin:0 0 10px;font-size:12.5px"><b>${result.scanned}</b> parça tarandı, <b style="color:var(--red2)">${result.flagged.length}</b> tanesi kurala takılıyor.</p>
+        <div style="overflow-x:auto"><table class="adm-table smart-table"><thead><tr>
+          <th style="width:34px"><input type="checkbox" id="smart-scan-all" checked /></th>
+          <th>Parça</th><th>Süre</th><th>Sebep</th>
+        </tr></thead><tbody>
+          ${result.flagged.map(row => `<tr>
+            <td><input type="checkbox" class="smart-scan-pick" value="${row.id}" checked /></td>
+            <td><b>${escHtml(row.title)}</b><br><small>${escHtml(row.artist_name)}</small></td>
+            <td><small>${escHtml(smartDurationLabel(row.duration_seconds))}</small></td>
+            <td><span class="smart-verdict is-out">${escHtml(row.reason)}</span></td>
+          </tr>`).join('')}
+        </tbody></table></div>
+        <button class="btn btn-danger" id="smart-cleanup" style="margin-top:12px">
+          <i class="fas fa-trash"></i> Seçilenleri katalogdan kaldır
+        </button>`;
+      $('#smart-scan-all').addEventListener('change', event => {
+        box.querySelectorAll('.smart-scan-pick').forEach(item => { item.checked = event.target.checked; });
+      });
+      $('#smart-cleanup').addEventListener('click', async () => {
+        const ids = [...box.querySelectorAll('.smart-scan-pick:checked')].map(item => Number(item.value));
+        if (!ids.length) return toast('Hiçbir parça seçilmedi.', 'error');
+        if (!await CigCigDialogs.confirm(`${ids.length} parça katalogdan kaldırılsın mı? Kayıtlar silinmez, arşivlenir ve bir daha eklenemez.`)) return;
+        try {
+          const out = await adminApi('/music-filter/cleanup', { method: 'POST', body: JSON.stringify({ ids }) });
+          toast(`${out.removed} parça kaldırıldı`);
+          renderSmartAlgorithm(main);
+        } catch (error) { toast(error.message, 'error'); }
+      });
+    } catch (error) {
+      box.innerHTML = `<p style="padding:14px;color:var(--red2)">${escHtml(error.message)}</p>`;
+    }
+  });
+
+  main.querySelectorAll('.smart-entry-del').forEach(button => {
+    button.addEventListener('click', async () => {
+      try {
+        await adminApi('/music-filter/entries/' + encodeURIComponent(button.dataset.id), { method: 'DELETE' });
+        toast('Kayıt listeden çıkarıldı');
+        renderSmartAlgorithm(main);
+      } catch (error) { toast(error.message, 'error'); }
+    });
   });
 }
 
