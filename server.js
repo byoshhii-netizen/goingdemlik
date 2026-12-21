@@ -11162,6 +11162,97 @@ app.post('/api/admin/auth/quick-login', authMiddleware, async (req, res) => {
   }
 });
 
+// ===== DINLEME GECMISI =====================================================
+// Hesap acildigindan beri her dinleme, saniyesiyle birlikte. Metin, tarih
+// araligi ve ay adiyla aranabilir.
+const TURKISH_MONTHS = [
+  'ocak', 'şubat', 'mart', 'nisan', 'mayıs', 'haziran',
+  'temmuz', 'ağustos', 'eylül', 'ekim', 'kasım', 'aralık'
+];
+
+function monthFromTerm(term) {
+  const value = String(term || '').toLocaleLowerCase('tr-TR').trim();
+  if (!value) return 0;
+  const index = TURKISH_MONTHS.findIndex(name => name === value || name.startsWith(value));
+  return index >= 0 ? index + 1 : 0;
+}
+
+app.get('/api/me/listening-history', authMiddleware, async (req, res) => {
+  try {
+    const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 60));
+    const offset = Math.max(0, Number.parseInt(req.query.offset, 10) || 0);
+    const term = String(req.query.q || '').trim();
+    const month = Number.parseInt(req.query.month, 10) || monthFromTerm(term);
+    const year = Number.parseInt(req.query.year, 10) || 0;
+    const from = String(req.query.from || '').trim();
+    const to = String(req.query.to || '').trim();
+
+    // Ay adi arandiysa metin suzgeci olarak kullanma.
+    const textTerm = month && monthFromTerm(term) ? '' : term;
+
+    const where = ['p.user_id = $1'];
+    const params = [req.user.id];
+    const add = value => { params.push(value); return `$${params.length}`; };
+
+    if (textTerm) {
+      const like = add(`%${textTerm.toLocaleLowerCase('tr-TR')}%`);
+      where.push(`(LOWER(s.title) LIKE ${like} OR LOWER(s.artist_name) LIKE ${like})`);
+    }
+    if (month >= 1 && month <= 12) where.push(`EXTRACT(MONTH FROM p.played_at) = ${add(month)}`);
+    if (year > 1970) where.push(`EXTRACT(YEAR FROM p.played_at) = ${add(year)}`);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from)) where.push(`p.played_at >= ${add(from)}::date`);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(to)) where.push(`p.played_at < (${add(to)}::date + INTERVAL '1 day')`);
+    const whereSql = where.join(' AND ');
+
+    const { rows } = await query(
+      `SELECT p.id, p.played_at, s.id AS song_id, s.slug, s.title, s.artist_name,
+              s.cover_url, s.source, s.youtube_id,
+              (SELECT COUNT(*) FROM user_song_plays x
+                WHERE x.user_id = p.user_id AND x.song_id = p.song_id)::int AS song_play_count
+         FROM user_song_plays p
+         JOIN songs s ON s.id = p.song_id
+        WHERE ${whereSql}
+        ORDER BY p.played_at DESC
+        LIMIT ${add(limit)} OFFSET ${add(offset)}`,
+      params
+    );
+
+    const summaryParams = params.slice(0, params.length - 2);
+    const { rows: summary } = await query(
+      `SELECT COUNT(*)::int AS total_plays,
+              COUNT(DISTINCT p.song_id)::int AS distinct_songs,
+              MIN(p.played_at) AS first_play,
+              MAX(p.played_at) AS last_play
+         FROM user_song_plays p
+         JOIN songs s ON s.id = p.song_id
+        WHERE ${whereSql}`,
+      summaryParams
+    );
+
+    const { rows: top } = await query(
+      `SELECT s.title, s.artist_name, s.slug, COUNT(*)::int AS plays
+         FROM user_song_plays p
+         JOIN songs s ON s.id = p.song_id
+        WHERE ${whereSql}
+        GROUP BY s.id, s.title, s.artist_name, s.slug
+        ORDER BY plays DESC, MAX(p.played_at) DESC
+        LIMIT 5`,
+      summaryParams
+    );
+
+    res.json({
+      entries: rows,
+      summary: summary[0] || {},
+      top,
+      months: TURKISH_MONTHS,
+      has_more: rows.length === limit
+    });
+  } catch (error) {
+    console.error('[dinleme-gecmisi] hata:', error.message);
+    res.status(500).json({ error: 'Dinleme geçmişi yüklenemedi.' });
+  }
+});
+
 // Site tarafi: "Admin" tusu yalnizca yetkisi olanlara gosterilir.
 app.get('/api/me/admin-access', authMiddleware, async (req, res) => {
   try {
@@ -13543,9 +13634,9 @@ app.post('/api/songs/:slug/play', optionalAuth, async (req, res) => {
   // Kullanıcının dinleme geçmişi (şifre kurtarma doğrulaması için)
   if (req.user?.id) {
     try {
+      // Gecmis artik budanmiyor: hesap acildigindan beri her dinleme saniyesiyle
+      // birlikte saklanir (ayarlardaki "Dinleme gecmisi" ekrani bunu kullanir).
       await query('INSERT INTO user_song_plays (user_id, song_id) VALUES ($1,$2)', [req.user.id, rows[0].id]);
-      await query(`DELETE FROM user_song_plays WHERE user_id=$1 AND id NOT IN
-        (SELECT id FROM user_song_plays WHERE user_id=$1 ORDER BY played_at DESC LIMIT 50)`, [req.user.id]);
     } catch { /* geçmiş yazılamazsa dinlemeyi engelleme */ }
   }
   res.json({ ok: true });

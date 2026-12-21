@@ -903,6 +903,8 @@ async function initDb() {
       played_at TIMESTAMP NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_user_song_plays_user ON user_song_plays(user_id, played_at DESC);
+    -- Dinleme gecmisi ekranindaki arama/tarih suzgecleri icin.
+    CREATE INDEX IF NOT EXISTS idx_user_song_plays_song ON user_song_plays(user_id, song_id);
     -- Giriş kayıtları (güvenlik sayfası)
     CREATE TABLE IF NOT EXISTS login_events (
       id BIGSERIAL PRIMARY KEY,

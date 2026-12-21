@@ -14897,6 +14897,158 @@ async function togglePushNotifications(button) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// DİNLEME GEÇMİŞİ (ayarlar → Müzik)
+// Hesap açıldığından beri her dinleme, saatiyle ve saniyesiyle. Metin, tarih
+// aralığı ve ay adıyla aranabilir.
+// ---------------------------------------------------------------------------
+const LISTEN_MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
+  'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+
+function listenTimeLabel(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return date.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function listenDayLabel(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return date.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
+}
+
+async function renderListeningHistory() {
+  const box = document.getElementById('listen-history-body');
+  if (!box) return;
+
+  const state = { q: '', month: 0, from: '', to: '', offset: 0, entries: [] };
+
+  const buildQuery = () => {
+    const params = new URLSearchParams({ limit: '60', offset: String(state.offset) });
+    if (state.q) params.set('q', state.q);
+    if (state.month) params.set('month', String(state.month));
+    if (state.from) params.set('from', state.from);
+    if (state.to) params.set('to', state.to);
+    return params.toString();
+  };
+
+  const shell = () => `
+    <p class="settings-help">Hesabını açtığından beri dinlediğin her şey burada; saatiyle, saniyesiyle ve o parçayı toplam kaç kez dinlediğinle birlikte.</p>
+    <div class="listen-history-tools">
+      <div class="listen-history-search">
+        <i class="fas fa-search" aria-hidden="true"></i>
+        <input type="search" id="listen-q" placeholder="Şarkı, sanatçı veya ay adı ara (örn. kasım)" value="${escHtml(state.q)}" />
+      </div>
+      <div class="listen-history-dates">
+        <label>Başlangıç<input type="date" id="listen-from" value="${escHtml(state.from)}" /></label>
+        <label>Bitiş<input type="date" id="listen-to" value="${escHtml(state.to)}" /></label>
+        <button type="button" class="btn btn-ghost btn-sm" id="listen-clear"><i class="fas fa-rotate-left"></i> Temizle</button>
+      </div>
+      <div class="listen-history-months">
+        ${LISTEN_MONTHS.map((name, index) => `<button type="button" class="listen-month${state.month === index + 1 ? ' is-active' : ''}" data-month="${index + 1}">${name}</button>`).join('')}
+      </div>
+    </div>
+    <div id="listen-history-summary"></div>
+    <div id="listen-history-list"></div>`;
+
+  const draw = async (append = false) => {
+    const list = document.getElementById('listen-history-list');
+    if (list && !append) list.innerHTML = '<div class="listen-history-loading"><div class="spinner"></div></div>';
+    let data;
+    try {
+      data = await api('/me/listening-history?' + buildQuery());
+    } catch (error) {
+      if (list) list.innerHTML = `<p class="form-error">${escHtml(error.message || 'Geçmiş yüklenemedi.')}</p>`;
+      return;
+    }
+    state.entries = append ? [...state.entries, ...data.entries] : data.entries;
+
+    const summary = data.summary || {};
+    const summaryBox = document.getElementById('listen-history-summary');
+    if (summaryBox) {
+      summaryBox.innerHTML = `<div class="listen-history-stats">
+        <div><strong>${summary.total_plays || 0}</strong><small>dinleme</small></div>
+        <div><strong>${summary.distinct_songs || 0}</strong><small>farklı parça</small></div>
+        ${summary.first_play ? `<div><strong>${escHtml(new Date(summary.first_play).toLocaleDateString('tr-TR'))}</strong><small>ilk dinleme</small></div>` : ''}
+        ${summary.last_play ? `<div><strong>${escHtml(new Date(summary.last_play).toLocaleDateString('tr-TR'))}</strong><small>son dinleme</small></div>` : ''}
+      </div>
+      ${(data.top || []).length ? `<div class="listen-history-top">
+        <span class="listen-history-top-title">En çok dinlediklerin</span>
+        ${data.top.map((row, index) => `<span class="listen-top-row"><b>${index + 1}.</b> ${escHtml(row.title)} <small>${escHtml(row.artist_name || '')}</small> <em>${row.plays}×</em></span>`).join('')}
+      </div>` : ''}`;
+    }
+
+    if (!list) return;
+    if (!state.entries.length) {
+      list.innerHTML = '<p class="listen-history-empty">Bu aramaya uyan dinleme yok.</p>';
+      return;
+    }
+    // Güne göre grupla.
+    const days = [];
+    state.entries.forEach(entry => {
+      const key = new Date(entry.played_at).toDateString();
+      const last = days[days.length - 1];
+      if (last && last.key === key) last.items.push(entry);
+      else days.push({ key, label: listenDayLabel(entry.played_at), items: [entry] });
+    });
+
+    list.innerHTML = `${days.map(day => `
+      <section class="listen-day">
+        <h4>${escHtml(day.label)} <span>${day.items.length} dinleme</span></h4>
+        ${day.items.map(entry => `<div class="listen-row">
+          <span class="listen-time">${escHtml(listenTimeLabel(entry.played_at))}</span>
+          ${entry.cover_url ? `<img src="${escHtml(entry.cover_url)}" alt="" class="listen-cover" />` : '<span class="listen-cover listen-cover--ph"><i class="fas fa-music"></i></span>'}
+          <span class="listen-info">
+            <b>${escHtml(entry.title)}</b>
+            <small>${escHtml(entry.artist_name || '')}${entry.source === 'youtube' ? ' · YouTube' : ''}</small>
+          </span>
+          <span class="listen-count" title="Bu parçayı toplam kaç kez dinledin">${entry.song_play_count}×</span>
+        </div>`).join('')}
+      </section>`).join('')}
+      ${data.has_more ? '<button type="button" class="btn btn-outline listen-more" id="listen-more">Daha fazla göster</button>' : ''}`;
+
+    document.getElementById('listen-more')?.addEventListener('click', () => {
+      state.offset += 60;
+      draw(true);
+    });
+  };
+
+  box.innerHTML = shell();
+
+  let searchTimer = null;
+  document.getElementById('listen-q')?.addEventListener('input', event => {
+    state.q = event.target.value.trim();
+    state.offset = 0;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => draw(), 320);
+  });
+  const onDate = () => {
+    state.from = document.getElementById('listen-from')?.value || '';
+    state.to = document.getElementById('listen-to')?.value || '';
+    state.offset = 0;
+    draw();
+  };
+  document.getElementById('listen-from')?.addEventListener('change', onDate);
+  document.getElementById('listen-to')?.addEventListener('change', onDate);
+  box.querySelectorAll('.listen-month').forEach(button => {
+    button.addEventListener('click', () => {
+      const month = Number(button.dataset.month);
+      state.month = state.month === month ? 0 : month;
+      state.offset = 0;
+      box.querySelectorAll('.listen-month').forEach(item =>
+        item.classList.toggle('is-active', Number(item.dataset.month) === state.month));
+      draw();
+    });
+  });
+  document.getElementById('listen-clear')?.addEventListener('click', () => {
+    state.q = ''; state.month = 0; state.from = ''; state.to = ''; state.offset = 0;
+    box.innerHTML = shell();
+    renderListeningHistory();
+  });
+
+  draw();
+}
+
 async function renderSettingsSection(section) {
   const el = $('#settings-content'); if (!el) return;
   if (section === 'homepage') {
@@ -14982,12 +15134,19 @@ async function renderSettingsSection(section) {
           <span><strong>YouTube müzikleri listelensin</strong><small>Kapatırsan müzik listelerinde yalnızca ${escHtml(siteName)} müzikleri çıkar. Playlistlerindeki YouTube şarkıları çalmaya devam eder.</small></span>
         </label>
       </div>
+    </section>
+    <section class="card listen-history-card">
+      <div class="card-header"><span><i class="fas fa-clock-rotate-left" aria-hidden="true"></i> Dinleme geçmişi</span></div>
+      <div class="card-body" id="listen-history-body">
+        <div class="listen-history-loading"><div class="spinner"></div></div>
+      </div>
     </section>`;
     document.getElementById('settings-youtube-switch')?.addEventListener('change', event => {
       const enabled = event.currentTarget.checked;
       setMusicYouTubeEnabled(enabled);
       toast(enabled ? 'YouTube müzikleri listelenecek.' : 'Artık yalnızca sitenin müzikleri listelenecek.');
     });
+    renderListeningHistory();
     return;
   }
   if (section === 'appearance' && !currentUser?.is_vip && !currentUser?.is_plus) {
