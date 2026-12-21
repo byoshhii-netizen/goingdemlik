@@ -4051,3 +4051,42 @@ html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
   .profile-photo-grid { gap: 3px !important; }
   .profile-photo-grid .profile-archiveable-card { border-radius: 2px !important; }
 }
+
+/* ==================================================================
+ * İZLEME SAYFASI — telefonda taşma
+ * Düğme satırı yatay kaydırmalıydı: yazılar kesiliyor ("Payla", "Kayde",
+ * "Düzen"), sağdaki düğmeler ekran dışında kalıyordu. Artık alt alta
+ * sarıyor ve her düğme sığdığı kadar yer kaplıyor.
+ * ================================================================== */
+@media (max-width: 768px) {
+  .watch-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    overflow-x: visible !important;
+    width: 100% !important;
+    gap: 7px !important;
+    margin-left: 0 !important;
+  }
+  .watch-actions > * {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: center;
+  }
+  .watch-actions button,
+  .watch-actions a {
+    padding: 8px 11px !important;
+    font-size: 12.5px !important;
+    white-space: nowrap;
+  }
+  /* Uzun etiketler kesilmesin, gerekirse kısalsın. */
+  .watch-actions span { overflow: hidden; text-overflow: ellipsis; }
+
+  .watch-layout, .watch-main, .watch-side { min-width: 0; max-width: 100%; }
+  .watch-owner-bar { flex-wrap: wrap; gap: 10px; }
+  .watch-title { font-size: 16px; line-height: 1.35; word-break: break-word; }
+}
+
+@media (max-width: 420px) {
+  /* Çok dar ekranda iki sütunlu düzen en okunaklısı. */
+  .watch-actions > * { flex: 1 1 calc(50% - 4px); }
+}

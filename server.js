@@ -13,7 +13,7 @@ const multer = require('multer');
 const slugify = require('slugify');
 const rateLimit = require('express-rate-limit');
 const cloudinary = require('cloudinary').v2;
-const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { Upload } = require('@aws-sdk/lib-storage');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const { Server } = require('socket.io');
@@ -11127,6 +11127,77 @@ app.delete('/api/admin/staff/:id', adminMiddleware, async (req, res) => {
     res.json({ ok: true });
   } catch (error) {
     res.status(500).json({ error: 'Yetki kaldırılamadı.' });
+  }
+});
+
+// ===========================================================================
+// R2 MEDYA VEKILI
+// R2'nin herkese acik "pub-xxx.r2.dev" adresi kapaliysa (veya kapatilirsa)
+// videolar hic yuklenmez: tarayici SSL hatasi verir. Bu uc, dosyayi kendi
+// alan adimizdan akitir. Range destekler, boylece video ileri/geri sarilir.
+// ===========================================================================
+function r2KeyFromUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  // Zaten vekil adresi mi?
+  const proxyMatch = /\/api\/media\/r2\/(.+)$/.exec(text);
+  if (proxyMatch) return decodeURIComponent(proxyMatch[1]);
+  let parsed;
+  try { parsed = new URL(text); } catch { return ''; }
+  const host = parsed.host.toLowerCase();
+  const bucket = String(process.env.R2_BUCKET_NAME || '');
+  let path = parsed.pathname.replace(/^\/+/, '');
+  // Hesap uc noktasi: /<bucket>/<key>
+  if (host.endsWith('.r2.cloudflarestorage.com') && bucket && path.startsWith(`${bucket}/`)) {
+    path = path.slice(bucket.length + 1);
+  } else if (!host.endsWith('.r2.dev') && !host.endsWith('.r2.cloudflarestorage.com')) {
+    return '';
+  }
+  return decodeURIComponent(path);
+}
+
+function r2ProxyUrl(value) {
+  const key = r2KeyFromUrl(value);
+  if (!key) return value;
+  return '/api/media/r2/' + key.split('/').map(encodeURIComponent).join('/');
+}
+
+app.get(/^\/api\/media\/r2\/(.+)$/, async (req, res) => {
+  if (!r2Client) return res.status(503).json({ error: 'Medya deposu yapılandırılmamış.' });
+  let key = decodeURIComponent(req.params[0] || '');
+  // Istemci hesap uc noktasi bicimindeki bir adresi cevirdiyse anahtarin
+  // basinda kova adi kalabilir; burada temizlenir.
+  const bucketName = String(process.env.R2_BUCKET_NAME || '');
+  if (bucketName && key.startsWith(`${bucketName}/`)) key = key.slice(bucketName.length + 1);
+  if (!key || key.includes('..')) return res.status(400).json({ error: 'Geçersiz dosya.' });
+  try {
+    const range = req.headers.range;
+    const command = new GetObjectCommand({
+      Bucket: process.env.R2_BUCKET_NAME,
+      Key: key,
+      ...(range ? { Range: range } : {})
+    });
+    const object = await r2Client.send(command);
+    if (object.ContentType) res.setHeader('Content-Type', object.ContentType);
+    if (object.ContentLength !== undefined) res.setHeader('Content-Length', String(object.ContentLength));
+    if (object.ETag) res.setHeader('ETag', object.ETag);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (object.ContentRange) {
+      res.setHeader('Content-Range', object.ContentRange);
+      res.status(206);
+    }
+    object.Body.on('error', error => {
+      console.error('[r2-vekil] akış hatası:', error.message);
+      if (!res.headersSent) res.status(502).end();
+      else res.destroy();
+    });
+    object.Body.pipe(res);
+  } catch (error) {
+    const code = error?.$metadata?.httpStatusCode;
+    if (code === 404 || error.name === 'NoSuchKey') return res.status(404).json({ error: 'Dosya bulunamadı.' });
+    console.error('[r2-vekil] hata:', error.name || error.message, key);
+    res.status(502).json({ error: 'Dosya getirilemedi.' });
   }
 });
 

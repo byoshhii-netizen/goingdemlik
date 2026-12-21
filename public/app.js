@@ -722,6 +722,50 @@ function updatePageMeta(title, description, imageUrl) {
 function $(sel) { return document.querySelector(sel); }
 
 // ---------------------------------------------------------------------------
+// R2 MEDYA YEDEK YOLU
+// R2'nin acik adresi (pub-xxx.r2.dev) kapandiginda video/ses hic yuklenmiyor:
+// tarayici SSL hatasi veriyor. Boyle bir durumda kaynagi sessizce kendi
+// alan adimizdaki vekil uca cevirip tekrar deniyoruz.
+// ---------------------------------------------------------------------------
+function r2ProxySource(url) {
+  const text = String(url || '');
+  if (!text || text.includes('/api/media/r2/')) return '';
+  let parsed;
+  try { parsed = new URL(text, location.href); } catch { return ''; }
+  const host = parsed.host.toLowerCase();
+  if (!host.endsWith('.r2.dev') && !host.endsWith('.r2.cloudflarestorage.com')) return '';
+  let path = parsed.pathname.replace(/^\/+/, '');
+  return '/api/media/r2/' + path;
+}
+
+document.addEventListener('error', event => {
+  const element = event.target;
+  if (!(element instanceof HTMLMediaElement) && !(element instanceof HTMLImageElement)) return;
+  if (element.dataset.r2Fallback === '1') return;
+  const current = element.currentSrc || element.src || '';
+  const replacement = r2ProxySource(current);
+  if (!replacement) return;
+  element.dataset.r2Fallback = '1';
+  console.warn('[medya] doğrudan adres açılamadı, site üzerinden deneniyor:', current);
+  if (element instanceof HTMLMediaElement) {
+    // <source> etiketleri varsa onlari da cevir.
+    const sources = element.querySelectorAll('source');
+    if (sources.length) {
+      sources.forEach(source => {
+        const next = r2ProxySource(source.src);
+        if (next) source.src = next;
+      });
+    }
+    element.src = replacement;
+    element.load();
+    const resume = element.autoplay || !element.paused;
+    if (resume) element.play().catch(() => {});
+  } else {
+    element.src = replacement;
+  }
+}, true);
+
+// ---------------------------------------------------------------------------
 // VIDEO SECIMI — kosulsuz dinleyici
 // Besteci penceresi icindeki baglama bir sekilde kurulmuyordu (dosya seciliyor,
 // hicbir sey olmuyordu). Burasi dosyanin en ustunde, her zaman calisan tek bir
@@ -2940,6 +2984,9 @@ function igReelsSourceChain(src) {
   const compatible = getCompatibleVideoUrl(src);
   if (compatible) chain.push(compatible);
   if (src) chain.push(src);
+  // Son care: R2'nin acik adresi kapaliysa dosyayi kendi alan adimizdan al.
+  const proxied = typeof r2ProxySource === 'function' ? r2ProxySource(src) : '';
+  if (proxied) chain.push(proxied);
   return [...new Set(chain.filter(Boolean))];
 }
 
