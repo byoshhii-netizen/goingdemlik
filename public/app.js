@@ -213,8 +213,6 @@ function storyLooksViewed(story) {
   return story?.viewed === true || story?.viewed === 1 || story?.viewed === 'true' || storySeenLocally(story);
 }
 const seenDmIncomingNotifications = new Map();
-let mobileSwipeStart = null;
-let lastMobileSwipeAt = 0;
 let activeGroupMessageRefresh = null;
 let viewportHeightFrame = null;
 function syncViewportHeight() {
@@ -4457,77 +4455,9 @@ function updateMobileBottomBar(path) {
   $('#nav-desktop-settings')?.classList.toggle('active', path === '/ayarlar');
 }
 
-function mobileSwipeSection(path) {
-  if (path === '/') return 'home';
-  if (path === '/reals' || path.startsWith('/reals/')) return 'reals';
-  if (path === '/mesajlar') return 'messages';
-  if (path === '/muzikler') return 'music';
-  if (path.startsWith('/profil/')) return 'profile';
-  return null;
-}
+// Sayfalar arasi kaydirma hareketi kaldirildi: saga/sola kaydirinca
+// mesajlar veya baska bir sayfa acilmiyor artik.
 
-function getMobileSwipeRoute(section) {
-  if (section === 'home') return '/';
-  if (section === 'reals') return '/reals';
-  if (section === 'messages') return '/mesajlar';
-  if (section === 'music') return '/muzikler';
-  if (section === 'profile') return currentUser ? profileRoute(currentUser.username) : '/giris';
-  return null;
-}
-
-function shouldIgnoreMobileSwipe(target) {
-  if (!(target instanceof Element)) return true;
-  return Boolean(target.closest(
-    'input, textarea, select, button, a, [contenteditable="true"], [role="button"], ' +
-    '.navbar, .mobile-bottom-bar, .modal-overlay:not(.hidden), ' +
-    '.mobile-new-dropdown, .mobile-books-dropdown, [data-no-swipe]'
-  ));
-}
-
-document.addEventListener('touchstart', event => {
-  mobileSwipeStart = null;
-  if (!window.matchMedia('(max-width: 768px)').matches || event.touches.length !== 1) return;
-  if (document.body.classList.contains('mobile-create-menu-open')) return;
-  if (!mobileSwipeSection(location.pathname) || shouldIgnoreMobileSwipe(event.target)) return;
-  const touch = event.touches[0];
-  mobileSwipeStart = {
-    x: touch.clientX,
-    y: touch.clientY,
-    path: location.pathname,
-    time: Date.now()
-  };
-}, { passive: true });
-
-document.addEventListener('touchend', event => {
-  if (!mobileSwipeStart || event.changedTouches.length !== 1) return;
-  const start = mobileSwipeStart;
-  mobileSwipeStart = null;
-  if (Date.now() - lastMobileSwipeAt < 700 || start.path !== location.pathname || shouldIgnoreMobileSwipe(event.target)) return;
-
-  const touch = event.changedTouches[0];
-  const deltaX = touch.clientX - start.x;
-  const deltaY = touch.clientY - start.y;
-  const distance = Math.abs(deltaX);
-  const elapsed = Math.max(1, Date.now() - start.time);
-  if (distance < Math.max(84, window.innerWidth * 0.17) ||
-      distance <= Math.abs(deltaY) * 1.5 ||
-      distance / elapsed < 0.3) return;
-
-  const section = mobileSwipeSection(start.path);
-  if (section === 'home' && deltaX > 0 && start.x < window.innerWidth - 24 && currentUser) {
-    openMobileCreateMenu();
-    return;
-  }
-
-  const sections = ['home', 'reals', 'messages', 'music', 'profile'];
-  const currentIndex = sections.indexOf(section);
-  const nextIndex = currentIndex + (deltaX < 0 ? 1 : -1);
-  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= sections.length) return;
-  lastMobileSwipeAt = Date.now();
-  navigate(getMobileSwipeRoute(sections[nextIndex]));
-}, { passive: true });
-
-document.addEventListener('touchcancel', () => { mobileSwipeStart = null; }, { passive: true });
 
 $('#nav-user-btn').addEventListener('click', event => {
   if (event.target.closest('a[data-link]')) return;
