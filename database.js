@@ -1524,6 +1524,8 @@ async function initDb() {
     ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_reports INTEGER DEFAULT 0;
     ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_notifications INTEGER DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT '';
+    -- Profil fotografi dongusu: 1 = otomatik degissin, 0 = yalnizca ana profil.
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_rotation INTEGER DEFAULT 1;
     CREATE TABLE IF NOT EXISTS user_restrictions (
       id BIGSERIAL PRIMARY KEY,
       user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2181,6 +2183,99 @@ async function initDb() {
       WHERE NOT EXISTS (SELECT 1 FROM group_channels gc WHERE gc.group_id = g.id);
     UPDATE group_channels SET can_write=1 WHERE is_default=1 AND COALESCE(can_write, 0)=0;
   `);
+
+  // ---------------------------------------------------------------------
+  // DAYANIKLI GOCLER
+  // Yukaridaki dev blok TEK bir SQL cagrisidir: icindeki herhangi bir ifade
+  // hata verirse PostgreSQL tamamini geri alir ve hicbir yeni sutun/tablo
+  // olusmaz. Bu yuzden yeni eklenenler asagida TEK TEK, kendi hata
+  // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
+  // ---------------------------------------------------------------------
+  const resilientSteps = [
+    // Yetkili yetkileri (Admin Yonetimi ekrani bunlari yazar)
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_music_filter INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_run_security_scan INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_admin_access INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_firewall INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_studio INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_newspapers INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_playlists INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_nsfw INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_ads INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_shop INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_reports INTEGER DEFAULT 0",
+    "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_notifications INTEGER DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_rotation INTEGER DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT ''",
+    "ALTER TABLE songs ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0",
+
+    // Panel erisim kaydi
+    `CREATE TABLE IF NOT EXISTS admin_access_log (
+       id BIGSERIAL PRIMARY KEY, event TEXT NOT NULL, username TEXT DEFAULT '',
+       user_id BIGINT, success INTEGER DEFAULT 0, is_super_admin INTEGER DEFAULT 0,
+       reason TEXT DEFAULT '', ip TEXT DEFAULT '', device TEXT DEFAULT '',
+       operating_system TEXT DEFAULT '', browser TEXT DEFAULT '', country TEXT DEFAULT '',
+       city TEXT DEFAULT '', session_token TEXT DEFAULT '', user_agent TEXT DEFAULT '',
+       created_at TIMESTAMP DEFAULT NOW())`,
+    "CREATE INDEX IF NOT EXISTS idx_admin_access_log_time ON admin_access_log(created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_admin_access_log_event ON admin_access_log(event, created_at DESC)",
+
+    // Akilli Algoritma
+    `CREATE TABLE IF NOT EXISTS music_filter_entries (
+       id BIGSERIAL PRIMARY KEY, youtube_id TEXT NOT NULL UNIQUE, title TEXT DEFAULT '',
+       channel TEXT DEFAULT '', mode TEXT NOT NULL DEFAULT 'block', reason TEXT DEFAULT '',
+       created_by TEXT DEFAULT '', created_at TIMESTAMP DEFAULT NOW())`,
+    "CREATE INDEX IF NOT EXISTS idx_music_filter_mode ON music_filter_entries(mode, created_at DESC)",
+    `CREATE TABLE IF NOT EXISTS music_filter_log (
+       id BIGSERIAL PRIMARY KEY, youtube_id TEXT NOT NULL, title TEXT DEFAULT '',
+       channel TEXT DEFAULT '', reason TEXT DEFAULT '', source TEXT DEFAULT '',
+       created_at TIMESTAMP DEFAULT NOW())`,
+    "CREATE INDEX IF NOT EXISTS idx_music_filter_log_time ON music_filter_log(created_at DESC)",
+
+    // Guvenlik taramasi
+    `CREATE TABLE IF NOT EXISTS security_scans (
+       id BIGSERIAL PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual',
+       started_at TIMESTAMP DEFAULT NOW(), finished_at TIMESTAMP, duration_ms INTEGER DEFAULT 0,
+       files_scanned INTEGER DEFAULT 0, bytes_scanned BIGINT DEFAULT 0,
+       critical_count INTEGER DEFAULT 0, warning_count INTEGER DEFAULT 0,
+       info_count INTEGER DEFAULT 0, changed_count INTEGER DEFAULT 0,
+       status TEXT DEFAULT 'running', error TEXT DEFAULT '', started_by TEXT DEFAULT '')`,
+    "CREATE INDEX IF NOT EXISTS idx_security_scans_time ON security_scans(started_at DESC)",
+    `CREATE TABLE IF NOT EXISTS security_scan_findings (
+       id BIGSERIAL PRIMARY KEY,
+       scan_id BIGINT NOT NULL REFERENCES security_scans(id) ON DELETE CASCADE,
+       severity TEXT NOT NULL DEFAULT 'info', category TEXT DEFAULT '',
+       file_path TEXT DEFAULT '', line_number INTEGER, title TEXT DEFAULT '',
+       detail TEXT DEFAULT '', created_at TIMESTAMP DEFAULT NOW())`,
+    "CREATE INDEX IF NOT EXISTS idx_security_findings_scan ON security_scan_findings(scan_id, severity)",
+    `CREATE TABLE IF NOT EXISTS security_file_hashes (
+       file_path TEXT PRIMARY KEY, sha256 TEXT NOT NULL,
+       size_bytes BIGINT DEFAULT 0, seen_at TIMESTAMP DEFAULT NOW())`,
+
+    // Dinleme gecmisi suzgecleri
+    "CREATE INDEX IF NOT EXISTS idx_user_song_plays_song ON user_song_plays(user_id, song_id)",
+
+    // Video gorunurlugu
+    "ALTER TABLE videos ADD COLUMN IF NOT EXISTS visibility TEXT DEFAULT 'public'",
+    "ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_suspended INTEGER DEFAULT 0",
+    "ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP",
+    "ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_reason TEXT DEFAULT ''"
+  ];
+
+  let resilientFailed = 0;
+  for (const statement of resilientSteps) {
+    try {
+      await query(statement);
+    } catch (error) {
+      resilientFailed += 1;
+      console.error('[göç] adım uygulanamadı:', error.message, '→', statement.slice(0, 80));
+    }
+  }
+  if (resilientFailed) {
+    console.error(`[göç] ${resilientFailed} adım uygulanamadı; yukarıdaki satırlara bak.`);
+  } else {
+    console.log('[göç] tüm ek adımlar uygulandı.');
+  }
 
   // Seed default levels
   const { rows: lvRows } = await query('SELECT COUNT(*) as c FROM levels');

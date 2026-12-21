@@ -3950,3 +3950,104 @@ html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
 
 /* Dikey olmayan (yatay/kare) videolar da aynı çerçeveye oturur. */
 .reals-item .reals-video-box { flex: 0 0 auto; }
+
+/* ==================================================================
+ * PROFİL FOTOĞRAF GALERİSİ — kaymaları bitiren düzeltmeler
+ * 1) Dokunmatikte :hover dokunduktan sonra takılı kalıyordu; küçük resim
+ *    yukarı kaymış halde donuyordu. Artık hover yalnızca fareli cihazlarda.
+ * 2) Seçili küçük resmin 2px kenarlığı kutusunu büyütüp sırayı kaydırıyordu;
+ *    border-box ile boyut sabit.
+ * 3) Büyük görselin kırpma merkezi sabitlendi.
+ * ================================================================== */
+.profile-avatar-gallery-thumb,
+.profile-avatar-gallery-thumb img,
+.profile-avatar-gallery-image { box-sizing: border-box; }
+
+.profile-avatar-gallery-thumb {
+  transform: none !important;
+  transition: opacity .15s, border-color .15s;
+}
+@media (hover: hover) and (pointer: fine) {
+  .profile-avatar-gallery-thumb:hover { opacity: 1; }
+}
+.profile-avatar-gallery-thumb.is-active { opacity: 1; }
+
+.profile-avatar-gallery-thumbnails {
+  align-items: center;
+  padding: 4px 2px 10px;
+  scroll-snap-type: x proximity;
+}
+.profile-avatar-gallery-thumb { scroll-snap-align: center; }
+
+.profile-avatar-gallery-image {
+  object-fit: cover;
+  object-position: center center;
+  aspect-ratio: 1 / 1;
+  height: auto;
+}
+
+/* Dönüş anahtarı */
+.profile-avatar-rotation-toggle {
+  display: flex; align-items: flex-start; gap: 11px;
+  margin: 10px 0 2px; padding: 12px 14px;
+  border-radius: 13px; cursor: pointer;
+  background: rgba(255, 255, 255, .04);
+  border: 1px solid rgba(255, 255, 255, .09);
+}
+.profile-avatar-rotation-toggle input {
+  width: 17px; height: 17px; margin-top: 1px;
+  flex-shrink: 0; accent-color: var(--accent-red2, #e11d48);
+}
+.profile-avatar-rotation-toggle span { display: grid; gap: 3px; min-width: 0; }
+.profile-avatar-rotation-toggle strong { font-size: 13px; font-weight: 700; }
+.profile-avatar-rotation-toggle small {
+  font-size: 11.5px; line-height: 1.5; color: rgba(232, 235, 243, .58);
+}
+
+/* ==================================================================
+ * PROFİL FOTOĞRAF IZGARASI — düzgün ve eşit kareler
+ * Masaüstünde (1000px üstü) ızgara tek bir 900px sütuna düşüyor ve her
+ * fotoğraf kendi boyunda uzuyordu: boylar tutmuyor, aralar boş kalıyordu.
+ * Instagram düzeni: her yerde eşit kareler, kırparak dolduran görseller.
+ * ================================================================== */
+.profile-photo-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  justify-content: stretch !important;
+  gap: 4px !important;
+}
+.profile-photo-grid .profile-archiveable-card {
+  aspect-ratio: 1 / 1 !important;
+  min-height: 0 !important;
+  border-radius: 4px !important;
+  overflow: hidden;
+  position: relative;
+}
+.profile-photo-grid .profile-photo-item {
+  position: absolute !important;
+  inset: 0 !important;
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  background: #08090d;
+}
+.profile-photo-grid .profile-photo-item img {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  object-position: center !important;
+}
+
+/* Geniş ekranda ızgara ortada ve okunaklı bir genişlikte dursun. */
+@media (min-width: 1000px) {
+  .profile-photo-grid { max-width: 940px; margin-inline: auto; gap: 6px !important; }
+  .profile-photo-grid .profile-archiveable-card { border-radius: 8px !important; }
+}
+
+@media (max-width: 480px) {
+  .profile-photo-grid { gap: 3px !important; }
+  .profile-photo-grid .profile-archiveable-card { border-radius: 2px !important; }
+}

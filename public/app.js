@@ -17842,6 +17842,15 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
   };
   const rotateProfileAvatar = () => {
     stopRotation();
+    // Kullanici kapattiysa dongu hic baslamaz: herkese ana profil gosterilir.
+    if (Number(user?.avatar_rotation) === 0) {
+      const primary = photos.findIndex(photo => photo.is_primary);
+      if (primary >= 0 && primary !== profileIndex) {
+        profileIndex = primary;
+        showProfileAvatar(false);
+      }
+      return;
+    }
     if (photos.length < 2) return;
     rotationTimer = setInterval(() => {
       if (!trigger.isConnected) {
@@ -17880,7 +17889,15 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
         <button type="button" class="profile-avatar-gallery-primary" data-avatar-primary><i class="fas fa-user-check"></i><span>Ana profil yap</span></button>
         <button type="button" class="profile-avatar-gallery-delete" data-avatar-delete><i class="fas fa-trash"></i><span>Fotoğrafı sil</span></button>
         <label class="profile-avatar-gallery-add"><i class="fas fa-plus"></i><span>Fotoğraf ekle</span><input type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif" data-avatar-upload /></label>
-      </footer><div class="profile-avatar-file-status" data-avatar-upload-status role="status"></div>` : ''}
+      </footer>
+      <label class="profile-avatar-rotation-toggle">
+        <input type="checkbox" data-avatar-rotation ${Number(user?.avatar_rotation) !== 0 ? 'checked' : ''} />
+        <span>
+          <strong>Fotoğraflarım sırayla dönsün</strong>
+          <small>Kapatırsan profilinde herkese yalnızca ana profil fotoğrafın gösterilir.</small>
+        </span>
+      </label>
+      <div class="profile-avatar-file-status" data-avatar-upload-status role="status"></div>` : ''}
       <p class="profile-avatar-gallery-hint">${isOwner ? 'Fotoğrafa dokunarak seçebilir, ana profil yapabilir veya arşivden silebilirsin.' : 'Profil fotoğraflarına göz atmak için kaydır veya bir fotoğraf seç.'}</p>
     </section>`;
     document.body.appendChild(overlay);
@@ -17890,6 +17907,24 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
     const status = overlay.querySelector('.profile-avatar-gallery-status');
     const primaryButton = overlay.querySelector('[data-avatar-primary]');
     const deleteButton = overlay.querySelector('[data-avatar-delete]');
+    const rotationToggle = overlay.querySelector('[data-avatar-rotation]');
+    rotationToggle?.addEventListener('change', async () => {
+      const enabled = rotationToggle.checked;
+      rotationToggle.disabled = true;
+      try {
+        await api('/me/avatar-rotation', { method: 'PUT', body: JSON.stringify({ enabled }) });
+        user.avatar_rotation = enabled ? 1 : 0;
+        if (currentUser && String(currentUser.id) === String(user.id)) currentUser.avatar_rotation = user.avatar_rotation;
+        toast(enabled
+          ? 'Profil fotoğrafların sırayla dönecek.'
+          : 'Artık herkese yalnızca ana profil fotoğrafın gösterilecek.');
+      } catch (error) {
+        rotationToggle.checked = !enabled;
+        toast(error.message || 'Ayar kaydedilemedi.', 'error');
+      } finally {
+        rotationToggle.disabled = false;
+      }
+    });
     let touchStartX = null;
 
     const renderSelection = () => {

@@ -7631,6 +7631,19 @@ app.get('/api/me/profile-visibility', authMiddleware, async (req, res) => {
   res.json({ visibility });
 });
 
+// Profil fotografi dongusu acik mi? Kapaliysa herkese yalnizca ana profil
+// fotografi gosterilir; acikken arsivdeki fotograflar sirayla doner.
+app.put('/api/me/avatar-rotation', authMiddleware, async (req, res) => {
+  try {
+    const enabled = req.body?.enabled ? 1 : 0;
+    await query('UPDATE users SET avatar_rotation=$1 WHERE id=$2', [enabled, req.user.id]);
+    res.json({ ok: true, enabled: enabled === 1 });
+  } catch (error) {
+    console.error('[avatar-rotation] hata:', error.message);
+    res.status(500).json({ error: 'Ayar kaydedilemedi.' });
+  }
+});
+
 app.put('/api/me/profile-visibility', authMiddleware, async (req, res) => {
   const allowed = ['forums', 'books', 'comments', 'photos', 'music', 'followers', 'following'];
   const { rows: combinedSetting } = await query("SELECT value FROM settings WHERE key='content_count_combined'");
