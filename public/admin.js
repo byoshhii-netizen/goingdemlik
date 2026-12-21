@@ -3934,19 +3934,42 @@ async function renderAdminStaff(main) {
 
   main.querySelectorAll('.staff-card').forEach(card => {
     const id = card.dataset.staff;
-    card.querySelector('.staff-save')?.addEventListener('click', async () => {
+    card.querySelector('.staff-save')?.addEventListener('click', async event => {
+      const button = event.currentTarget;
       const status = card.querySelector('.staff-status');
       const permissions = {};
       card.querySelectorAll('[data-perm]').forEach(input => { permissions[input.dataset.perm] = input.checked; });
+      const acikYetkiler = Object.values(permissions).filter(Boolean).length;
+      button.disabled = true;
       status.textContent = 'Kaydediliyor…';
+      status.style.color = '';
       try {
         await adminApi(`/staff/${encodeURIComponent(id)}/permissions`, {
           method: 'PUT',
           body: JSON.stringify({ permissions, admin_role: card.querySelector('.staff-role-input')?.value || '' })
         });
-        status.textContent = 'Kaydedildi';
-        setTimeout(() => { status.textContent = ''; }, 2500);
-      } catch (error) { status.textContent = error.message; }
+        // Kaydin gercekten yazildigini sunucudan geri okuyup dogrula:
+        // "kaydettim ama eskiye dondu" durumunu burada yakalariz.
+        const kontrol = await adminApi('/staff');
+        const kisi = (kontrol.staff || []).find(row => String(row.id) === String(id));
+        const yazilan = kisi ? Object.keys(permissions).filter(key => Number(kisi[key]) === 1).length : -1;
+        if (kisi && yazilan !== acikYetkiler) {
+          status.style.color = 'var(--red2)';
+          status.textContent = `Kaydedilmedi: ${acikYetkiler} yetki gönderildi, ${yazilan} tanesi yazıldı.`;
+          toast(`Yetkiler veritabanına yazılamadı (${yazilan}/${acikYetkiler}). Sunucuyu yeniden başlatman gerekebilir.`, 'error');
+        } else {
+          status.textContent = 'Kaydedildi ✓';
+          toast('Yetkiler kaydedildi');
+          setTimeout(() => { status.textContent = ''; }, 3000);
+        }
+      } catch (error) {
+        status.style.color = 'var(--red2)';
+        status.textContent = error.message;
+        toast('Kaydedilemedi: ' + error.message, 'error');
+        console.error('[admin-yonetimi] kaydetme hatasi:', error);
+      } finally {
+        button.disabled = false;
+      }
     });
     card.querySelector('.staff-master-toggle')?.addEventListener('click', async event => {
       const toggle = event.currentTarget;

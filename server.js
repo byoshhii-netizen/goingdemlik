@@ -11092,8 +11092,15 @@ app.put('/api/admin/staff/:id/permissions', adminMiddleware, async (req, res) =>
       'Yetkiler güncellendi', getIp(req));
     res.json({ ok: true });
   } catch (error) {
-    console.error('[admin-yonetimi] yetki hatasi:', error.message);
-    res.status(500).json({ error: 'Yetkiler kaydedilemedi.' });
+    console.error('[admin-yonetimi] yetki hatasi:', error.code, error.message);
+    // 42703 = sutun yok. Bu, veritabani gocunun uygulanmadigi anlamina gelir
+    // ve kullaniciya "kaydolmuyor" diye gorunur. Sebebi acikca soyluyoruz.
+    if (error.code === '42703') {
+      return res.status(500).json({
+        error: 'Veritabanında yetki sütunları eksik. Sunucuyu yeniden başlatman gerekiyor (göç uygulanmamış).'
+      });
+    }
+    res.status(500).json({ error: 'Yetkiler kaydedilemedi: ' + (error.message || 'bilinmeyen hata') });
   }
 });
 
