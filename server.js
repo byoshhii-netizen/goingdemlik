@@ -11029,15 +11029,43 @@ app.get('/api/admin/staff', adminMiddleware, async (req, res) => {
         WHERE u.is_admin = 1
         ORDER BY u.username ASC`
     );
-    const { rows: nameRows } = await query("SELECT value FROM settings WHERE key='admin_username' LIMIT 1");
+    const { rows: nameRows } = await query(
+      "SELECT key, value FROM settings WHERE key IN ('admin_username','master_admin_user_id')"
+    );
+    const map = Object.fromEntries(nameRows.map(row => [row.key, row.value]));
     res.json({
-      master: nameRows[0]?.value || 'Tarator',
+      master: map.admin_username || 'Tarator',
+      master_user_id: Number(map.master_admin_user_id || 0) || null,
       groups: ADMIN_PERMISSION_GROUPS,
       staff: rows
     });
   } catch (error) {
     console.error('[admin-yonetimi] liste hatasi:', error.message);
     res.status(500).json({ error: 'Yetkili listesi yüklenemedi.' });
+  }
+});
+
+// Ana adminin kendi site hesabini isaretlemesi: bundan sonra "Yonetim Paneli"
+// tusundan hesap sifresiyle girdiginde ana admin yetkisiyle girer.
+app.put('/api/admin/staff/:id/master', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu işlem yalnızca ana admine açıktır.' });
+  try {
+    const userId = Number(req.params.id);
+    const makeMaster = req.body?.master !== false;
+    const { rows } = await query('SELECT id, username, is_admin FROM users WHERE id=$1', [userId]);
+    if (!rows.length) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+    if (!Number(rows[0].is_admin)) return res.status(400).json({ error: 'Önce bu hesabı yetkili yapmalısın.' });
+    await query(
+      `INSERT INTO settings (key, value) VALUES ('master_admin_user_id', $1)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [makeMaster ? String(userId) : '']
+    );
+    await logAction(req.adminUser.username, 'master_admin_link', rows[0].username,
+      makeMaster ? 'Ana admin hesabı olarak işaretlendi' : 'Ana admin işareti kaldırıldı', getIp(req));
+    res.json({ ok: true, master: makeMaster });
+  } catch (error) {
+    console.error('[ana-admin] isaretleme hatasi:', error.message);
+    res.status(500).json({ error: 'İşaretlenemedi.' });
   }
 });
 
@@ -11102,6 +11130,22 @@ app.delete('/api/admin/staff/:id', adminMiddleware, async (req, res) => {
   }
 });
 
+// Bir site hesabinin ana admin sayilip sayilmayacagi.
+// Ana admin panel kimligi ('admin_username') bir site hesabi olmayabilir;
+// bu yuzden ana admin, kendi site hesabini 'master_admin_user_id' ile
+// isaretleyebilir. Isaretlenmemisse kullanici adi esitligine bakilir.
+async function isMasterAdminAccount(user) {
+  if (!user) return false;
+  const { rows } = await query(
+    "SELECT key, value FROM settings WHERE key IN ('admin_username','master_admin_user_id')"
+  );
+  const map = Object.fromEntries(rows.map(row => [row.key, row.value]));
+  const linkedId = Number(map.master_admin_user_id || 0);
+  if (linkedId && Number(user.id) === linkedId) return true;
+  const masterName = map.admin_username || 'Tarator';
+  return String(user.username).toLowerCase() === String(masterName).toLowerCase();
+}
+
 // Hesap sifresiyle hizli yonetim girisi.
 // Site oturumu zaten aciksa, yetkili yalnizca kendi hesap sifresini girer ve
 // o gun boyunca (Istanbul saatiyle gun sonuna kadar) bir daha sorulmaz.
@@ -11139,10 +11183,7 @@ app.post('/api/admin/auth/quick-login', authMiddleware, async (req, res) => {
     }
     try { firewall.registerAuthSuccess(ip, `admin:${user.username.toLowerCase()}`); } catch {}
 
-    // Ana admin mi? Ana admin adi ayarlardan gelir, yoksa 'Tarator'.
-    const { rows: nameRows } = await query("SELECT value FROM settings WHERE key='admin_username' LIMIT 1");
-    const masterName = nameRows[0]?.value || 'Tarator';
-    const isSuper = String(user.username).toLowerCase() === String(masterName).toLowerCase();
+    const isSuper = await isMasterAdminAccount(user);
 
     const expiresAt = endOfDayIstanbul();
     const token = generateToken(user.id);
@@ -11272,10 +11313,9 @@ app.get('/api/me/admin-access', authMiddleware, async (req, res) => {
     const { rows: users } = await query('SELECT id, username, is_admin FROM users WHERE id=$1', [req.user.id]);
     const user = users[0];
     if (!user || !Number(user.is_admin)) return res.json({ allowed: false });
-    const { rows: nameRows } = await query("SELECT value FROM settings WHERE key='admin_username' LIMIT 1");
-    const masterName = nameRows[0]?.value || 'Tarator';
-    const isSuper = String(user.username).toLowerCase() === String(masterName).toLowerCase();
-    if (isSuper) return res.json({ allowed: true, is_super_admin: true, panel_path: adminPanelPath });
+    if (await isMasterAdminAccount(user)) {
+      return res.json({ allowed: true, is_super_admin: true, panel_path: adminPanelPath });
+    }
     const { rows: permissionRows } = await query('SELECT * FROM admin_permissions WHERE user_id=$1', [user.id]);
     const permissions = permissionRows[0] || {};
     res.json({

@@ -659,6 +659,14 @@ window.addEventListener('popstate', () => {
 });
 
 function applyAuthorityNav() {
+  // Oturumun turu gorunur olsun: "ana admine ozel" islemler sessizce
+  // basarisiz oldugunda sebebini anlamak icin.
+  const label = document.getElementById('adm-session-kind');
+  if (label && adminProfile) {
+    label.textContent = adminProfile.is_super_admin ? 'Ana admin' : 'Yetkili';
+    label.className = 'adm-session-kind ' + (adminProfile.is_super_admin ? 'is-super' : 'is-staff');
+    label.hidden = false;
+  }
   if (!adminProfile || adminProfile.is_super_admin) return;
   const p = adminProfile.permissions || {};
   const visible = new Set(['dashboard']);
@@ -3845,9 +3853,11 @@ async function renderAdminStaff(main) {
 
   const groups = data.groups || [];
   const master = String(data.master || '').toLowerCase();
+  const masterUserId = data.master_user_id ? String(data.master_user_id) : '';
 
   const cardHTML = person => {
-    const isMaster = String(person.username).toLowerCase() === master;
+    const isLinkedMaster = masterUserId && String(person.id) === masterUserId;
+    const isMaster = String(person.username).toLowerCase() === master || isLinkedMaster;
     return `<div class="staff-card" data-staff="${person.id}">
       <div class="staff-head">
         ${staffAvatarHTML(person)}
@@ -3865,6 +3875,15 @@ async function renderAdminStaff(main) {
         <span><i class="fas fa-clock"></i> Son giriş: ${person.last_login ? escHtml(new Date(person.last_login).toLocaleString('tr-TR')) : 'hiç'}</span>
         <label class="staff-role">Ünvan
           <input type="text" class="staff-role-input" value="${escHtml(person.admin_role || '')}" placeholder="örn. Moderatör" ${isMaster ? 'disabled' : ''} />
+        </label>
+      </div>
+      <div class="staff-master-link">
+        <label>
+          <input type="checkbox" class="staff-master-toggle" ${isLinkedMaster ? 'checked' : ''} />
+          <span>
+            <strong>Bu hesap ana admin olarak panele girsin</strong>
+            <small>İşaretlenirse "Yönetim Paneli" tuşundan hesap şifresiyle girdiğinde ana admin yetkisiyle girer. Aynı anda yalnızca bir hesap işaretli olabilir.</small>
+          </span>
         </label>
       </div>
       ${isMaster
@@ -3928,6 +3947,23 @@ async function renderAdminStaff(main) {
         status.textContent = 'Kaydedildi';
         setTimeout(() => { status.textContent = ''; }, 2500);
       } catch (error) { status.textContent = error.message; }
+    });
+    card.querySelector('.staff-master-toggle')?.addEventListener('click', async event => {
+      const toggle = event.currentTarget;
+      const master = toggle.checked;
+      toggle.disabled = true;
+      try {
+        await adminApi(`/staff/${encodeURIComponent(id)}/master`, {
+          method: 'PUT', body: JSON.stringify({ master })
+        });
+        toast(master
+          ? 'Bu hesap artık ana admin olarak panele girecek.'
+          : 'Ana admin işareti kaldırıldı.');
+        renderAdminStaff(main);
+      } catch (error) {
+        toggle.checked = !master;
+        toast(error.message, 'error');
+      } finally { toggle.disabled = false; }
     });
     card.querySelector('.staff-remove')?.addEventListener('click', async () => {
       if (!await CigCigDialogs.confirm('Bu hesabın yetkisi tamamen kaldırılsın mı? Açık oturumları da kapanır.')) return;
@@ -7891,10 +7927,20 @@ async function renderSettings(main) {
     try {
       const response = await fetch('/api/admin/settings', { method:'POST', headers:{'Content-Type':'application/json','X-Admin-Token':adminToken}, body:JSON.stringify({key,value}) });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || 'Ayar kaydedilemedi');
+      if (!response.ok) {
+        throw new Error(result.error || `Ayar kaydedilemedi (HTTP ${response.status})`);
+      }
       if (notify) toast('Kaydedildi');
       return true;
-    } catch(e) { if(msgEl) msgEl.textContent=e.message; return false; }
+    } catch (e) {
+      // Eskiden hata hicbir yere yazilmiyordu: anahtar eski haline donuyor,
+      // kullanici sebebini goremiyordu. Artik her zaman gorunur.
+      const message = e.message || 'Ayar kaydedilemedi';
+      console.error(`[ayar] "${key}" kaydedilemedi:`, e);
+      if (msgEl) msgEl.textContent = message;
+      toast(`"${key}" kaydedilemedi: ${message}`, 'error');
+      return false;
+    }
   }
 
   document.getElementById('s-mobile-home-auth')?.addEventListener('change', async event => {
