@@ -11018,8 +11018,12 @@ app.get('/api/admin/staff', adminMiddleware, async (req, res) => {
   if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu bölüm yalnızca ana admine açıktır.' });
   try {
     const { rows } = await query(
-      `SELECT u.id, u.username, u.nickname, u.avatar, u.avatar_removed, u.admin_role, u.banned,
-              p.*,
+      // DIKKAT: p.* once gelmeli. admin_permissions tablosunun da 'id' sutunu
+      // var; p.* sonra gelirse kullanicinin id'sini EZIYOR ve panel yetkileri
+      // yanlis hesaba yaziyordu. u.id en sonda oldugu icin kazanir.
+      `SELECT p.*,
+              u.id AS id, u.username, u.nickname, u.avatar, u.avatar_removed,
+              u.admin_role, u.banned,
               (SELECT MAX(created_at) FROM admin_access_log l
                 WHERE l.user_id = u.id AND l.event='login_success') AS last_login,
               EXISTS (SELECT 1 FROM admin_user_sessions s
