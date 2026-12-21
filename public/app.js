@@ -722,6 +722,43 @@ function updatePageMeta(title, description, imageUrl) {
 }
 
 function $(sel) { return document.querySelector(sel); }
+
+// ---------------------------------------------------------------------------
+// VIDEO SECIMI — kosulsuz dinleyici
+// Besteci penceresi icindeki baglama bir sekilde kurulmuyordu (dosya seciliyor,
+// hicbir sey olmuyordu). Burasi dosyanin en ustunde, her zaman calisan tek bir
+// yakalama asamasi dinleyicisi: pencere nasil cizilirse cizilsin devreye girer.
+// ---------------------------------------------------------------------------
+document.addEventListener('change', event => {
+  const input = event.target;
+  if (!input || input.id !== 'video-file') return;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const errorBox = document.getElementById('video-error');
+  try {
+    if (typeof isLikelyVideoFile === 'function' && !isLikelyVideoFile(file)) {
+      input.value = '';
+      if (errorBox) errorBox.textContent = `"${file.name}" bir video dosyası değil. MP4, MOV, WEBM veya MKV dene.`;
+      return;
+    }
+  } catch (error) { /* yardimci henuz yuklenmediyse dosyayi kabul et */ }
+  if (errorBox) errorBox.textContent = '';
+  const preview = document.getElementById('video-upload-preview');
+  if (preview) {
+    try { if (preview.dataset.blobUrl) URL.revokeObjectURL(preview.dataset.blobUrl); } catch (error) { /* yoksay */ }
+    const url = URL.createObjectURL(file);
+    preview.dataset.blobUrl = url;
+    preview.src = url;
+    preview.style.display = 'block';
+    preview.load?.();
+    document.querySelector('.social-compose-video-frame')?.classList.add('has-media');
+    document.getElementById('video-preview-empty')?.classList.add('hidden');
+    document.querySelector('.social-compose-existing-preview')?.remove();
+  }
+  // Kapak uretimi, sure olcumu gibi ek isler pencere icindeki isleyicide.
+  try { if (typeof videoPickHandler === 'function') videoPickHandler(); } catch (error) { /* yoksay */ }
+}, true);
+
 function $$(sel) { return document.querySelectorAll(sel); }
 
 function toast(msg, type = 'success', duration = 2200) {
@@ -12603,6 +12640,122 @@ function cigStudioLogoHTML(size = 'md') {
     : `<span class="cigstudio-mark is-${size}"><i class="fas fa-clapperboard" aria-hidden="true"></i></span>`;
 }
 
+// ---------------------------------------------------------------------------
+// YONETIM PANELINE HIZLI GIRIS
+// "Yonetim Paneli" tusu: yetkili hesaplar panele dogrudan girer. Gunde bir kez
+// hesap sifresi sorulur; gun sonuna kadar tekrar sorulmaz.
+// ---------------------------------------------------------------------------
+const ADMIN_DAY_TOKEN_KEY = 'cigcig_admin_day_token';
+
+function readAdminDayToken() {
+  try {
+    const raw = localStorage.getItem(ADMIN_DAY_TOKEN_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved?.token || !saved?.expires_at) return null;
+    if (new Date(saved.expires_at).getTime() <= Date.now()) {
+      localStorage.removeItem(ADMIN_DAY_TOKEN_KEY);
+      return null;
+    }
+    return saved;
+  } catch { return null; }
+}
+
+function storeAdminSession(result) {
+  const payload = {
+    token: result.token,
+    expires_at: result.expires_at,
+    username: result.username,
+    is_super_admin: !!result.is_super_admin,
+    permissions: result.permissions || {}
+  };
+  try { localStorage.setItem(ADMIN_DAY_TOKEN_KEY, JSON.stringify(payload)); } catch { /* yoksay */ }
+  try {
+    sessionStorage.setItem('admin_token', result.token);
+    sessionStorage.setItem('admin_profile', JSON.stringify({
+      username: result.username,
+      is_super_admin: !!result.is_super_admin,
+      permissions: result.permissions || {}
+    }));
+    if (result.expires_at) sessionStorage.setItem('admin_expires_at', String(result.expires_at));
+  } catch { /* yoksay */ }
+}
+
+function askAdminPassword() {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.className = 'admin-quick-overlay';
+    overlay.innerHTML = `<section class="admin-quick-card" role="dialog" aria-modal="true" aria-labelledby="admin-quick-title">
+      <span class="admin-quick-icon"><i class="fas fa-screwdriver-wrench"></i></span>
+      <strong id="admin-quick-title">Yönetim paneline giriş</strong>
+      <p>Güvenlik için hesap şifreni bir kez gir. Bugün tekrar sorulmayacak.</p>
+      <input type="password" id="admin-quick-password" autocomplete="current-password" placeholder="Hesap şifren" />
+      <div class="admin-quick-error" id="admin-quick-error" aria-live="polite"></div>
+      <div class="admin-quick-actions">
+        <button type="button" data-quick-cancel>Vazgeç</button>
+        <button type="button" data-quick-submit>Panele gir</button>
+      </div>
+    </section>`;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector('#admin-quick-password');
+    const errorBox = overlay.querySelector('#admin-quick-error');
+    const submitButton = overlay.querySelector('[data-quick-submit]');
+    const finish = value => { overlay.remove(); resolve(value); };
+    const submit = async () => {
+      const password = input.value;
+      if (!password) { errorBox.textContent = 'Şifreni gir.'; return; }
+      submitButton.disabled = true;
+      errorBox.textContent = '';
+      try {
+        const result = await api('/admin/auth/quick-login', {
+          method: 'POST', body: JSON.stringify({ password })
+        });
+        storeAdminSession(result);
+        finish(result);
+      } catch (error) {
+        errorBox.textContent = error.message || 'Giriş yapılamadı.';
+        submitButton.disabled = false;
+        input.select();
+      }
+    };
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay || event.target.closest('[data-quick-cancel]')) finish(null);
+      if (event.target.closest('[data-quick-submit]')) submit();
+    });
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') submit(); });
+    setTimeout(() => input.focus(), 50);
+  });
+}
+
+async function openAdminPanel(event) {
+  event?.preventDefault?.();
+  let panelPath = '/admin';
+  try {
+    const access = await api('/me/admin-access');
+    if (!access.allowed) {
+      toast('Bu hesabın yönetim paneli erişimi yok.', 'error');
+      return;
+    }
+    if (access.panel_path) panelPath = access.panel_path;
+  } catch { /* erisim ucu yoksa yine de dene */ }
+
+  const saved = readAdminDayToken();
+  if (saved) {
+    // Bugun zaten sifre girilmis: dogrudan panele.
+    storeAdminSession(saved);
+    location.href = panelPath;
+    return;
+  }
+  const result = await askAdminPassword();
+  if (result) location.href = panelPath;
+}
+
+document.addEventListener('click', event => {
+  const link = event.target.closest('#dropdown-admin, [data-admin-panel-link]');
+  if (!link) return;
+  openAdminPanel(event);
+});
+
 function applyCigStudioChrome() {
   const enabled = window.cigStudioEnabled !== false;
   const show = !!currentUser && enabled;
@@ -14556,10 +14709,31 @@ async function renderSettings(app) {
   if (window.matchMedia('(min-width: 1000px)').matches) {
     app.querySelector('.settings-nav-item[data-section="app"]')?.remove();
   }
+  // Adminden kapatilmis bolumler ayarlarda hic gorunmesin: eskiden acilip
+  // bombos bir kart gosteriyorlardi.
+  const hideDisabledSettingsSections = async () => {
+    let publicSettings = {};
+    try { publicSettings = await api('/settings/public'); } catch { return; }
+    const kapali = [];
+    if (String(publicSettings.content_count_combined) === '1') kapali.push('profile-visibility');
+    if (!isInterestOnboardingEnabled(publicSettings)) kapali.push('homepage');
+    if (!kapali.length) return;
+    kapali.forEach(name => app.querySelector(`.settings-nav-item[data-section="${name}"]`)?.remove());
+    const active = app.querySelector('.settings-nav-item.active');
+    if (!active) {
+      const first = app.querySelector('.settings-nav-item');
+      if (first) {
+        first.classList.add('active');
+        renderSettingsSection(first.dataset.section);
+      }
+    }
+  };
+
   const settingsSections = Array.from($$('.settings-nav-item'));
   const initialSection = settingsSections.some(item => item.dataset.section === requestedSection) ? requestedSection : 'profile';
   $$('.settings-nav-item').forEach(item => item.classList.toggle('active', item.dataset.section === initialSection));
   renderSettingsSection(initialSection);
+  hideDisabledSettingsSections();
 
   $$('.settings-nav-item').forEach(item => {
     item.addEventListener('click', event => {
@@ -17660,7 +17834,9 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
         primaryButton.classList.toggle('is-current', photo.is_primary);
         primaryButton.querySelector('span').textContent = photo.is_primary ? 'Ana profil fotoğrafı' : 'Ana profil yap';
       }
-      if (deleteButton) deleteButton.hidden = !photo.id || photo.is_primary;
+      // Ana profil fotografi da silinebilir: silinince arsivdeki en yeni
+      // fotograf otomatik ana profil olur.
+      if (deleteButton) deleteButton.hidden = !photo.id;
     };
     const close = () => {
       overlay.remove();
@@ -17730,13 +17906,13 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
         toast(error.message || 'Profil fotoğrafları yüklenemedi.', 'error');
       }
     };
-    const confirmDelete = () => new Promise(resolve => {
+    const confirmDelete = (isPrimary = false) => new Promise(resolve => {
       const confirmation = document.createElement('div');
       confirmation.className = 'profile-avatar-gallery-confirm';
       confirmation.innerHTML = `<section role="alertdialog" aria-modal="true" aria-labelledby="profile-avatar-delete-title">
         <span class="profile-avatar-gallery-confirm-icon"><i class="fas fa-trash"></i></span>
         <strong id="profile-avatar-delete-title">Fotoğraf silinsin mi?</strong>
-        <p>Bu fotoğraf arşivinden kalıcı olarak kaldırılacak.</p>
+        <p>Bu fotoğraf arşivinden kalıcı olarak kaldırılacak.${isPrimary ? ' Ana profil fotoğrafın olduğu için arşivdeki en yeni fotoğraf otomatik olarak ana profil olacak.' : ''}</p>
         <div><button type="button" data-avatar-cancel>Vazgeç</button><button type="button" data-avatar-confirm-delete>Sil</button></div>
       </section>`;
       overlay.appendChild(confirmation);
@@ -17790,8 +17966,8 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
     });
     deleteButton?.addEventListener('click', async () => {
       const photo = photos[activeIndex];
-      if (!photo?.id || photo.is_primary) return;
-      if (!await confirmDelete()) return;
+      if (!photo?.id) return;
+      if (!await confirmDelete(photo.is_primary)) return;
       deleteButton.disabled = true;
       try {
         await api(`/profile/avatar-archive/${encodeURIComponent(photo.id)}`, { method: 'DELETE' });

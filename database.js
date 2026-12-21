@@ -1208,6 +1208,47 @@ async function initDb() {
 
     -- Yonetim paneli erisim kaydi: paneli kim ne zaman acti, sifreyle
     -- girebildi mi, hangi cihaz ve IP ile.
+    -- Guvenlik taramasi: kaynak dosyalarin butunlugu, zararli kod kaliplari
+    -- ve yapilandirma aciklari. Her tarama bir satir, bulgular ayri tabloda.
+    CREATE TABLE IF NOT EXISTS security_scans (
+      id BIGSERIAL PRIMARY KEY,
+      mode TEXT NOT NULL DEFAULT 'manual',
+      started_at TIMESTAMP DEFAULT NOW(),
+      finished_at TIMESTAMP,
+      duration_ms INTEGER DEFAULT 0,
+      files_scanned INTEGER DEFAULT 0,
+      bytes_scanned BIGINT DEFAULT 0,
+      critical_count INTEGER DEFAULT 0,
+      warning_count INTEGER DEFAULT 0,
+      info_count INTEGER DEFAULT 0,
+      changed_count INTEGER DEFAULT 0,
+      status TEXT DEFAULT 'running',
+      error TEXT DEFAULT '',
+      started_by TEXT DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_security_scans_time ON security_scans(started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS security_scan_findings (
+      id BIGSERIAL PRIMARY KEY,
+      scan_id BIGINT NOT NULL REFERENCES security_scans(id) ON DELETE CASCADE,
+      severity TEXT NOT NULL DEFAULT 'info',
+      category TEXT DEFAULT '',
+      file_path TEXT DEFAULT '',
+      line_number INTEGER,
+      title TEXT DEFAULT '',
+      detail TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_security_findings_scan ON security_scan_findings(scan_id, severity);
+
+    -- Dosya parmak izleri: bir sonraki taramada degisen dosyalari yakalamak icin.
+    CREATE TABLE IF NOT EXISTS security_file_hashes (
+      file_path TEXT PRIMARY KEY,
+      sha256 TEXT NOT NULL,
+      size_bytes BIGINT DEFAULT 0,
+      seen_at TIMESTAMP DEFAULT NOW()
+    );
+
     -- Akilli Algoritma: YouTube muziklerinde reklam/alakasiz video ayiklama.
     -- mode='block' o parcayi her zaman eler, mode='allow' hicbir kurala
     -- takilmamasini saglar (elle "bunu cikarma" demek icin).
@@ -1467,6 +1508,19 @@ async function initDb() {
     ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_stories INTEGER DEFAULT 0;
     ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_reals INTEGER DEFAULT 0;
     ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_levels INTEGER DEFAULT 0;
+    -- Yeni bolumler icin yetkiler (Admin Yonetimi ekraninda tek tek verilir).
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_music_filter INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_run_security_scan INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_admin_access INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_firewall INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_studio INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_newspapers INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_playlists INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_nsfw INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_ads INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_shop INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_reports INTEGER DEFAULT 0;
+    ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_notifications INTEGER DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT '';
     CREATE TABLE IF NOT EXISTS user_restrictions (
       id BIGSERIAL PRIMARY KEY,

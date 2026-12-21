@@ -610,6 +610,8 @@ const ADMIN_SECTION_SLUGS = {
   firewall: 'guvenlik-duvari',
   'admin-access': 'panel-erisimi',
   'smart-algorithm': 'akilli-algoritma',
+  'security-scan': 'guvenlik-taramasi',
+  'admin-staff': 'admin-yonetimi',
   'cc-overview': 'ana-kontrol',
   'cc-content': 'icerik-yonetimi',
   'cc-users': 'kullanici-kontrolu',
@@ -673,7 +675,30 @@ function applyAuthorityNav() {
   if (hasPermission('can_review_artists')) visible.add('artist-apps');
   if (hasPermission('can_assign_badges')) visible.add('badges');
   // Sohbet görünümü yalnızca ana admine açıktır (super admin için tüm menü zaten görünür).
-  if (hasPermission('can_view_users')) { visible.add('messages'); visible.add('message-reports'); visible.add('user-reports'); }
+  if (hasPermission('can_view_users')) { visible.add('messages'); }
+  if (hasPermission('can_view_reports') || hasPermission('can_view_users')) {
+    visible.add('message-reports'); visible.add('user-reports'); visible.add('warnings');
+  }
+  // Yeni bolumler: her biri kendi yetkisine bagli.
+  if (hasPermission('can_manage_music_filter')) visible.add('smart-algorithm');
+  if (hasPermission('can_run_security_scan')) visible.add('security-scan');
+  if (hasPermission('can_view_admin_access')) visible.add('admin-access');
+  if (hasPermission('can_manage_firewall')) { visible.add('firewall'); visible.add('route-logs'); }
+  if (hasPermission('can_manage_nsfw')) visible.add('nsfw');
+  if (hasPermission('can_manage_playlists')) visible.add('playlists');
+  if (hasPermission('can_manage_newspapers')) visible.add('newspaper-settings');
+  if (hasPermission('can_manage_studio')) visible.add('videos');
+  if (hasPermission('can_manage_settings')) { visible.add('settings'); visible.add('homepage-sections'); }
+  if (hasPermission('can_manage_announcements')) visible.add('announcements');
+  if (hasPermission('can_manage_notifications')) { visible.add('notifications'); visible.add('cigcig-messages'); }
+  if (hasPermission('can_manage_ads')) {
+    ['ad-submissions', 'video-ads', 'music-ads', 'reals-ads'].forEach(name => visible.add(name));
+  }
+  if (hasPermission('can_manage_shop')) { visible.add('shop-orders'); visible.add('shop-settings'); }
+  if (hasPermission('can_manage_tags')) visible.add('tags');
+  if (hasPermission('can_manage_levels')) visible.add('levels');
+  if (hasPermission('can_view_logs')) { visible.add('logs'); visible.add('authority-logs'); }
+  // Admin Yonetimi yalnizca ana adminde; buraya hic eklenmez.
   $$('.adm-nav-item').forEach(item => { item.style.display = visible.has(item.dataset.section) ? '' : 'none'; });
   // İçinde görünür bölüm kalmayan grupları gizle.
   $$('.adm-nav-group').forEach(group => {
@@ -881,6 +906,8 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     levels: renderLevels, tags: renderTags, logs: renderLogs, 'route-logs': renderRouteLogs, firewall: renderFirewall,
     'admin-access': renderAdminAccess,
     'smart-algorithm': renderSmartAlgorithm,
+    'security-scan': renderSecurityScan,
+    'admin-staff': renderAdminStaff,
     'cc-overview': renderCcOverview, 'cc-content': renderCcContent, 'cc-users': renderCcUsers,
     'cc-switches': renderCcSwitches, 'cc-uploads': renderCcUploads, 'cc-audit': renderCcAudit, 'authority-logs': renderAuthorityLogs,
     settings: renderSettings, messages: renderAdminMessages, 'message-reports': renderMessageReports,
@@ -3800,6 +3827,303 @@ async function renderQuickRegistrationLogs(main) {
     const filtered = logs.filter(log => JSON.stringify(log).toLocaleLowerCase('tr-TR').includes(search));
     $('#quick-registration-logs-list').innerHTML = render(filtered);
   });
+}
+
+// ===== ADMİN YÖNETİMİ ======================================================
+function staffAvatarHTML(person) {
+  const hidden = Number(person.avatar_removed) === 1;
+  return person.avatar && !hidden
+    ? `<img src="${escHtml(person.avatar)}" alt="" class="staff-avatar" />`
+    : `<span class="staff-avatar staff-avatar--ph"><i class="fas fa-user"></i></span>`;
+}
+
+async function renderAdminStaff(main) {
+  main.innerHTML = '<div style="padding:40px;text-align:center"><div class="spinner"></div></div>';
+  let data;
+  try { data = await adminApi('/staff'); }
+  catch (error) { main.innerHTML = `<p style="color:var(--red2);padding:20px">${escHtml(error.message)}</p>`; return; }
+
+  const groups = data.groups || [];
+  const master = String(data.master || '').toLowerCase();
+
+  const cardHTML = person => {
+    const isMaster = String(person.username).toLowerCase() === master;
+    return `<div class="staff-card" data-staff="${person.id}">
+      <div class="staff-head">
+        ${staffAvatarHTML(person)}
+        <div class="staff-id">
+          <strong>${escHtml(person.nickname || person.username)}</strong>
+          <small>@${escHtml(person.username)}</small>
+        </div>
+        <div class="staff-flags">
+          ${isMaster ? '<span class="staff-badge is-red"><i class="fas fa-crown"></i> Ana admin</span>' : ''}
+          ${person.session_open ? '<span class="staff-badge is-green"><i class="fas fa-circle"></i> Oturum açık</span>' : ''}
+          ${person.banned ? '<span class="staff-badge is-red">Yasaklı</span>' : ''}
+        </div>
+      </div>
+      <div class="staff-meta">
+        <span><i class="fas fa-clock"></i> Son giriş: ${person.last_login ? escHtml(new Date(person.last_login).toLocaleString('tr-TR')) : 'hiç'}</span>
+        <label class="staff-role">Ünvan
+          <input type="text" class="staff-role-input" value="${escHtml(person.admin_role || '')}" placeholder="örn. Moderatör" ${isMaster ? 'disabled' : ''} />
+        </label>
+      </div>
+      ${isMaster
+        ? '<p class="staff-master-note">Ana adminin bütün yetkileri vardır ve buradan değiştirilemez.</p>'
+        : `<div class="staff-perms">
+            ${groups.map(group => `<section>
+              <h4>${escHtml(group.title)}</h4>
+              <div class="staff-perm-list">
+                ${group.items.map(([key, label]) => `<label class="staff-perm">
+                  <input type="checkbox" data-perm="${key}" ${Number(person[key]) === 1 ? 'checked' : ''} />
+                  <span>${escHtml(label)}</span>
+                </label>`).join('')}
+              </div>
+            </section>`).join('')}
+          </div>
+          <div class="staff-actions">
+            <button class="btn btn-primary btn-sm staff-save"><i class="fas fa-floppy-disk"></i> Yetkileri kaydet</button>
+            <button class="btn btn-danger btn-sm staff-remove"><i class="fas fa-user-minus"></i> Yetkiyi kaldır</button>
+            <span class="staff-status" aria-live="polite"></span>
+          </div>`}
+    </div>`;
+  };
+
+  main.innerHTML = `
+    <div class="adm-section-header">
+      <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-user-gear"></i></div> Admin Yönetimi</div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-body" style="padding:16px 18px;color:var(--text2);font-size:12.5px;line-height:1.6">
+        Her yetkili yalnızca kendisine açılan bölümleri görür; panelde diğerleri hiç görünmez.
+        Yetkililer panele kendi hesap şifreleriyle girer ve şifre günde yalnızca bir kez sorulur.
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-user-plus" style="color:var(--red2);margin-right:8px"></i>Yetkili ekle</span></div>
+      <div class="card-body" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <input type="text" id="staff-new" placeholder="Kullanıcı adı" style="min-width:240px" />
+        <button class="btn btn-primary" id="staff-add"><i class="fas fa-plus"></i> Ekle</button>
+        <span id="staff-add-status" style="font-size:12px;color:var(--text3)"></span>
+      </div>
+    </div>
+
+    <div class="staff-grid">
+      ${(data.staff || []).map(cardHTML).join('') || '<p style="padding:24px;color:var(--text3)">Henüz yetkili yok.</p>'}
+    </div>`;
+
+  main.querySelectorAll('.staff-card').forEach(card => {
+    const id = card.dataset.staff;
+    card.querySelector('.staff-save')?.addEventListener('click', async () => {
+      const status = card.querySelector('.staff-status');
+      const permissions = {};
+      card.querySelectorAll('[data-perm]').forEach(input => { permissions[input.dataset.perm] = input.checked; });
+      status.textContent = 'Kaydediliyor…';
+      try {
+        await adminApi(`/staff/${encodeURIComponent(id)}/permissions`, {
+          method: 'PUT',
+          body: JSON.stringify({ permissions, admin_role: card.querySelector('.staff-role-input')?.value || '' })
+        });
+        status.textContent = 'Kaydedildi';
+        setTimeout(() => { status.textContent = ''; }, 2500);
+      } catch (error) { status.textContent = error.message; }
+    });
+    card.querySelector('.staff-remove')?.addEventListener('click', async () => {
+      if (!await CigCigDialogs.confirm('Bu hesabın yetkisi tamamen kaldırılsın mı? Açık oturumları da kapanır.')) return;
+      try {
+        await adminApi(`/staff/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast('Yetki kaldırıldı');
+        renderAdminStaff(main);
+      } catch (error) { toast(error.message, 'error'); }
+    });
+  });
+
+  $('#staff-add').addEventListener('click', async () => {
+    const username = $('#staff-new').value.trim();
+    if (!username) return;
+    const status = $('#staff-add-status');
+    status.textContent = 'Ekleniyor…';
+    try {
+      const out = await adminApi('/staff', { method: 'POST', body: JSON.stringify({ username }) });
+      toast(`@${out.username} yetkili yapıldı`);
+      renderAdminStaff(main);
+    } catch (error) { status.textContent = error.message; }
+  });
+}
+
+// ===== GUVENLIK TARAMASI ===================================================
+// Kaynak dosyalarin butunlugu, zararli kod kaliplari ve yapilandirma aciklari.
+const SCAN_SEVERITY = {
+  critical: { label: 'Kritik', tone: 'red', icon: 'triangle-exclamation' },
+  warning:  { label: 'Uyarı',  tone: 'amber', icon: 'circle-exclamation' },
+  info:     { label: 'Bilgi',  tone: 'gray', icon: 'circle-info' }
+};
+const SCAN_CATEGORY_LABELS = {
+  kod: 'Kod', yukleme: 'Yüklenen dosya', butunluk: 'Dosya bütünlüğü',
+  yapilandirma: 'Yapılandırma', dosya: 'Dosya'
+};
+
+function scanBytesLabel(bytes) {
+  const value = Number(bytes) || 0;
+  if (value > 1073741824) return (value / 1073741824).toFixed(1) + ' GB';
+  if (value > 1048576) return (value / 1048576).toFixed(1) + ' MB';
+  if (value > 1024) return Math.round(value / 1024) + ' KB';
+  return value + ' B';
+}
+
+function scanRowHTML(scan) {
+  const bad = scan.critical_count > 0;
+  return `<tr class="scan-row ${bad ? 'is-bad' : ''}" data-scan="${scan.id}">
+    <td>${scan.mode === 'auto'
+      ? '<span class="scan-badge is-gray"><i class="fas fa-clock"></i> Otomatik</span>'
+      : '<span class="scan-badge is-blue"><i class="fas fa-hand-pointer"></i> Manuel</span>'}</td>
+    <td><small>${escHtml(new Date(scan.started_at).toLocaleString('tr-TR'))}</small></td>
+    <td><small>${scan.files_scanned} dosya · ${escHtml(scanBytesLabel(scan.bytes_scanned))}</small></td>
+    <td><small>${Math.max(1, Math.round((scan.duration_ms || 0) / 1000))} sn</small></td>
+    <td>
+      ${scan.critical_count ? `<span class="scan-badge is-red">${scan.critical_count} kritik</span> ` : ''}
+      ${scan.warning_count ? `<span class="scan-badge is-amber">${scan.warning_count} uyarı</span> ` : ''}
+      ${scan.info_count ? `<span class="scan-badge is-gray">${scan.info_count} bilgi</span>` : ''}
+      ${!scan.critical_count && !scan.warning_count ? '<span class="scan-badge is-green"><i class="fas fa-check"></i> Temiz</span>' : ''}
+    </td>
+    <td><small>${scan.changed_count || 0} değişiklik</small></td>
+    <td><button class="btn btn-outline btn-xs scan-detail" data-scan="${scan.id}"><i class="fas fa-list"></i> Ayrıntı</button></td>
+  </tr>`;
+}
+
+async function renderSecurityScan(main) {
+  main.innerHTML = '<div style="padding:40px;text-align:center"><div class="spinner"></div></div>';
+  let data;
+  try { data = await adminApi('/security-scans'); }
+  catch (error) { main.innerHTML = `<p style="color:var(--red2);padding:20px">${escHtml(error.message)}</p>`; return; }
+  const last = (data.scans || [])[0];
+
+  main.innerHTML = `
+    <div class="adm-section-header">
+      <div class="adm-section-title"><div class="icon-pill"><i class="fas fa-shield-virus"></i></div> Güvenlik Taraması</div>
+      <button class="btn btn-primary" id="scan-run" style="margin-left:auto"><i class="fas fa-play"></i> Şimdi tara</button>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-body" style="padding:16px 18px;color:var(--text2);font-size:12.5px;line-height:1.6">
+        Tarama sitenin bütün kaynak dosyalarını ve yüklenen dosyaları okur; hiçbirine dokunmaz.
+        Dört şeye bakar: <b>dosya bütünlüğü</b> (bir dosya senin haberin olmadan değişti mi),
+        <b>zararlı kod kalıpları</b> (webshell, gizlenmiş kod, kabuk çağrısı),
+        <b>yüklenen dosyalar</b> (uzantısı resim ama içinde kod olanlar) ve
+        <b>yapılandırma açıkları</b>.
+      </div>
+    </div>
+
+    ${last ? `<div class="scan-stats">
+      <div class="scan-stat ${last.critical_count ? 'is-red' : 'is-green'}">
+        <span><i class="fas fa-${last.critical_count ? 'triangle-exclamation' : 'shield-halved'}"></i></span>
+        <b>${last.critical_count}</b><small>kritik bulgu · son tarama</small></div>
+      <div class="scan-stat"><span><i class="fas fa-circle-exclamation"></i></span><b>${last.warning_count}</b><small>uyarı</small></div>
+      <div class="scan-stat"><span><i class="fas fa-file-code"></i></span><b>${last.files_scanned}</b><small>dosya tarandı</small></div>
+      <div class="scan-stat"><span><i class="fas fa-fingerprint"></i></span><b>${data.trackedFiles}</b><small>parmak izi kayıtlı</small></div>
+    </div>` : '<div class="card" style="margin-bottom:18px"><div class="card-body" style="padding:22px;text-align:center;color:var(--text3)">Henüz tarama yapılmadı. Yukarıdan "Şimdi tara" diyebilirsin.</div></div>'}
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-clock" style="color:var(--red2);margin-right:8px"></i>Otomatik tarama</span></div>
+      <div class="card-body" style="display:grid;gap:14px">
+        <label class="checkbox-label"><input type="checkbox" id="scan-auto" ${data.auto ? 'checked' : ''} /> Otomatik tarama açık</label>
+        <div class="form-row">
+          <div><label>Kaç saatte bir taransın</label>
+            <input type="number" id="scan-interval" min="1" max="168" value="${data.intervalHours}" />
+            <small style="color:var(--text3)">1 ile 168 (bir hafta) arası. Kapalıyken yalnızca elle tarama yapılır.</small></div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center">
+          <button class="btn btn-primary" id="scan-save"><i class="fas fa-floppy-disk"></i> Kaydet</button>
+          <span id="scan-saved" style="color:var(--green);font-size:12px"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header"><span><i class="fas fa-clock-rotate-left" style="color:var(--red2);margin-right:8px"></i>Tarama geçmişi (${(data.scans || []).length})</span></div>
+      <div class="card-body" style="padding:0;overflow-x:auto">
+        <table class="adm-table scan-table"><thead><tr>
+          <th>Tür</th><th>Zaman</th><th>Kapsam</th><th>Süre</th><th>Bulgular</th><th>Değişiklik</th><th></th>
+        </tr></thead><tbody>
+          ${(data.scans || []).length ? data.scans.map(scanRowHTML).join('')
+            : '<tr><td colspan="7" style="padding:24px;text-align:center;color:var(--text3)">Kayıt yok.</td></tr>'}
+        </tbody></table>
+      </div>
+    </div>
+
+    <div id="scan-detail-box"></div>`;
+
+  $('#scan-save').addEventListener('click', async () => {
+    try {
+      await adminApi('/security-scan-settings', { method: 'PUT', body: JSON.stringify({
+        auto: $('#scan-auto').checked,
+        intervalHours: Number($('#scan-interval').value)
+      }) });
+      $('#scan-saved').textContent = 'Kaydedildi';
+      setTimeout(() => { const el = $('#scan-saved'); if (el) el.textContent = ''; }, 2500);
+    } catch (error) { toast(error.message, 'error'); }
+  });
+
+  $('#scan-run').addEventListener('click', async () => {
+    const button = $('#scan-run');
+    button.disabled = true;
+    button.innerHTML = '<div class="spinner" style="width:14px;height:14px"></div> Taranıyor...';
+    try {
+      const out = await adminApi('/security-scans/run', { method: 'POST' });
+      toast(`Tarama bitti: ${out.filesScanned} dosya, ${out.findings} bulgu`);
+      renderSecurityScan(main);
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
+      button.innerHTML = '<i class="fas fa-play"></i> Şimdi tara';
+    }
+  });
+
+  const openDetail = async id => {
+    const box = $('#scan-detail-box');
+    box.innerHTML = '<div class="card"><div class="card-body" style="padding:30px;text-align:center"><div class="spinner"></div></div></div>';
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    try {
+      const detail = await adminApi('/security-scans/' + encodeURIComponent(id));
+      const groups = {};
+      detail.findings.forEach(row => { (groups[row.category] ||= []).push(row); });
+      box.innerHTML = `
+        <div class="card">
+          <div class="card-header"><span><i class="fas fa-magnifying-glass-chart" style="color:var(--red2);margin-right:8px"></i>
+            Tarama #${detail.scan.id} · ${escHtml(new Date(detail.scan.started_at).toLocaleString('tr-TR'))}</span>
+            <button class="btn btn-outline btn-xs" id="scan-detail-close" style="margin-left:auto"><i class="fas fa-xmark"></i> Kapat</button>
+          </div>
+          <div class="card-body" style="display:grid;gap:16px">
+            <div style="color:var(--text2);font-size:12.5px">
+              <b>${detail.scan.files_scanned}</b> dosya · <b>${escHtml(scanBytesLabel(detail.scan.bytes_scanned))}</b> okundu ·
+              <b>${Math.max(1, Math.round((detail.scan.duration_ms || 0) / 1000))} sn</b> sürdü ·
+              başlatan: <b>${escHtml(detail.scan.started_by || '—')}</b>
+            </div>
+            ${detail.findings.length ? Object.entries(groups).map(([category, rows]) => `
+              <div>
+                <div class="scan-group-title">${escHtml(SCAN_CATEGORY_LABELS[category] || category)} <span>${rows.length}</span></div>
+                <table class="adm-table scan-table"><tbody>
+                  ${rows.map(row => {
+                    const meta = SCAN_SEVERITY[row.severity] || SCAN_SEVERITY.info;
+                    return `<tr>
+                      <td style="width:92px"><span class="scan-badge is-${meta.tone}"><i class="fas fa-${meta.icon}"></i> ${meta.label}</span></td>
+                      <td><b>${escHtml(row.title)}</b><br><small>${escHtml(row.detail || '')}</small></td>
+                      <td style="width:38%"><code>${escHtml(row.file_path || '—')}</code>${row.line_number ? `<small> : ${row.line_number}. satır</small>` : ''}</td>
+                    </tr>`;
+                  }).join('')}
+                </tbody></table>
+              </div>`).join('')
+            : '<p style="padding:20px;text-align:center;color:var(--green)"><i class="fas fa-circle-check"></i> Bu taramada hiçbir bulgu yok.</p>'}
+          </div>
+        </div>`;
+      $('#scan-detail-close').addEventListener('click', () => { box.innerHTML = ''; });
+    } catch (error) {
+      box.innerHTML = `<div class="card"><div class="card-body" style="padding:20px;color:var(--red2)">${escHtml(error.message)}</div></div>`;
+    }
+  };
+  main.querySelectorAll('.scan-detail').forEach(button =>
+    button.addEventListener('click', () => openDetail(button.dataset.scan)));
 }
 
 // ===== AKILLI ALGORITMA ====================================================
@@ -8817,7 +9141,10 @@ async function renderNsfwProtection(main) {
       ]
     }
   ];
-  const scopeLabels = { photo: 'Fotoğraflar', story: 'Hikayeler', reals: 'Reals (kapak)', video: 'Videolar (kapak)' };
+  const scopeLabels = {
+    photo: 'Fotoğraflar', story: 'Hikayeler', reals: 'Reals (kapak)', video: 'Videolar (kapak)',
+    forum: 'Konu kapakları', book: 'Kitap kapakları', song: 'Şarkı kapakları', group: 'Grup görselleri'
+  };
   const stats = config.stats || {};
   const statusTone = !config.enabled ? 'off' : config.ready ? 'on' : 'warn';
   const statusText = !config.enabled ? 'Kapalı' : config.ready ? 'Aktif — yüklemeler denetleniyor' : 'Açık ama sağlayıcı ayarlı değil';

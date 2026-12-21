@@ -962,7 +962,12 @@ function hasAdminPanelAccess(permissions) {
   return [
     'can_view_users', 'can_suspend_content', 'can_restrict_users', 'can_review_artists',
     'can_assign_badges', 'can_view_store', 'can_view_groups', 'can_view_stories',
-    'can_view_reals', 'can_view_levels'
+    'can_view_reals', 'can_view_levels',
+    // Yeni bolum yetkileri de panele giris hakki verir.
+    'can_manage_music_filter', 'can_run_security_scan', 'can_view_admin_access',
+    'can_manage_firewall', 'can_manage_studio', 'can_manage_newspapers',
+    'can_manage_playlists', 'can_manage_nsfw', 'can_manage_ads', 'can_manage_shop',
+    'can_view_reports', 'can_manage_notifications', 'can_view_logs', 'can_manage_settings'
   ].some(permission => hasAdminPermission(permissions, permission));
 }
 
@@ -4854,6 +4859,13 @@ app.post('/api/forums', authMiddleware, async (req, res) => {
     const manualTags = Array.isArray(customTags) ? customTags : (customTags ? customTags.split(',').map(t => t.trim()).filter(Boolean) : []);
     const allCustomTags = [...new Set([...manualTags.map(t => t.toLowerCase()), ...contentHashtags])];
     const customTagsStr = allCustomTags.join(',');
+    // Konu kapagi, kucuk gorsel ve icerige eklenen gorseller de NSFW denetimine
+    // girer; eskiden yalnizca fotograf, hikaye ve video kapagi taraniyordu.
+    const forumMedia = [banner_image, thumbnail, ...(Array.isArray(images) ? images.map(item => item?.url || item) : [])].filter(Boolean);
+    if (forumMedia.length) {
+      const forumNsfw = await screenMediaForNsfw(req.user.id, 'forum', forumMedia);
+      if (forumNsfw.blocked) return res.status(400).json({ error: NSFW_BLOCK_MESSAGE });
+    }
     const { rows } = await query(
       'INSERT INTO forums (user_id,title,content,banner_image,slug,allow_comments,custom_tags,banner_fit,images,thumbnail) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
       [req.user.id, title, content, banner_image || '', tempSlug, allow_comments !== false ? 1 : 0, customTagsStr, banner_fit || 'cover', JSON.stringify(images || []), thumbnail || '']);
@@ -5466,6 +5478,10 @@ app.post('/api/books', authMiddleware, async (req, res) => {
     const finalHidden = is_unnamed ? 1 : (is_hidden ? 1 : 0);
     const tempSlug = slugify(finalTitle || 'isimsiz-kitap', { lower: true, strict: false, locale: 'tr' }).substring(0, 60) + '-' + randomUUID().substring(0, 8);
     if (book_password && String(book_password).length < 6) return res.status(400).json({ error: 'Kitap şifresi en az 6 karakter olmalı' });
+    if (cover_image) {
+      const bookNsfw = await screenMediaForNsfw(req.user.id, 'book', [cover_image]);
+      if (bookNsfw.blocked) return res.status(400).json({ error: NSFW_BLOCK_MESSAGE });
+    }
     const { rows } = await query('INSERT INTO books (user_id,title,author_name,preface,karakterler,kadro,cover_image,slug,is_hidden,is_unnamed,password_hash,comment_count,like_count,share_count) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,0,0) RETURNING id',
       [req.user.id, finalTitle, finalAuthorName, preface||'', karakterler||'', kadro||'', cover_image||'', tempSlug, finalHidden, is_unnamed?1:0, book_password ? hashPassword(book_password) : '']);
     const id = rows[0].id;
@@ -6204,6 +6220,11 @@ app.post('/api/groups', authMiddleware, async (req, res) => {
     if (!name) return res.status(400).json({ error: 'İsim zorunlu' });
     const groupVisibility = ['public', 'invite', 'private'].includes(visibility) ? visibility : (type === 'private' ? 'private' : invite_only ? 'invite' : 'public');
     const tempSlug = slugify(name, { lower: true, strict: false, locale: 'tr' }).substring(0, 60) + '-' + randomUUID().substring(0, 8);
+    const groupMedia = [cover_image, banner_image, logo_url].filter(Boolean);
+    if (groupMedia.length) {
+      const groupNsfw = await screenMediaForNsfw(req.user.id, 'group', groupMedia);
+      if (groupNsfw.blocked) return res.status(400).json({ error: NSFW_BLOCK_MESSAGE });
+    }
     const { rows } = await query(
       'INSERT INTO groups (name,slug,description,cover_image,banner_image,logo_url,owner_id,type,visibility,allow_chat,allow_photos,invite_only,member_count) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1) RETURNING id',
       [name, tempSlug, description||'', cover_image||'', banner_image||'', logo_url||'', req.user.id, groupVisibility === 'private' ? 'private' : 'public', groupVisibility, allow_chat!==false?1:0, allow_photos!==false?1:0, groupVisibility === 'public' ? 0 : 1]);
@@ -7066,10 +7087,25 @@ app.delete('/api/profile/avatar-archive/:id', authMiddleware, async (req, res) =
     );
     if (!sharedAssets.length) await destroyCloudinaryAssets([{ url: photos[0].image_url }]);
     await client.query('DELETE FROM profile_avatar_archive WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
-    const { rows: users } = await client.query(`UPDATE users
-      SET avatar=CASE WHEN avatar=$1 THEN '' ELSE avatar END,
-          avatar_removed=CASE WHEN avatar=$1 THEN 1 ELSE avatar_removed END
-      WHERE id=$2 RETURNING avatar,avatar_removed`, [photos[0].image_url, req.user.id]);
+    // Silinen fotograf ana profil fotografiysa, arsivde kalan en yeni fotograf
+    // ana profil olur. Hicbiri kalmazsa varsayilan gorsele dusulur. Boylece
+    // "ana profil silinemiyor" durumu ortadan kalkar; sira dongu gibi devam eder.
+    const { rows: current } = await client.query('SELECT avatar FROM users WHERE id=$1 FOR UPDATE', [req.user.id]);
+    const wasPrimary = String(current[0]?.avatar || '') === String(photos[0].image_url);
+    let users = [{ avatar: current[0]?.avatar || '', avatar_removed: 0 }];
+    if (wasPrimary) {
+      const { rows: next } = await client.query(
+        'SELECT image_url FROM profile_avatar_archive WHERE user_id=$1 ORDER BY id DESC LIMIT 1',
+        [req.user.id]
+      );
+      const replacement = next[0]?.image_url || '';
+      const updated = await client.query(
+        `UPDATE users SET avatar=$1, avatar_removed=CASE WHEN $1='' THEN 1 ELSE 0 END
+         WHERE id=$2 RETURNING avatar, avatar_removed`,
+        [replacement, req.user.id]
+      );
+      users = updated.rows;
+    }
     await client.query('COMMIT');
     res.json({ ok: true, avatar: users[0]?.avatar || '', avatar_removed: Number(users[0]?.avatar_removed) === 1 });
   } catch (error) {
@@ -10679,6 +10715,551 @@ async function logAdminAccess(req, event, extra = {}) {
   }
 }
 
+// ===========================================================================
+// GUVENLIK TARAMASI
+// Sitenin kaynak dosyalarini ve yuklenen dosyalari tarar:
+//  1. Butunluk  — dosya bir onceki taramadan beri degisti mi?
+//  2. Zararli kod kaliplari — webshell, gizlenmis kod, kabuk cagrilari
+//  3. Yuklenen dosyalar — uzantisiyla icerigi uyusmayan, calistirilabilir olanlar
+//  4. Yapilandirma — acikta kalan sir, eksik ayar, zayif varsayilan
+// Tarama salt okunurdur; hicbir dosyaya dokunmaz.
+// ===========================================================================
+const SCAN_SOURCE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.json', '.html', '.css', '.txt', '.md', '.yml', '.yaml']);
+const SCAN_SKIP_DIRS = new Set(['node_modules', '.git', '.cache', 'tmp', 'coverage', '.railway']);
+const SCAN_MAX_FILE_BYTES = 8 * 1024 * 1024;
+const SCAN_DANGEROUS_UPLOAD = /\.(php\d?|phtml|jsp|jspx|asp|aspx|cgi|pl|py|rb|sh|bash|exe|dll|bat|cmd|jar|war|htaccess)$/i;
+
+// Zararli kod kaliplari. Her biri: ad, duzenli ifade, agirlik, aciklama.
+const SCAN_CODE_PATTERNS = [
+  { id: 'eval_base64', severity: 'critical', re: /eval\s*\(\s*(?:atob|Buffer\s*\.\s*from)\s*\(/i,
+    title: 'Base64 çözülüp çalıştırılıyor', detail: 'Gizlenmiş kod çalıştırmanın en yaygın yolu. Webshell göstergesi.' },
+  { id: 'child_process_concat', severity: 'critical', re: /(?:exec|execSync|spawnSync)\s*\(\s*[`'"][^`'"]*\$\{|(?:exec|execSync)\s*\(\s*\w+\s*\+/,
+    title: 'Kabuk komutuna değişken ekleniyor', detail: 'Komut enjeksiyonuna açık olabilir.' },
+  { id: 'fn_constructor', severity: 'warning', re: /new\s+Function\s*\(\s*[^)]*\+/,
+    title: 'Dinamik kod üretimi (new Function)', detail: 'Değişkenle kod üretmek enjeksiyona açıktır.' },
+  { id: 'php_tag', severity: 'critical', re: /<\?php|<\?=/,
+    title: 'PHP kodu bulundu', detail: 'Bu projede PHP yok; webshell yüklenmiş olabilir.' },
+  { id: 'long_base64', severity: 'warning', re: /['"][A-Za-z0-9+/]{400,}={0,2}['"]/,
+    title: 'Çok uzun base64 dizisi', detail: 'Gizlenmiş yük olabilir; kaynağını doğrula.' },
+  { id: 'remote_fetch_exec', severity: 'critical', re: /(?:curl|wget)\s+[^\n|&;]*\|\s*(?:ba)?sh/i,
+    title: 'İnternetten indirip çalıştırma', detail: 'Zararlı yazılım kurulumunun klasik kalıbı.' },
+  { id: 'hardcoded_secret', severity: 'warning',
+    re: /(?:api[_-]?key|secret|password|token)\s*[:=]\s*['"][A-Za-z0-9_\-]{24,}['"]/i,
+    title: 'Kodun içine gömülü sır', detail: 'Anahtarlar ortam değişkeninde tutulmalı.' },
+  { id: 'aws_key', severity: 'critical', re: /AKIA[0-9A-Z]{16}/,
+    title: 'AWS erişim anahtarı', detail: 'Bu anahtar hemen iptal edilmeli.' },
+  { id: 'private_key', severity: 'critical', re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+    title: 'Özel anahtar dosyada', detail: 'Özel anahtarlar depoda durmamalı.' }
+];
+
+function scanShouldSkipDir(name) {
+  return SCAN_SKIP_DIRS.has(name) || name.startsWith('.');
+}
+
+function scanWalk(dir, root, out, limit) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    if (out.length >= limit) return;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (scanShouldSkipDir(entry.name)) continue;
+      scanWalk(full, root, out, limit);
+    } else if (entry.isFile()) {
+      out.push({ full, rel: path.relative(root, full).split(path.sep).join('/') });
+    }
+  }
+}
+
+function scanConfigChecks(findings) {
+  const add = (severity, title, detail) =>
+    findings.push({ severity, category: 'yapilandirma', file_path: '', line_number: null, title, detail });
+
+  if (!process.env.YOUTUBE_API_KEY) {
+    add('info', 'YOUTUBE_API_KEY tanımlı değil', 'YouTube arama ve Akıllı Algoritma süre kontrolü çalışmaz.');
+  }
+  const adminPath = String(process.env.ADMIN_PANEL_PATH || '').trim();
+  if (!adminPath) {
+    add('warning', 'Yönetim paneli varsayılan adreste', 'ADMIN_PANEL_PATH tanımlı değil; tahmin edilebilir bir adres kullanılıyor.');
+  }
+  if (String(process.env.NODE_ENV || '') !== 'production') {
+    add('warning', 'NODE_ENV production değil', `Şu an "${process.env.NODE_ENV || 'tanımsız'}". Hata ayıklama çıktıları sızabilir.`);
+  }
+  if (!process.env.JWT_SECRET && !process.env.SESSION_SECRET) {
+    add('critical', 'Oturum/JWT sırrı ortam değişkeninde yok', 'Varsayılan bir değer kullanılıyorsa oturumlar taklit edilebilir.');
+  }
+  try {
+    const fw = firewall?.config || {};
+    if (fw.enabled === false) add('warning', 'Güvenlik duvarı kapalı', 'Desen kuralları ve oran sınırları uygulanmıyor.');
+    if (fw.inspect_body) add('info', 'Gövde denetimi açık', 'Yanlış pozitif üretebilir; kullanıcı yazıları taranıyor.');
+  } catch { /* firewall yoksa sessiz gec */ }
+  if (!USE_R2 && !USE_CLOUDINARY) {
+    add('warning', 'Medya sunucu diskinde', 'Yeniden dağıtımda yüklenen dosyalar kaybolabilir.');
+  }
+}
+
+async function runSecurityScan({ mode = 'manual', startedBy = '' } = {}) {
+  const begin = Date.now();
+  const root = __dirname;
+  const { rows: created } = await query(
+    `INSERT INTO security_scans (mode, started_by, status) VALUES ($1,$2,'running') RETURNING id`,
+    [mode, String(startedBy || '').slice(0, 64)]
+  );
+  const scanId = created[0].id;
+  const findings = [];
+  let filesScanned = 0;
+  let bytesScanned = 0;
+  let changedCount = 0;
+
+  try {
+    const files = [];
+    scanWalk(root, root, files, 4000);
+
+    const { rows: knownRows } = await query('SELECT file_path, sha256 FROM security_file_hashes');
+    const known = new Map(knownRows.map(row => [row.file_path, row.sha256]));
+    const seen = [];
+    const isFirstRun = known.size === 0;
+
+    for (const file of files) {
+      let stat;
+      try { stat = fs.statSync(file.full); } catch { continue; }
+      if (stat.size > SCAN_MAX_FILE_BYTES) {
+        findings.push({ severity: 'info', category: 'dosya', file_path: file.rel, line_number: null,
+          title: 'Dosya çok büyük, içeriği taranmadı', detail: `${Math.round(stat.size / 1048576)} MB` });
+        continue;
+      }
+      const ext = path.extname(file.rel).toLowerCase();
+      const inUploads = /^(uploads|public\/uploads)\//.test(file.rel);
+
+      // Yuklenen dosyalarda calistirilabilir uzanti
+      if (inUploads && SCAN_DANGEROUS_UPLOAD.test(file.rel)) {
+        findings.push({ severity: 'critical', category: 'yukleme', file_path: file.rel, line_number: null,
+          title: 'Yüklemeler klasöründe çalıştırılabilir dosya', detail: 'Bu uzantı sunucuda kod çalıştırmak için kullanılabilir.' });
+      }
+
+      let buffer;
+      try { buffer = fs.readFileSync(file.full); } catch { continue; }
+      filesScanned += 1;
+      bytesScanned += stat.size;
+
+      const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+      seen.push({ rel: file.rel, hash, size: stat.size });
+      const previous = known.get(file.rel);
+      if (previous && previous !== hash) {
+        changedCount += 1;
+        findings.push({ severity: 'info', category: 'butunluk', file_path: file.rel, line_number: null,
+          title: 'Dosya son taramadan beri değişti', detail: 'Bu değişikliği sen yaptıysan sorun yok.' });
+      } else if (!previous && !isFirstRun) {
+        changedCount += 1;
+        findings.push({ severity: 'warning', category: 'butunluk', file_path: file.rel, line_number: null,
+          title: 'Yeni dosya', detail: 'Son taramada yoktu. Beklenmedikse incele.' });
+      }
+
+      // Icerik taramasi: metin dosyalari ve yuklemeler
+      const scanContent = SCAN_SOURCE_EXTENSIONS.has(ext) || inUploads;
+      if (!scanContent) continue;
+      const text = buffer.toString('utf8', 0, Math.min(buffer.length, 2 * 1024 * 1024));
+
+      // Resim/video uzantili ama icinde kod olan dosyalar
+      if (inUploads && /\.(jpe?g|png|gif|webp|svg|mp4|webm|mp3)$/i.test(file.rel) && /<\?php|<script[\s>]/i.test(text)) {
+        findings.push({ severity: 'critical', category: 'yukleme', file_path: file.rel, line_number: null,
+          title: 'Medya dosyasının içinde kod var', detail: 'Uzantısı resim/video ama içeriği kod içeriyor.' });
+      }
+
+      for (const pattern of SCAN_CODE_PATTERNS) {
+        const match = pattern.re.exec(text);
+        if (!match) continue;
+        const line = text.slice(0, match.index).split('\n').length;
+        findings.push({ severity: pattern.severity, category: 'kod', file_path: file.rel, line_number: line,
+          title: pattern.title, detail: pattern.detail });
+      }
+    }
+
+    scanConfigChecks(findings);
+
+    // Parmak izlerini guncelle
+    if (seen.length) {
+      for (let i = 0; i < seen.length; i += 200) {
+        const chunk = seen.slice(i, i + 200);
+        await query(
+          `INSERT INTO security_file_hashes (file_path, sha256, size_bytes, seen_at)
+           SELECT f, h, s, NOW()
+             FROM UNNEST($1::text[], $2::text[], $3::bigint[]) AS t(f, h, s)
+           ON CONFLICT (file_path) DO UPDATE
+             SET sha256 = EXCLUDED.sha256, size_bytes = EXCLUDED.size_bytes, seen_at = NOW()`,
+          [chunk.map(row => row.rel), chunk.map(row => row.hash), chunk.map(row => row.size)]
+        );
+      }
+      await query('DELETE FROM security_file_hashes WHERE file_path <> ALL($1::text[])', [seen.map(row => row.rel)]);
+    }
+
+    // Bulgulari yaz
+    const capped = findings.slice(0, 1000);
+    for (let i = 0; i < capped.length; i += 100) {
+      const chunk = capped.slice(i, i + 100);
+      await query(
+        `INSERT INTO security_scan_findings (scan_id, severity, category, file_path, line_number, title, detail)
+         SELECT $1, sev, cat, fp, ln, ti, de
+           FROM UNNEST($2::text[], $3::text[], $4::text[], $5::int[], $6::text[], $7::text[])
+             AS t(sev, cat, fp, ln, ti, de)`,
+        [scanId,
+         chunk.map(row => row.severity), chunk.map(row => row.category),
+         chunk.map(row => String(row.file_path || '').slice(0, 400)),
+         chunk.map(row => row.line_number || null),
+         chunk.map(row => String(row.title || '').slice(0, 200)),
+         chunk.map(row => String(row.detail || '').slice(0, 500))]
+      );
+    }
+
+    const count = severity => findings.filter(row => row.severity === severity).length;
+    await query(
+      `UPDATE security_scans SET finished_at=NOW(), duration_ms=$2, files_scanned=$3, bytes_scanned=$4,
+              critical_count=$5, warning_count=$6, info_count=$7, changed_count=$8, status='done'
+       WHERE id=$1`,
+      [scanId, Date.now() - begin, filesScanned, bytesScanned,
+       count('critical'), count('warning'), count('info'), changedCount]
+    );
+    return { id: scanId, filesScanned, findings: findings.length };
+  } catch (error) {
+    console.error('[guvenlik-taramasi] hata:', error.message);
+    await query(
+      `UPDATE security_scans SET finished_at=NOW(), duration_ms=$2, status='error', error=$3 WHERE id=$1`,
+      [scanId, Date.now() - begin, String(error.message || '').slice(0, 400)]
+    ).catch(() => {});
+    throw error;
+  }
+}
+
+// Zamanlanmis tarama: saatte bir kontrol eder, suresi gelmisse calistirir.
+let securityScanRunning = false;
+async function maybeRunScheduledScan() {
+  if (securityScanRunning) return;
+  try {
+    const { rows } = await query(
+      "SELECT key, value FROM settings WHERE key IN ('security_scan_auto','security_scan_interval_hours')"
+    );
+    const map = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    if (map.security_scan_auto !== '1') return;
+    const hours = Math.max(1, Math.min(168, Number.parseInt(map.security_scan_interval_hours, 10) || 24));
+    const { rows: last } = await query(
+      "SELECT started_at FROM security_scans WHERE mode='auto' ORDER BY started_at DESC LIMIT 1"
+    );
+    if (last.length && Date.now() - new Date(last[0].started_at).getTime() < hours * 3600 * 1000) return;
+    securityScanRunning = true;
+    await runSecurityScan({ mode: 'auto', startedBy: 'zamanlanmış' });
+  } catch (error) {
+    console.warn('[guvenlik-taramasi] zamanlanmis tarama calistirilamadi:', error.message);
+  } finally {
+    securityScanRunning = false;
+  }
+}
+setInterval(() => { maybeRunScheduledScan().catch(() => {}); }, 15 * 60 * 1000);
+setTimeout(() => { maybeRunScheduledScan().catch(() => {}); }, 60 * 1000);
+
+// ===== ADMIN YONETIMI — yonetim uclari =====================================
+// Yetkililer, yetkileri ve son girisleri. Yalnizca ana admine aciktir.
+const ADMIN_PERMISSION_GROUPS = [
+  { title: 'Kullanıcılar', items: [
+    ['can_view_users', 'Kullanıcıları görüntüle'],
+    ['can_ban_users', 'Kullanıcı yasakla'],
+    ['can_restrict_users', 'Kullanıcı kısıtla'],
+    ['can_assign_badges', 'Rozet ver'],
+    ['can_view_levels', 'Seviyeleri görüntüle'],
+    ['can_manage_levels', 'Seviyeleri yönet']
+  ]},
+  { title: 'İçerik', items: [
+    ['can_suspend_content', 'İçerik askıya al'],
+    ['can_delete_content', 'İçerik sil'],
+    ['can_edit_content', 'İçerik düzenle'],
+    ['can_view_stories', 'Hikayeleri görüntüle'],
+    ['can_view_reals', 'Reals görüntüle'],
+    ['can_manage_playlists', 'Playlistleri yönet'],
+    ['can_manage_newspapers', 'Gazeteleri yönet'],
+    ['can_manage_studio', 'CigStudio ayarları'],
+    ['can_manage_tags', 'Etiketleri yönet'],
+    ['can_review_artists', 'Sanatçı başvuruları']
+  ]},
+  { title: 'Güvenlik', items: [
+    ['can_manage_firewall', 'Güvenlik duvarı'],
+    ['can_run_security_scan', 'Güvenlik taraması'],
+    ['can_view_admin_access', 'Panel erişim kayıtları'],
+    ['can_manage_nsfw', 'NSFW ayarları'],
+    ['can_manage_music_filter', 'Akıllı Algoritma'],
+    ['can_view_reports', 'Şikayetleri görüntüle'],
+    ['can_view_logs', 'Sistem kayıtları']
+  ]},
+  { title: 'Site', items: [
+    ['can_manage_settings', 'Site ayarları'],
+    ['can_manage_announcements', 'Duyurular'],
+    ['can_manage_notifications', 'Bildirimler'],
+    ['can_manage_ads', 'Reklamlar'],
+    ['can_view_store', 'Mağazayı görüntüle'],
+    ['can_manage_shop', 'Mağazayı yönet'],
+    ['can_view_groups', 'Grupları görüntüle'],
+    ['can_manage_admins', 'Yetkilileri yönet']
+  ]}
+];
+const ADMIN_PERMISSION_KEYS = ADMIN_PERMISSION_GROUPS.flatMap(group => group.items.map(item => item[0]));
+
+app.get('/api/admin/staff', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu bölüm yalnızca ana admine açıktır.' });
+  try {
+    const { rows } = await query(
+      `SELECT u.id, u.username, u.nickname, u.avatar, u.avatar_removed, u.admin_role, u.banned,
+              p.*,
+              (SELECT MAX(created_at) FROM admin_access_log l
+                WHERE l.user_id = u.id AND l.event='login_success') AS last_login,
+              EXISTS (SELECT 1 FROM admin_user_sessions s
+                       WHERE s.user_id = u.id AND s.expires_at > NOW()) AS session_open
+         FROM users u
+         LEFT JOIN admin_permissions p ON p.user_id = u.id
+        WHERE u.is_admin = 1
+        ORDER BY u.username ASC`
+    );
+    const { rows: nameRows } = await query("SELECT value FROM settings WHERE key='admin_username' LIMIT 1");
+    res.json({
+      master: nameRows[0]?.value || 'Tarator',
+      groups: ADMIN_PERMISSION_GROUPS,
+      staff: rows
+    });
+  } catch (error) {
+    console.error('[admin-yonetimi] liste hatasi:', error.message);
+    res.status(500).json({ error: 'Yetkili listesi yüklenemedi.' });
+  }
+});
+
+app.put('/api/admin/staff/:id/permissions', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu işlem yalnızca ana admine açıktır.' });
+  try {
+    const userId = Number(req.params.id);
+    const { rows: users } = await query('SELECT id, username, is_admin FROM users WHERE id=$1', [userId]);
+    if (!users.length) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+    const incoming = req.body?.permissions || {};
+    const values = ADMIN_PERMISSION_KEYS.map(key => (incoming[key] ? 1 : 0));
+    const columns = ADMIN_PERMISSION_KEYS.join(', ');
+    const placeholders = ADMIN_PERMISSION_KEYS.map((_, index) => `$${index + 2}`).join(', ');
+    const updates = ADMIN_PERMISSION_KEYS.map(key => `${key}=EXCLUDED.${key}`).join(', ');
+    await query(
+      `INSERT INTO admin_permissions (user_id, ${columns}) VALUES ($1, ${placeholders})
+       ON CONFLICT (user_id) DO UPDATE SET ${updates}`,
+      [userId, ...values]
+    );
+    if (typeof req.body?.admin_role === 'string') {
+      await query('UPDATE users SET admin_role=$1 WHERE id=$2', [req.body.admin_role.slice(0, 60), userId]);
+    }
+    await logAction(req.adminUser.username, 'admin_permissions_update', users[0].username,
+      'Yetkiler güncellendi', getIp(req));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[admin-yonetimi] yetki hatasi:', error.message);
+    res.status(500).json({ error: 'Yetkiler kaydedilemedi.' });
+  }
+});
+
+// Yetkili ekle / cikar
+app.post('/api/admin/staff', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu işlem yalnızca ana admine açıktır.' });
+  try {
+    const username = String(req.body?.username || '').trim();
+    if (!username) return res.status(400).json({ error: 'Kullanıcı adı gerekli.' });
+    const { rows } = await query('SELECT id, username FROM users WHERE LOWER(username)=LOWER($1)', [username]);
+    if (!rows.length) return res.status(404).json({ error: 'Böyle bir kullanıcı yok.' });
+    await query('UPDATE users SET is_admin=1 WHERE id=$1', [rows[0].id]);
+    await query('INSERT INTO admin_permissions (user_id, can_view_users) VALUES ($1,1) ON CONFLICT (user_id) DO NOTHING', [rows[0].id]);
+    await logAction(req.adminUser.username, 'admin_added', rows[0].username, 'Yetkili eklendi', getIp(req));
+    res.json({ ok: true, username: rows[0].username });
+  } catch (error) {
+    res.status(500).json({ error: 'Yetkili eklenemedi.' });
+  }
+});
+
+app.delete('/api/admin/staff/:id', adminMiddleware, async (req, res) => {
+  if (!req.adminUser.isSuperAdmin) return res.status(403).json({ error: 'Bu işlem yalnızca ana admine açıktır.' });
+  try {
+    const userId = Number(req.params.id);
+    const { rows } = await query('SELECT username FROM users WHERE id=$1', [userId]);
+    await query('UPDATE users SET is_admin=0, admin_role=$2 WHERE id=$1', [userId, '']);
+    await query('DELETE FROM admin_permissions WHERE user_id=$1', [userId]);
+    await query('DELETE FROM admin_user_sessions WHERE user_id=$1', [userId]);
+    await logAction(req.adminUser.username, 'admin_removed', rows[0]?.username || String(userId),
+      'Yetki kaldırıldı', getIp(req));
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Yetki kaldırılamadı.' });
+  }
+});
+
+// Hesap sifresiyle hizli yonetim girisi.
+// Site oturumu zaten aciksa, yetkili yalnizca kendi hesap sifresini girer ve
+// o gun boyunca (Istanbul saatiyle gun sonuna kadar) bir daha sorulmaz.
+function endOfDayIstanbul() {
+  const now = new Date();
+  const istanbul = new Date(now.toLocaleString('en-US', { timeZone: 'Europe/Istanbul' }));
+  const fark = now.getTime() - istanbul.getTime();
+  const gunSonu = new Date(istanbul.getFullYear(), istanbul.getMonth(), istanbul.getDate(), 23, 59, 59, 0);
+  return new Date(gunSonu.getTime() + fark);
+}
+
+app.post('/api/admin/auth/quick-login', authMiddleware, async (req, res) => {
+  const ip = getIp(req);
+  try {
+    const { password } = req.body || {};
+    const { rows: users } = await query(
+      'SELECT id, username, is_admin, password_hash, banned FROM users WHERE id=$1',
+      [req.user.id]
+    );
+    const user = users[0];
+    if (!user || !Number(user.is_admin) || user.banned) {
+      await logAdminAccess(req, 'login_failed', {
+        username: user?.username || '', success: false, userId: user?.id || null,
+        reason: 'Yetkili hesap değil', account: null
+      });
+      return res.status(403).json({ error: 'Bu hesabın yönetim paneli erişimi yok.' });
+    }
+    if (!password || !verifyPassword(password, user.password_hash)) {
+      try { firewall.registerAuthFailure(ip, `admin:${user.username.toLowerCase()}`, req); } catch {}
+      await logAdminAccess(req, 'login_failed', {
+        username: user.username, success: false, userId: user.id,
+        reason: 'Hesap şifresi hatalı', account: null
+      });
+      return res.status(401).json({ error: 'Şifre hatalı.' });
+    }
+    try { firewall.registerAuthSuccess(ip, `admin:${user.username.toLowerCase()}`); } catch {}
+
+    // Ana admin mi? Ana admin adi ayarlardan gelir, yoksa 'Tarator'.
+    const { rows: nameRows } = await query("SELECT value FROM settings WHERE key='admin_username' LIMIT 1");
+    const masterName = nameRows[0]?.value || 'Tarator';
+    const isSuper = String(user.username).toLowerCase() === String(masterName).toLowerCase();
+
+    const expiresAt = endOfDayIstanbul();
+    const token = generateToken(user.id);
+
+    if (isSuper) {
+      await query('INSERT INTO admin_sessions (token, expires_at) VALUES ($1,$2)', [token, expiresAt]);
+      await logAdminAccess(req, 'login_success', {
+        username: user.username, isSuperAdmin: true, success: true, token,
+        reason: 'Hesap şifresiyle hızlı giriş', userId: user.id
+      });
+      return res.json({ token, is_super_admin: true, username: user.username, expires_at: expiresAt });
+    }
+
+    const { rows: permissionRows } = await query('SELECT * FROM admin_permissions WHERE user_id=$1', [user.id]);
+    const permissions = permissionRows[0] || {};
+    if (!hasAdminPanelAccess(permissions)) {
+      return res.status(403).json({ error: 'Bu hesaba henüz bir yetki atanmamış.' });
+    }
+    await query('INSERT INTO admin_user_sessions (token, user_id, expires_at) VALUES ($1,$2,$3)',
+      [token, user.id, expiresAt]);
+    await logAction(user.username, 'authority_login', '', 'Hesap şifresiyle hızlı giriş', ip);
+    await logAdminAccess(req, 'login_success', {
+      username: user.username, isSuperAdmin: false, success: true, token,
+      reason: 'Hesap şifresiyle hızlı giriş', userId: user.id
+    });
+    return res.json({ token, is_super_admin: false, username: user.username, permissions, expires_at: expiresAt });
+  } catch (error) {
+    console.error('[hizli-giris] hata:', error.message);
+    return res.status(500).json({ error: 'Giriş yapılamadı.' });
+  }
+});
+
+// Site tarafi: "Admin" tusu yalnizca yetkisi olanlara gosterilir.
+app.get('/api/me/admin-access', authMiddleware, async (req, res) => {
+  try {
+    const { rows: users } = await query('SELECT id, username, is_admin FROM users WHERE id=$1', [req.user.id]);
+    const user = users[0];
+    if (!user || !Number(user.is_admin)) return res.json({ allowed: false });
+    const { rows: nameRows } = await query("SELECT value FROM settings WHERE key='admin_username' LIMIT 1");
+    const masterName = nameRows[0]?.value || 'Tarator';
+    const isSuper = String(user.username).toLowerCase() === String(masterName).toLowerCase();
+    if (isSuper) return res.json({ allowed: true, is_super_admin: true, panel_path: adminPanelPath });
+    const { rows: permissionRows } = await query('SELECT * FROM admin_permissions WHERE user_id=$1', [user.id]);
+    const permissions = permissionRows[0] || {};
+    res.json({
+      allowed: hasAdminPanelAccess(permissions),
+      is_super_admin: false,
+      panel_path: adminPanelPath
+    });
+  } catch (error) {
+    res.json({ allowed: false });
+  }
+});
+
+// ===== GUVENLIK TARAMASI — yonetim uclari =================================
+app.get('/api/admin/security-scans', adminMiddleware, async (req, res) => {
+  try {
+    const { rows: settings } = await query(
+      "SELECT key, value FROM settings WHERE key IN ('security_scan_auto','security_scan_interval_hours')"
+    );
+    const map = Object.fromEntries(settings.map(row => [row.key, row.value]));
+    const { rows: scans } = await query(
+      `SELECT id, mode, started_at, finished_at, duration_ms, files_scanned, bytes_scanned,
+              critical_count, warning_count, info_count, changed_count, status, error, started_by
+         FROM security_scans ORDER BY started_at DESC LIMIT 60`
+    );
+    const { rows: tracked } = await query('SELECT COUNT(*)::int AS total FROM security_file_hashes');
+    res.json({
+      auto: map.security_scan_auto === '1',
+      intervalHours: Number.parseInt(map.security_scan_interval_hours, 10) || 24,
+      trackedFiles: tracked[0]?.total || 0,
+      scans
+    });
+  } catch (error) {
+    console.error('[guvenlik-taramasi] liste hatasi:', error.message);
+    res.status(500).json({ error: 'Tarama kayıtları yüklenemedi.' });
+  }
+});
+
+app.get('/api/admin/security-scans/:id', adminMiddleware, async (req, res) => {
+  try {
+    const { rows: scan } = await query('SELECT * FROM security_scans WHERE id=$1', [req.params.id]);
+    if (!scan.length) return res.status(404).json({ error: 'Tarama bulunamadı.' });
+    const { rows: findings } = await query(
+      `SELECT severity, category, file_path, line_number, title, detail
+         FROM security_scan_findings WHERE scan_id=$1
+        ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
+                 category, file_path LIMIT 1000`,
+      [req.params.id]
+    );
+    res.json({ scan: scan[0], findings });
+  } catch (error) {
+    res.status(500).json({ error: 'Tarama ayrıntısı yüklenemedi.' });
+  }
+});
+
+app.post('/api/admin/security-scans/run', adminMiddleware, async (req, res) => {
+  if (securityScanRunning) return res.status(409).json({ error: 'Zaten bir tarama sürüyor.' });
+  securityScanRunning = true;
+  try {
+    const result = await runSecurityScan({ mode: 'manual', startedBy: req.adminUser?.username || 'admin' });
+    await logAction(req.adminUser?.username || 'admin', 'security_scan', '',
+      `Manuel güvenlik taraması: ${result.filesScanned} dosya`, getIp(req));
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Tarama başarısız.' });
+  } finally {
+    securityScanRunning = false;
+  }
+});
+
+app.put('/api/admin/security-scan-settings', adminMiddleware, async (req, res) => {
+  try {
+    const auto = req.body?.auto ? '1' : '0';
+    const hours = String(Math.max(1, Math.min(168, Number(req.body?.intervalHours) || 24)));
+    for (const [key, value] of [['security_scan_auto', auto], ['security_scan_interval_hours', hours]]) {
+      await query(
+        `INSERT INTO settings (key, value) VALUES ($1,$2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [key, value]
+      );
+    }
+    await logAction(req.adminUser?.username || 'admin', 'security_scan_settings', '',
+      auto === '1' ? `Otomatik tarama açık, ${hours} saatte bir` : 'Otomatik tarama kapalı', getIp(req));
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Ayarlar kaydedilemedi.' });
+  }
+});
+
 // ===== AKILLI ALGORITMA — yonetim uclari ==================================
 app.get('/api/admin/music-filter', adminMiddleware, async (req, res) => {
   try {
@@ -12516,6 +13097,11 @@ app.post('/api/songs', authMiddleware, requireArtistBadge, upload.fields([
   let audio_url = '', cover_url = '';
   try { audio_url = await handleUpload(req.files.audio[0]); } catch (e) { return res.status(500).json({ error: 'Ses yüklenemedi: ' + e.message }); }
   if (req.files?.cover?.[0]) { try { cover_url = await handleUpload(req.files.cover[0]); } catch {} }
+  if (cover_url) {
+    // Sarki kapagi da NSFW denetiminden gecer.
+    const songNsfw = await screenMediaForNsfw(req.user.id, 'song', [cover_url]);
+    if (songNsfw.blocked) return res.status(400).json({ error: NSFW_BLOCK_MESSAGE });
+  }
   const { rows } = await query(
     `INSERT INTO songs (uploader_id, song_type, title, artist_name, distributor, genre, lyrics, lyrics_timed, cover_url, audio_url, share_reason, slug)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,'tmp') RETURNING id`,
@@ -12791,7 +13377,7 @@ app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
   const { rows } = await query(
     `INSERT INTO songs (uploader_id, song_type, source, youtube_id, title, artist_name, cover_url, audio_url, slug, duration_seconds)
      VALUES ($1,'own','youtube',$2,$3,$4,$5,$6,'tmp',$7) RETURNING id`,
-    [req.user.id, id, String(title).slice(0, 200), String(artist_name).slice(0, 200), String(cover_url || '').slice(0, 500), audio_url, durationSeconds || null]
+    [req.user.id, id, String(title).slice(0, 200), String(artist_name).slice(0, 200), String(cover_url || '').slice(0, 500), audio_url, Number(durationSeconds) || 0]
   );
   const newId = rows[0].id;
   const slug = makeSongSlug(title, newId);

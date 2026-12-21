@@ -1080,14 +1080,33 @@ function createFirewall({ query, getIp, getClientInfo, onBan, isExempt } = {}) {
     if (config.notfound_enabled) {
       res.on('finish', () => {
         if (res.statusCode !== 404) return;
+        // Kirik gorsel, eski ikon, onbellekte kalmis dosya gibi siradan
+        // eksikler 404 firtinasi sayilmaz. Eskiden sayiliyordu ve medya dolu
+        // bir sayfa masum ziyaretciyi dakikalar icinde yasakliyordu.
+        const yol = String(req.path || '').toLowerCase();
+        const varlikUzantisi = /\.(png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|eot|mp4|webm|mp3|m4a|wav|txt|json)$/i.test(yol);
+        if (varlikUzantisi) return;
+        // Kendi sayfamizdaki kirik bir baglanti bizim hatamiz, saldiri degil.
+        const referer = String(req.get?.('referer') || '');
+        if (referer && req.get?.('host') && referer.includes(String(req.get('host')))) return;
+
         const count = notFound.hit(ip, config.notfound_window_seconds * 1000, Date.now());
         if (count <= config.notfound_max) return;
+
+        // Oturumu acik hesaplar burada da IP yasagi almaz; olay yine kaydedilir.
+        const signedIn = Boolean(req.user?.id);
+        const korunuyor = signedIn && config.protect_signed_in !== false;
         const hit = {
           ruleId: 'notfound-storm', label: `404 fırtınası (${count} istek)`, category: 'notfound',
-          severity: 3, score: config.notfound_score, action: 'ban', matched: String(count)
+          severity: 3, score: config.notfound_score, action: korunuyor ? 'log' : 'ban', matched: String(count)
         };
-        writeEvent(req, ip, { ...hit, action: enforcing ? 'banned' : 'monitor' }, '404 taraması');
-        if (enforcing) banIp(ip, { reason: hit.label, category: 'notfound', score: hit.score }).catch(() => {});
+        writeEvent(req, ip, { ...hit, action: !enforcing ? 'monitor' : (korunuyor ? 'log' : 'banned') },
+          korunuyor
+            ? `404 taraması · Yasak uygulanmadı: oturumu açık hesap (@${req.user?.username || req.user?.id})`
+            : '404 taraması');
+        if (enforcing && !korunuyor) {
+          banIp(ip, { reason: hit.label, category: 'notfound', score: hit.score }).catch(() => {});
+        }
       });
     }
 

@@ -3713,3 +3713,91 @@ html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
   .yt-studio-link span:last-child { display: none; }
   .yt-studio-link { padding-inline: 14px; }
 }
+
+/* ==================================================================
+ * PROFİL ARKA PLANI — ayarlar
+ * Önizleme afiş gibi uzuyordu; kare oranına yakın ve sınırlı genişlikte.
+ * Ayrıca dosya seçici bazı tarayıcılarda ham haliyle görünüp ("Henüz dosya
+ * seçilmedi") satırı kaydırıyordu: kesin olarak gizlendi.
+ * ================================================================== */
+.profile-background-preview {
+  aspect-ratio: 4 / 3;
+  min-height: 0;
+  width: 100%;
+  max-width: 320px;
+  margin-inline: auto;
+}
+
+.profile-background-picker { position: relative; overflow: hidden; }
+.profile-background-picker input[type="file"] {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+}
+
+.profile-background-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+.profile-background-actions > * { flex: 0 1 auto; min-width: 0; }
+
+@media (max-width: 640px) {
+  .profile-background-preview { max-width: 100%; aspect-ratio: 1 / 1; }
+  /* Telefonda düğmeler tam genişlikte: kayma biter. */
+  .profile-background-actions { flex-direction: column; align-items: stretch; }
+  .profile-background-actions > * { width: 100%; justify-content: center; }
+}
+
+/* ==================================================================
+ * YÖNETİM PANELİNE HIZLI GİRİŞ
+ * ================================================================== */
+.admin-quick-overlay {
+  position: fixed; inset: 0; z-index: 9000;
+  display: grid; place-items: center; padding: 20px;
+  background: rgba(5, 6, 9, .72); backdrop-filter: blur(6px);
+}
+.admin-quick-card {
+  width: min(380px, 100%);
+  display: grid; gap: 12px; justify-items: center; text-align: center;
+  padding: 26px 24px; border-radius: 18px;
+  background: var(--bg-card, #14161c);
+  border: 1px solid var(--border, rgba(255,255,255,.1));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .5);
+}
+.admin-quick-icon {
+  width: 46px; height: 46px; display: grid; place-items: center;
+  border-radius: 14px; font-size: 18px;
+  background: rgba(var(--accent-rgb, 225,29,72), .14);
+  color: var(--accent-red2, #e11d48);
+}
+.admin-quick-card strong { font-size: 16px; font-weight: 800; }
+.admin-quick-card p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text-muted, #9aa0ab); }
+.admin-quick-card input {
+  width: 100%; padding: 11px 14px; border-radius: 11px; font: inherit; font-size: 14px;
+  color: var(--text-primary, #f0f0f5);
+  background: var(--bg-primary, #0b0c10);
+  border: 1px solid var(--border, rgba(255,255,255,.12));
+}
+.admin-quick-card input:focus { outline: none; border-color: var(--accent-red2, #e11d48); }
+.admin-quick-error { min-height: 16px; font-size: 12px; color: #fca5a5; }
+.admin-quick-actions { display: flex; gap: 9px; width: 100%; }
+.admin-quick-actions button {
+  flex: 1; padding: 10px 14px; border-radius: 11px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 700;
+  border: 1px solid var(--border, rgba(255,255,255,.12));
+  background: transparent; color: var(--text-primary, #f0f0f5);
+}
+.admin-quick-actions [data-quick-submit] {
+  border-color: transparent; color: #fff;
+  background: linear-gradient(135deg, var(--accent-red, #be123c), var(--accent-red2, #e11d48));
+}
+.admin-quick-actions button:disabled { opacity: .55; cursor: default; }
