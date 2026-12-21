@@ -4205,3 +4205,85 @@ html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
   .media-explore-heading > div::after { font-size: 11.5px; }
   .media-explore-search { min-height: 46px !important; }
 }
+
+/* ==================================================================
+ * REALS YORUM PANELİ — geniş ekranda hizalama
+ * Panel ekranın tamamına yayılıyordu: Reals videosu ortada dar bir
+ * çerçevedeyken yorumlar sağa sola taşıp bozuk duruyordu. Artık geniş
+ * ekranda video çerçevesiyle aynı genişlikte ve ortalanmış açılıyor.
+ * ================================================================== */
+@media (min-width: 769px) {
+  .ig-reels-comments-sheet,
+  #reals-comments-sheet,
+  .reals-comments-modal {
+    left: 50% !important;
+    right: auto !important;
+    bottom: 22px !important;
+    width: min(430px, 92vw) !important;
+    max-height: 68vh !important;
+    min-height: 320px !important;
+    border-radius: 20px !important;
+    animation: igCommentsUpCenter .28s cubic-bezier(.2, .9, .3, 1.1) !important;
+    transform: translateX(-50%);
+  }
+}
+@keyframes igCommentsUpCenter {
+  from { transform: translate(-50%, 24px); opacity: 0; }
+  to   { transform: translate(-50%, 0); opacity: 1; }
+}
+
+/* ==================================================================
+ * AVATAR BOZULMALARI
+ * Profil görselleri bazı yerlerde ovale/yamuk görünüyordu: kutuya en-boy
+ * oranı verilmediği için yükseklik içeriğe göre değişiyor, `object-fit`
+ * olmayan yerlerde de görsel eziliyordu. Aşağısı avatar sayılan her
+ * görseli kare tutar ve kırparak yerleştirir.
+ * ================================================================== */
+img.nav-avatar,
+img.avatar-sm,
+img.profile-avatar,
+img.comment-avatar,
+img.chat-msg-avatar,
+img.member-avatar,
+img.dm-chat-avatar,
+img.dm-msg-avatar,
+img.mobile-bottom-avatar,
+img.story-avatar,
+img.listen-cover,
+img.staff-avatar,
+img.cc-avatar,
+.profile-avatar-gallery-thumb img,
+.profile-avatar-wrap img,
+.avatar-placeholder img,
+[class*="avatar"] > img,
+img[class*="avatar"] {
+  aspect-ratio: 1 / 1;
+  object-fit: cover !important;
+  object-position: center !important;
+  flex-shrink: 0;
+}
+
+/* Yuvarlak çerçevelerin kendisi de kare kalmalı. */
+.profile-avatar-wrap,
+.profile-avatar-gallery-thumb,
+.avatar-placeholder,
+.nav-avatar,
+.avatar-sm {
+  aspect-ratio: 1 / 1;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+/* Galeri küçük resimleri: seçili olan da aynı ölçüde kalır. */
+.profile-avatar-gallery-thumb {
+  width: 52px !important;
+  height: 52px !important;
+  flex: 0 0 52px !important;
+  padding: 2px !important;
+  box-sizing: border-box !important;
+}
+.profile-avatar-gallery-thumb img {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 50% !important;
+}

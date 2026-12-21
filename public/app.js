@@ -3241,6 +3241,8 @@ async function renderRealsFeed(app, initialId = null) {
     const next = Number(video.dataset.chainIndex || 0) + 1;
     if (next >= chain.length) return false;
     video.dataset.chainIndex = String(next);
+    // Yedek adrese gecerken "oynatilamadi" yazisi ekranda kalmasin.
+    el.querySelector('.ig-reel-error')?.setAttribute('hidden', '');
     video.src = chain[next];
     video.load();
     el.classList.remove('has-played');
@@ -3587,6 +3589,14 @@ async function renderRealsFeed(app, initialId = null) {
     video.addEventListener('canplay', () => { clearStallWatchdog(); if (el.classList.contains('is-active')) el.classList.remove('is-loading'); });
     video.addEventListener('pause', () => { if (activeRealsAudio && el.classList.contains('is-active')) activeRealsAudio.pause(); });
     video.addEventListener('play', () => { if (el.classList.contains('is-active')) syncSong(el); });
+    // Video oynamaya basladiysa hata ekrani kalkar: yedek adres devreye
+    // girdiginde "oynatilamadi" yazisi gorunur kaliyordu.
+    const hataGizle = () => {
+      el.querySelector('.ig-reel-error')?.setAttribute('hidden', '');
+      el.classList.remove('is-loading');
+    };
+    video.addEventListener('playing', hataGizle);
+    video.addEventListener('loadeddata', hataGizle);
     video.addEventListener('timeupdate', () => {
       if (!fill || !video.duration) return;
       fill.style.transform = `scaleX(${Math.min(1, video.currentTime / video.duration)})`;
