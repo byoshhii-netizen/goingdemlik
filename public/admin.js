@@ -538,6 +538,8 @@ async function tryLogin() {
     sessionStorage.setItem('admin_token', adminToken);
     sessionStorage.setItem('admin_profile', JSON.stringify(result));
     if (result.expires_at) sessionStorage.setItem('admin_expires_at', result.expires_at);
+    // Yetkilinin kendi panel adresi: '/gubukgak' yalnizca ana adminindir.
+    if (result.panel_path) sessionStorage.setItem('admin_panel_path', result.panel_path);
     scheduleAdminExpiry();
     showPanel();
   } catch (error) {
@@ -549,7 +551,21 @@ async function tryLogin() {
   }
 }
 
+// Yetkililer ana adminin adresinde kalmaz; kendi adreslerine gonderilir.
+// '/gubukgak' yalnizca ana admine aittir.
+function redirectStaffToOwnPanel() {
+  if (!adminProfile || adminProfile.is_super_admin) return false;
+  let target = '';
+  try { target = sessionStorage.getItem('admin_panel_path') || ''; } catch { /* yoksay */ }
+  if (!target || !target.startsWith('/y/')) return false;
+  const current = location.pathname.replace(/\/+$/, '');
+  if (current === target.replace(/\/+$/, '')) return false;
+  location.replace(target);
+  return true;
+}
+
 function showPanel() {
+  if (redirectStaffToOwnPanel()) return;
   $('#login-screen').style.display = 'none';
   $('#admin-panel').classList.add('visible');
   loadTopbarStats();
@@ -707,11 +723,24 @@ function applyAuthorityNav() {
   if (hasPermission('can_manage_levels')) visible.add('levels');
   if (hasPermission('can_view_logs')) { visible.add('logs'); visible.add('authority-logs'); }
   // Admin Yonetimi yalnizca ana adminde; buraya hic eklenmez.
-  $$('.adm-nav-item').forEach(item => { item.style.display = visible.has(item.dataset.section) ? '' : 'none'; });
-  // İçinde görünür bölüm kalmayan grupları gizle.
-  $$('.adm-nav-group').forEach(group => {
-    group.hidden = ![...group.querySelectorAll('.adm-nav-item')].some(item => item.style.display !== 'none');
+  // Yetkisi olmayan bolumler panelden TAMAMEN kaldirilir: gizlenmez, silinir.
+  // Boylece ne menude gorunur, ne hizli gecis listesinde cikar, ne de adres
+  // satirindan acilabilir.
+  allowedAdminSections = visible;
+  $$('.adm-nav-item').forEach(item => {
+    if (!visible.has(item.dataset.section)) item.remove();
   });
+  $$('.adm-nav-group').forEach(group => {
+    if (!group.querySelector('.adm-nav-item')) group.remove();
+  });
+}
+
+// Yetkili oturumunda izin verilen bolumler; ana adminde null (hepsi serbest).
+let allowedAdminSections = null;
+
+function isSectionAllowed(section) {
+  if (!allowedAdminSections) return true;
+  return allowedAdminSections.has(section);
 }
 
 $('#admin-logout-btn').addEventListener('click', async () => {
@@ -935,6 +964,10 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
   };
   // Bir bolum cokerse ekran bos kalmasin: hatayi oldugu gibi goster.
   // Eskiden hata sessizce yutuluyordu ve geriye siyah bir ekran kaliyordu.
+  if (!isSectionAllowed(section)) {
+    showSectionError(main, section, new Error('Bu bölüme yetkin yok.'));
+    return;
+  }
   if (!map[section]) {
     showSectionError(main, section, new Error('Bu bölüm için ekran bulunamadı.'));
     return;

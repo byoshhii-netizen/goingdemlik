@@ -2206,6 +2206,8 @@ async function initDb() {
     "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_view_reports INTEGER DEFAULT 0",
     "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_notifications INTEGER DEFAULT 0",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_rotation INTEGER DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_panel_slug TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_admin_panel_slug ON users(admin_panel_slug) WHERE admin_panel_slug IS NOT NULL",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT ''",
     "ALTER TABLE songs ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0",
 

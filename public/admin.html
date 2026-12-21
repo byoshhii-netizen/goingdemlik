@@ -1098,6 +1098,13 @@ function applyThemeColor(hex) {
   root.setProperty('--border-red', `rgba(${r},${g},${b},0.2)`);
   root.setProperty('--theme-hex', hex);
   root.setProperty('--theme-dark', hexDark);
+  // Tema rengi acik (orn. beyaz) secilirse dugme zemini ile yazi rengi ayni
+  // oluyor ve tus bombos bir dikdortgen gibi gorunuyordu. Zeminin parlakligina
+  // gore uzerindeki yazi otomatik siyah ya da beyaz olur.
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  root.setProperty('--adm-accent-ink', luminance > 0.62 ? '#14141c' : '#ffffff');
+  // Cok acik renklerde kenarlik verilir ki koyu zeminde sinirlari belli olsun.
+  root.setProperty('--adm-accent-edge', luminance > 0.62 ? 'rgba(0,0,0,.18)' : 'transparent');
   window.__themeColor = hex;
 }
 (async function() {

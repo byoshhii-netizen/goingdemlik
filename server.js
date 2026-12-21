@@ -2238,6 +2238,75 @@ app.get([adminPanelPath, `${adminPanelPath}/*`], (req, res) => {
   res.type('html').send(renderAdminPanelHtml());
 });
 
+// ===========================================================================
+// YETKILI PANEL ADRESLERI
+// '/gubukgak' yalnizca ana adminindir. Her yetkiliye kendine ozel, tahmin
+// edilemez bir adres verilir: '/y/<slug>'. Adresler bellekte tutulur ki her
+// istekte veritabanina gidilmesin.
+// ===========================================================================
+const staffPanelSlugs = new Map(); // slug -> userId
+let staffPanelSlugsLoadedAt = 0;
+
+async function loadStaffPanelSlugs(force = false) {
+  if (!force && Date.now() - staffPanelSlugsLoadedAt < 60 * 1000) return;
+  try {
+    const { rows } = await query(
+      "SELECT id, admin_panel_slug FROM users WHERE is_admin=1 AND admin_panel_slug IS NOT NULL AND admin_panel_slug <> ''"
+    );
+    staffPanelSlugs.clear();
+    rows.forEach(row => staffPanelSlugs.set(String(row.admin_panel_slug), Number(row.id)));
+    staffPanelSlugsLoadedAt = Date.now();
+  } catch (error) {
+    console.warn('[yetkili-panel] adresler okunamadi:', error.message);
+  }
+}
+
+// Yetkiliye adres uretir (varsa mevcudu doner).
+async function ensureStaffPanelSlug(userId) {
+  try {
+    const { rows } = await query('SELECT admin_panel_slug FROM users WHERE id=$1', [userId]);
+    const existing = String(rows[0]?.admin_panel_slug || '').trim();
+    if (existing) {
+      staffPanelSlugs.set(existing, Number(userId));
+      return existing;
+    }
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const slug = crypto.randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (slug.length < 8) continue;
+      try {
+        await query('UPDATE users SET admin_panel_slug=$1 WHERE id=$2', [slug, userId]);
+        staffPanelSlugs.set(slug, Number(userId));
+        return slug;
+      } catch (error) {
+        if (error.code !== '23505') throw error; // 23505 = benzersizlik catismasi
+      }
+    }
+  } catch (error) {
+    console.warn('[yetkili-panel] adres uretilemedi:', error.message);
+  }
+  return '';
+}
+
+function staffPanelPath(slug) {
+  return slug ? `/y/${slug}` : '';
+}
+
+// Yetkilinin kendi paneli. Adres bilinmiyorsa normal 404 akisina birakilir.
+app.get(['/y/:slug', '/y/:slug/*'], async (req, res, next) => {
+  const slug = String(req.params.slug || '').toLowerCase();
+  if (!/^[a-z0-9]{8,32}$/.test(slug)) return next();
+  await loadStaffPanelSlugs();
+  if (!staffPanelSlugs.has(slug)) {
+    await loadStaffPanelSlugs(true); // yeni atanmis olabilir
+    if (!staffPanelSlugs.has(slug)) return next();
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  res.setHeader('X-Frame-Options', 'DENY');
+  logAdminAccess(req, 'panel_open', { reason: req.path }).catch(() => {});
+  res.type('html').send(renderAdminPanelHtml());
+});
+
 // VMB yönetimi, ana admin panelinden ayrı ve yalnızca özel panel hesabıyla açılır.
 app.get(['/vmb-panel', '/vmb-panel.html'], (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'vmb-panel.html'));
@@ -2387,7 +2456,12 @@ app.post('/api/admin/auth/login', async (req, res) => {
     [token, user.id]
   );
   await logAction(user.username, 'authority_login', '', 'Yetkili paneli girişi', getIp(req));
-  return res.json({ token, is_super_admin: false, username: user.username, permissions, expires_at: adminSessions[0].expires_at });
+  const staffSlug = await ensureStaffPanelSlug(user.id);
+  return res.json({
+    token, is_super_admin: false, username: user.username, permissions,
+    expires_at: adminSessions[0].expires_at,
+    panel_path: staffPanelPath(staffSlug) || adminPanelPath
+  });
 });
 
 // Site genelinde giriş zorunluluğu açıkken yalnızca içerik gezinme rotaları misafirlere açıktır.
@@ -8331,8 +8405,17 @@ app.get('/api/photos', optionalAuth, async (req, res) => {
     params.push(`#${requestedHashtag}([^[:alnum:]_]|$)`);
     filters.push(`p.caption ~* $${params.length}`);
   }
+  // Kesfet her acilista farkli bir sirada gelsin diye 'seed' gonderilir.
+  // md5(id + seed) ile siralamak hem rastgele hem de o oturum icin KARARLI
+  // bir duzen verir: sayfalama kayma yapmaz, ayni fotograf iki kez cikmaz.
+  const seed = String(req.query.seed || '').slice(0, 40).replace(/[^A-Za-z0-9_-]/g, '');
+  let orderBy = 'ORDER BY p.created_at DESC';
+  if (seed) {
+    params.push(seed);
+    orderBy = `ORDER BY md5(p.id::text || $${params.length})`;
+  }
   params.push(limit, offset);
-  const queryText = `${base} AND ${filters.join(' AND ')} ORDER BY p.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`;
+  const queryText = `${base} AND ${filters.join(' AND ')} ${orderBy} LIMIT $${params.length - 1} OFFSET $${params.length}`;
   const { rows } = await query(queryText, params);
   res.json(rows);
 });
@@ -11286,12 +11369,16 @@ app.post('/api/admin/auth/quick-login', authMiddleware, async (req, res) => {
     }
     await query('INSERT INTO admin_user_sessions (token, user_id, expires_at) VALUES ($1,$2,$3)',
       [token, user.id, expiresAt]);
+    const panelSlug = await ensureStaffPanelSlug(user.id);
     await logAction(user.username, 'authority_login', '', 'Hesap şifresiyle hızlı giriş', ip);
     await logAdminAccess(req, 'login_success', {
       username: user.username, isSuperAdmin: false, success: true, token,
       reason: 'Hesap şifresiyle hızlı giriş', userId: user.id
     });
-    return res.json({ token, is_super_admin: false, username: user.username, permissions, expires_at: expiresAt });
+    return res.json({
+      token, is_super_admin: false, username: user.username, permissions,
+      expires_at: expiresAt, panel_path: staffPanelPath(panelSlug) || adminPanelPath
+    });
   } catch (error) {
     console.error('[hizli-giris] hata:', error.message);
     return res.status(500).json({ error: 'Giriş yapılamadı.' });
@@ -11400,10 +11487,13 @@ app.get('/api/me/admin-access', authMiddleware, async (req, res) => {
     }
     const { rows: permissionRows } = await query('SELECT * FROM admin_permissions WHERE user_id=$1', [user.id]);
     const permissions = permissionRows[0] || {};
+    const allowed = hasAdminPanelAccess(permissions);
+    // Yetkililer ana adminin adresini kullanmaz; her birinin kendi adresi var.
+    const slug = allowed ? await ensureStaffPanelSlug(user.id) : '';
     res.json({
-      allowed: hasAdminPanelAccess(permissions),
+      allowed,
       is_super_admin: false,
-      panel_path: adminPanelPath
+      panel_path: staffPanelPath(slug) || adminPanelPath
     });
   } catch (error) {
     res.json({ allowed: false });

@@ -4090,3 +4090,118 @@ html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
   /* Çok dar ekranda iki sütunlu düzen en okunaklısı. */
   .watch-actions > * { flex: 1 1 calc(50% - 4px); }
 }
+
+/* ==================================================================
+ * "YENİ PAYLAŞIM" MENÜSÜ — nötr ikonlar
+ * İkonlar sitenin vurgu rengini kullandığı için menüde fazla öne çıkıyordu.
+ * Artık sakin bir griyle duruyor; satırın üzerine gelindiğinde, klavyeyle
+ * seçildiğinde veya satıra basılırken vurgu rengine dönüyor.
+ * ================================================================== */
+.nav-create-dropdown .dropdown-item i,
+.mobile-new-dropdown .dropdown-item i,
+.profile-menu-sheet-list .dropdown-item i {
+  color: var(--text-secondary, #c6cad3);
+  transition: color .16s ease, transform .16s ease;
+}
+
+.nav-create-dropdown .dropdown-item:hover i,
+.nav-create-dropdown .dropdown-item:focus-visible i,
+.nav-create-dropdown .dropdown-item.is-active i,
+.mobile-new-dropdown .dropdown-item:hover i,
+.mobile-new-dropdown .dropdown-item:focus-visible i,
+.profile-menu-sheet-list .dropdown-item:hover i,
+.profile-menu-sheet-list .dropdown-item:focus-visible i {
+  color: var(--accent-red2);
+}
+
+/* Dokunmatikte :hover takılı kalmasın; parmakla basılı tutarken renklensin. */
+@media (hover: none) {
+  .nav-create-dropdown .dropdown-item:hover i,
+  .mobile-new-dropdown .dropdown-item:hover i,
+  .profile-menu-sheet-list .dropdown-item:hover i {
+    color: var(--text-secondary, #c6cad3);
+  }
+  .nav-create-dropdown .dropdown-item:active i,
+  .mobile-new-dropdown .dropdown-item:active i,
+  .profile-menu-sheet-list .dropdown-item:active i {
+    color: var(--accent-red2);
+  }
+}
+
+/* Başlık da aynı dilde: sessiz, küçük, vurgusuz. */
+.nav-create-dropdown-title { color: var(--text-muted, #9aa0ab); }
+
+/* ==================================================================
+ * KEŞFET BAŞLIĞI — sade ve dengeli
+ * Eski tasarım iki sütunlu bir ızgaraydı ve zemini `--accent-rgb` ile
+ * boyanıyordu. Vurgu rengi açık olunca (şu an beyaz) bütün parıltılar
+ * griye dönüyor, kutu solgun bir blok gibi duruyordu. Dar ekranda da
+ * sıkışıyordu. Yeni hali tek sütun, arama alanı öne çıkıyor ve hangi
+ * vurgu rengi seçilirse seçilsin düzgün duruyor.
+ * ================================================================== */
+.media-explore-hero {
+  display: block !important;
+  grid-template-columns: none !important;
+  gap: 0 !important;
+  padding: clamp(18px, 2.6vw, 26px) !important;
+  border-radius: 20px !important;
+  border: 1px solid var(--border) !important;
+  background: linear-gradient(170deg,
+      color-mix(in srgb, var(--bg-card) 92%, #ffffff),
+      var(--bg-card2, var(--bg-card))) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .18) !important;
+}
+/* Süslemeler kaldırıldı: solgun gri lekelere dönüşüyorlardı. */
+.media-explore-hero::before,
+.media-explore-hero::after { display: none !important; }
+
+.media-explore-heading {
+  gap: 13px !important;
+  margin-bottom: 16px;
+}
+.media-explore-icon {
+  width: 44px !important; height: 44px !important; flex: 0 0 44px !important;
+  border-radius: 14px !important;
+  font-size: 17px !important;
+  color: var(--accent-red2) !important;
+  background: rgba(var(--accent-rgb), .12) !important;
+  border: 1px solid rgba(var(--accent-rgb), .22) !important;
+  box-shadow: none !important;
+}
+.media-explore-heading h1 {
+  font-size: clamp(22px, 3.2vw, 30px) !important;
+  letter-spacing: -.02em !important;
+  text-shadow: none !important;
+}
+/* Başlığın altına kısa bir açıklama satırı. */
+.media-explore-heading > div::after {
+  content: "Sitedeki herkese açık tüm fotoğraflar, her açılışta farklı sırayla.";
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted, #9aa0ab);
+}
+
+.media-explore-search {
+  min-height: 50px !important;
+  border-radius: 14px !important;
+  background: var(--bg-primary, #0b0c10) !important;
+  border-color: var(--border) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  color: var(--text-muted, #9aa0ab) !important;
+}
+.media-explore-search:focus-within {
+  border-color: rgba(var(--accent-rgb), .45) !important;
+  transform: none !important;
+}
+
+@media (max-width: 620px) {
+  .media-explore-hero { padding: 15px !important; border-radius: 16px !important; }
+  .media-explore-heading { gap: 11px !important; margin-bottom: 13px; }
+  .media-explore-icon { width: 38px !important; height: 38px !important; flex: 0 0 38px !important; font-size: 15px !important; }
+  .media-explore-heading h1 { font-size: 21px !important; }
+  .media-explore-heading > div::after { font-size: 11.5px; }
+  .media-explore-search { min-height: 46px !important; }
+}

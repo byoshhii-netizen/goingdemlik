@@ -12644,7 +12644,8 @@ function storeAdminSession(result) {
     expires_at: result.expires_at,
     username: result.username,
     is_super_admin: !!result.is_super_admin,
-    permissions: result.permissions || {}
+    permissions: result.permissions || {},
+    panel_path: result.panel_path || ''
   };
   try { localStorage.setItem(ADMIN_DAY_TOKEN_KEY, JSON.stringify(payload)); } catch { /* yoksay */ }
   try {
@@ -12655,6 +12656,7 @@ function storeAdminSession(result) {
       permissions: result.permissions || {}
     }));
     if (result.expires_at) sessionStorage.setItem('admin_expires_at', String(result.expires_at));
+    if (result.panel_path) sessionStorage.setItem('admin_panel_path', result.panel_path);
   } catch { /* yoksay */ }
 }
 
@@ -12720,11 +12722,12 @@ async function openAdminPanel(event) {
   if (saved) {
     // Bugun zaten sifre girilmis: dogrudan panele.
     storeAdminSession(saved);
-    location.href = panelPath;
+    location.href = saved.panel_path || panelPath;
     return;
   }
   const result = await askAdminPassword();
-  if (result) location.href = panelPath;
+  // Yetkililer ana adminin adresine degil, kendi adreslerine gider.
+  if (result) location.href = result.panel_path || panelPath;
 }
 
 document.addEventListener('click', event => {
@@ -27688,8 +27691,12 @@ async function renderMediaExplore(app) {
     // Sitedeki tüm medya aşağı kaydırdıkça parça parça yüklenir; hiçbir içerik atlanmaz.
     const MEDIA_EXPLORE_PAGE_SIZE = 30;
     const seenMediaKeys = new Set();
+    // Kesfet her acilista farkli sirada gelsin: her acilista yeni bir tohum
+    // uretilir ve sunucu siralamayi o tohuma gore yapar. Boylece sayfalama
+    // kaymaz, ayni fotograf iki kez cikmaz, tum fotograflar sirayla gelir.
+    const exploreSeed = Math.random().toString(36).slice(2, 12);
     const mediaSources = {
-      photo: { offset: 0, hasMore: true, path: offset => `/photos?limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` },
+      photo: { offset: 0, hasMore: true, path: offset => `/photos?limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}&seed=${exploreSeed}` },
       reals: { offset: 0, hasMore: true, path: offset => `/reals?source=media&limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` },
       video: { offset: 0, hasMore: true, path: offset => `/videos?sort=latest&limit=${MEDIA_EXPLORE_PAGE_SIZE}&offset=${offset}` }
     };
@@ -27772,10 +27779,10 @@ async function renderMediaExplore(app) {
       sentinel.classList.add('is-loading');
       try {
         const batches = await Promise.all(Object.keys(mediaSources).map(fetchMediaSource));
-        const items = batches.flat()
-          .sort((a, b) => new Date(b.content.created_at || 0) - new Date(a.content.created_at || 0));
-        // Keşfet karışık görünsün diye her parti kendi içinde karıştırılır.
-        appendMediaItems(seededShuffle(items, (MEDIA_EXPLORE_SEED + mediaPageIndex++) >>> 0));
+        // Fotograflar sunucudan zaten tohumlu rastgele sirada geliyor; burada
+        // yalnizca kaynaklar (fotograf/reals/video) birbirine karistirilir.
+        const items = seededShuffle(batches.flat(), (MEDIA_EXPLORE_SEED + mediaPageIndex++) >>> 0);
+        appendMediaItems(items);
         if (!hasMoreMedia()) mediaLoaded = true;
         const activeQuery = search.value.trim().toLocaleLowerCase('tr-TR');
         if (activeQuery && !activeQuery.startsWith('#')) applyMediaExploreSearch(activeQuery);
