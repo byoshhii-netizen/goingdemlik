@@ -16486,7 +16486,11 @@ async function renderSettingsSection(section) {
             Kullanıcı adını <strong>2 kez</strong> değiştirebilirsin. 2 değişim sonrası <strong>7 gün</strong> beklemen gerekir.
             ${isBlocked
               ? `<br><span style="color:var(--accent-red2);margin-top:6px;display:block"><i class="fas fa-clock"></i> Kalan değişim hakkın tükendi. ${resetDateStr} tarihinde yeniden kullanabilirsin.</span>`
-              : `<br><span style="color:var(--accent-red);margin-top:4px;display:block">Kalan hak: <strong>${remaining}/2</strong>${resetAt ? ` · Pencere ${resetDateStr} tarihinde sıfırlanır` : ''}</span>`
+              : `<br><span style="color:var(--accent-red);margin-top:4px;display:block">${
+                  remaining > 0
+                    ? `<strong>${remaining}</strong> değişim hakkın kaldı.`
+                    : 'Değişim hakkın kalmadı.'
+                }${resetAt ? ` ${resetDateStr} tarihinde yenilenir.` : ''}</span>`
             }
           </div>
           ${isBlocked ? '' : `
@@ -29117,9 +29121,27 @@ async function renderMediaExplore(app) {
     const mediaResultHTML = item => {
       const content = item.content;
       const description = item.type === 'photo' ? content.caption : content.description;
-      const searchIndex = [content.title, description, content.username, content.nickname, ...mediaDateSearchTerms(content.created_at)]
-        .filter(Boolean).join(' ').toLocaleLowerCase('tr-TR');
       const html = item.type === 'reals' ? realsMediaCardHTML(content, true) : item.type === 'video' ? mediaExploreVideoCardHTML(content) : photoCardHTML(content, true);
+      // Kartta GORUNEN her sey aranabilir olmali. Eskiden yalnizca sabit bir
+      // alan listesi dizine giriyordu; bu yuzden karta basilan muzik adi
+      // (ornek: "Bozlak", "Dombra") ekranda durdugu halde aramada bulunmuyor,
+      // kullaniciya "arama calismiyor" gibi geliyordu.
+      const gorunenMetin = String(html)
+        .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&[a-z]+;|&#\d+;/gi, ' ');
+      const parcalar = [
+        content.title, description, content.username, content.nickname,
+        content.song_title, content.song_name, content.artist_name, content.song_artist,
+        ...mediaDateSearchTerms(content.created_at),
+        gorunenMetin
+      ];
+      const searchIndex = parcalar
+        .filter(Boolean).join(' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLocaleLowerCase('tr-TR')
+        .slice(0, 1200);
       return `<div class="media-explore-result" data-search-index="${escHtml(searchIndex)}">${html}</div>`;
     };
 
@@ -29299,11 +29321,25 @@ async function renderMediaExplore(app) {
       }
       applyMediaExploreSearch(query);
     });
+    // Turkce karakterleri sadelestirir: "gozlerinden" yazan da
+    // "gözlerinden" sonucunu bulsun.
+    function mediaSearchSade(metin) {
+      return String(metin || '')
+        .toLocaleLowerCase('tr-TR')
+        .replace(/[ıİ]/g, 'i').replace(/ğ/g, 'g').replace(/ü/g, 'u')
+        .replace(/ş/g, 's').replace(/ö/g, 'o').replace(/ç/g, 'c')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
     function applyMediaExploreSearch(query) {
       const normalizedQuery = query.trim().toLocaleLowerCase('tr-TR');
+      // Kelimelerin hepsi gecmeli ama sirali olmak zorunda degil:
+      // "bozlak kadir" yazinca da bulunsun.
+      const kelimeler = mediaSearchSade(normalizedQuery).split(' ').filter(Boolean);
       let visibleCount = 0;
       feed.querySelectorAll('.media-explore-result').forEach(result => {
-        result.hidden = !!normalizedQuery && !result.dataset.searchIndex.includes(normalizedQuery);
+        const dizin = mediaSearchSade(result.dataset.searchIndex || '');
+        result.hidden = kelimeler.length > 0 && !kelimeler.every(k => dizin.includes(k));
         if (!result.hidden) visibleCount++;
       });
       feed.querySelector('.media-explore-empty')?.remove();
