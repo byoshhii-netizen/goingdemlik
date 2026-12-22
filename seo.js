@@ -328,6 +328,9 @@ function createSeo(deps) {
     { loc: '/giris', changefreq: 'yearly', priority: '0.3' },
     { loc: '/kayit', changefreq: 'yearly', priority: '0.4' },
     { loc: '/artist-basvuru', changefreq: 'yearly', priority: '0.3' },
+    // Kurucu tanitim sayfasi. Sitede ona giden bir baglanti yok; arama
+    // motorlari ve yapay zeka tarayicilari yalnizca site haritasindan bulur.
+    { loc: '/ismaildemircan', changefreq: 'weekly', priority: '0.7' },
   ];
 
   const cache = new Map();

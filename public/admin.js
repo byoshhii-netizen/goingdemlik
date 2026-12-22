@@ -628,6 +628,7 @@ const ADMIN_SECTION_SLUGS = {
   'smart-algorithm': 'akilli-algoritma',
   'feed-algorithm': 'akis-algoritmasi',
   'music-algorithm': 'muzik-algoritmasi',
+  'founder-page': 'kurucu',
   'security-scan': 'guvenlik-taramasi',
   'admin-staff': 'admin-yonetimi',
   'cc-overview': 'ana-kontrol',
@@ -710,6 +711,8 @@ function applyAuthorityNav() {
   // Akis algoritmasi da muzik suzgeciyle ayni yetkiye bagli.
   if (hasPermission('can_manage_music_filter')) visible.add('feed-algorithm');
   if (hasPermission('can_manage_music_filter')) visible.add('music-algorithm');
+  // Kurucu sayfasi yalnizca ana admin icindir.
+  if (adminProfile?.is_super_admin) visible.add('founder-page');
   if (hasPermission('can_run_security_scan')) visible.add('security-scan');
   if (hasPermission('can_view_admin_access')) visible.add('admin-access');
   if (hasPermission('can_manage_firewall')) { visible.add('firewall'); visible.add('route-logs'); }
@@ -950,6 +953,7 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     'smart-algorithm': renderSmartAlgorithm,
     'feed-algorithm': renderFeedAlgorithm,
     'music-algorithm': renderMusicAlgorithm,
+    'founder-page': renderFounderPage,
     'security-scan': renderSecurityScan,
     'admin-staff': renderAdminStaff,
     'cc-overview': renderCcOverview, 'cc-content': renderCcContent, 'cc-users': renderCcUsers,
@@ -4273,6 +4277,134 @@ function smartSearchRowHTML(item) {
 
 // Akis algoritmasi: etiket ilgisi / icerik benzerligi / tazelik oranlari.
 // Muzik oneri algoritmasi: agirliklar, kapsam, dagilim ve sarki bazli duzeltme.
+// KURUCU: /ismaildemircan sayfasinin butun icerigi buradan yonetilir.
+async function renderFounderPage(main) {
+  const veri = await adminApi('/founder');
+  const baglantilar = Array.isArray(veri.links) ? veri.links : [];
+  const gercekler = Array.isArray(veri.facts) ? veri.facts : [];
+
+  const baglantiSatiri = (l = {}) => `
+    <div class="kurucu-satir" data-link-row>
+      <input class="adm-input" data-link-label placeholder="Başlık (örn. Instagram)" value="${escHtml(l.label || '')}">
+      <input class="adm-input" data-link-url placeholder="https://..." value="${escHtml(l.url || '')}">
+      <button type="button" class="kurucu-sil" data-remove aria-label="Bağlantıyı kaldır"><i class="fas fa-times"></i></button>
+    </div>`;
+  const gercekSatiri = (f = {}) => `
+    <div class="kurucu-satir" data-fact-row>
+      <input class="adm-input" data-fact-label placeholder="Etiket (örn. Doğum yeri)" value="${escHtml(f.label || '')}">
+      <input class="adm-input" data-fact-value placeholder="Değer" value="${escHtml(f.value || '')}">
+      <button type="button" class="kurucu-sil" data-remove aria-label="Bilgiyi kaldır"><i class="fas fa-times"></i></button>
+    </div>`;
+
+  main.innerHTML = `
+    <div class="adm-section-head">
+      <h2><i class="fas fa-id-card"></i> Kurucu</h2>
+      <p class="adm-section-desc">
+        <code>/ismaildemircan</code> sayfasının içeriği. Sayfa sunucuda üretilir: buradaki metinler
+        HTML kaynağında yer alır, böylece Google ve yapay zekâ tarayıcıları JavaScript çalıştırmadan okur.
+        Kaydettiğin an sayfa kaynağı değişir.
+      </p>
+    </div>
+
+    <div class="kurucu-grid">
+      <section class="adm-card">
+        <h3>Kimlik</h3>
+        <label class="kurucu-alan"><span>Ad soyad</span>
+          <input class="adm-input" id="kurucu-name" maxlength="120" value="${escHtml(veri.founder_name || '')}"></label>
+        <label class="kurucu-alan"><span>Sayfa başlığı</span>
+          <input class="adm-input" id="kurucu-heading" maxlength="160" value="${escHtml(veri.founder_heading || '')}">
+          <small>Sayfadaki büyük başlık ve arama sonucundaki başlık.</small></label>
+        <label class="kurucu-alan"><span>Üst satır</span>
+          <input class="adm-input" id="kurucu-tagline" maxlength="160" value="${escHtml(veri.founder_tagline || '')}"></label>
+        <label class="kurucu-alan"><span>Unvan</span>
+          <input class="adm-input" id="kurucu-job" maxlength="120" value="${escHtml(veri.founder_job_title || '')}">
+          <small>Person şemasında <code>jobTitle</code> olarak geçer.</small></label>
+        <label class="kurucu-alan"><span>Konum</span>
+          <input class="adm-input" id="kurucu-location" maxlength="120" value="${escHtml(veri.founder_location || '')}"></label>
+        <label class="kurucu-alan"><span>Fotoğraf adresi</span>
+          <input class="adm-input" id="kurucu-image" maxlength="400" placeholder="https://..." value="${escHtml(veri.founder_image || '')}"></label>
+        <label class="adm-check">
+          <input type="checkbox" id="kurucu-published" ${veri.founder_published === '0' ? '' : 'checked'}>
+          Sayfa yayında <small>(kapatırsan adres 404 döner)</small>
+        </label>
+      </section>
+
+      <section class="adm-card">
+        <h3>Tanıtım metni</h3>
+        <p class="adm-hint">Boş satır bırakarak paragraf ayırabilirsin. İlk 300 karakter arama sonucundaki açıklama olarak kullanılır.</p>
+        <textarea class="adm-input kurucu-bio" id="kurucu-bio" rows="16" placeholder="İsmail Demircan kimdir?">${escHtml(veri.founder_bio || '')}</textarea>
+        <div class="kurucu-sayac"><span id="kurucu-bio-sayac">0</span> karakter</div>
+      </section>
+    </div>
+
+    <section class="adm-card">
+      <h3>Bilgi satırları</h3>
+      <p class="adm-hint">Sayfada etiket–değer listesi olarak çıkar. Örn. "Doğum yılı — 2005".</p>
+      <div id="kurucu-facts">${gercekler.map(gercekSatiri).join('')}</div>
+      <button type="button" class="btn btn-ghost btn-sm" id="kurucu-fact-add"><i class="fas fa-plus"></i> Bilgi ekle</button>
+    </section>
+
+    <section class="adm-card">
+      <h3>Bağlantılar</h3>
+      <p class="adm-hint">Person şemasında <code>sameAs</code> olarak yazılır; arama motorları hesapları böyle eşleştirir.</p>
+      <div id="kurucu-links">${baglantilar.map(baglantiSatiri).join('')}</div>
+      <button type="button" class="btn btn-ghost btn-sm" id="kurucu-link-add"><i class="fas fa-plus"></i> Bağlantı ekle</button>
+    </section>
+
+    <div class="kurucu-kaydet">
+      <button class="btn btn-primary" id="kurucu-save"><i class="fas fa-save"></i> Kaydet ve yayınla</button>
+      <a class="btn btn-outline" href="/ismaildemircan" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square"></i> Sayfayı aç</a>
+      <span id="kurucu-durum" class="adm-hint"></span>
+    </div>`;
+
+  const bio = main.querySelector('#kurucu-bio');
+  const sayacYaz = () => { main.querySelector('#kurucu-bio-sayac').textContent = bio.value.length; };
+  bio.addEventListener('input', sayacYaz);
+  sayacYaz();
+
+  main.querySelector('#kurucu-link-add').addEventListener('click', () => {
+    main.querySelector('#kurucu-links').insertAdjacentHTML('beforeend', baglantiSatiri());
+  });
+  main.querySelector('#kurucu-fact-add').addEventListener('click', () => {
+    main.querySelector('#kurucu-facts').insertAdjacentHTML('beforeend', gercekSatiri());
+  });
+  main.addEventListener('click', event => {
+    const sil = event.target.closest('[data-remove]');
+    if (sil) sil.closest('.kurucu-satir')?.remove();
+  });
+
+  main.querySelector('#kurucu-save').addEventListener('click', async () => {
+    const durum = main.querySelector('#kurucu-durum');
+    const govde = {
+      name: main.querySelector('#kurucu-name').value.trim(),
+      heading: main.querySelector('#kurucu-heading').value.trim(),
+      tagline: main.querySelector('#kurucu-tagline').value.trim(),
+      jobTitle: main.querySelector('#kurucu-job').value.trim(),
+      location: main.querySelector('#kurucu-location').value.trim(),
+      image: main.querySelector('#kurucu-image').value.trim(),
+      bio: bio.value,
+      published: main.querySelector('#kurucu-published').checked,
+      links: [...main.querySelectorAll('[data-link-row]')].map(satir => ({
+        label: satir.querySelector('[data-link-label]').value.trim(),
+        url: satir.querySelector('[data-link-url]').value.trim()
+      })).filter(l => l.url),
+      facts: [...main.querySelectorAll('[data-fact-row]')].map(satir => ({
+        label: satir.querySelector('[data-fact-label]').value.trim(),
+        value: satir.querySelector('[data-fact-value]').value.trim()
+      })).filter(f => f.label || f.value)
+    };
+    durum.textContent = 'Kaydediliyor...';
+    try {
+      await adminApi('/founder', { method: 'PUT', body: JSON.stringify(govde) });
+      durum.textContent = 'Kaydedildi. Sayfa kaynağı güncellendi.';
+      toast('Kurucu sayfası güncellendi', 'success');
+    } catch (error) {
+      durum.textContent = '';
+      toast('Kaydedilemedi: ' + (error.message || 'bilinmeyen hata'), 'error');
+    }
+  });
+}
+
 async function renderMusicAlgorithm(main) {
   const veri = await adminApi('/music-algorithm');
   const a = veri.weights || {};

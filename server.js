@@ -7125,6 +7125,8 @@ app.post('/api/profile/background', authMiddleware, avatarUpload.single('backgro
   if (!req.file) return res.status(400).json({ error: 'Arka plan için bir görsel seçin.' });
   try {
     const imageUrl = await handleUpload(req.file);
+    const arkaPlanNsfw = await screenMediaForNsfw(req.user.id, 'profile_background', [imageUrl]);
+    if (arkaPlanNsfw.blocked) return res.status(422).json({ error: NSFW_BLOCK_MESSAGE, nsfw_blocked: true });
     await query('UPDATE users SET profile_background_url=$1 WHERE id=$2', [imageUrl, req.user.id]);
     res.json({ profile_background_url: imageUrl });
   } catch (error) {
@@ -7151,6 +7153,8 @@ app.post('/api/profile/avatar-archive', authMiddleware, avatarUpload.single('ava
     return res.status(409).json({ error: 'Profil fotoğrafı arşivinde en fazla 20 fotoğraf olabilir.' });
   }
   const imageUrl = await handleUpload(req.file);
+  const avatarNsfw = await screenMediaForNsfw(req.user.id, 'avatar', [imageUrl]);
+  if (avatarNsfw.blocked) return res.status(422).json({ error: NSFW_BLOCK_MESSAGE, nsfw_blocked: true });
   const { rows } = await query(`
     INSERT INTO profile_avatar_archive(user_id,image_url)
     VALUES($1,$2)
@@ -14576,6 +14580,10 @@ app.post('/api/playlists', authMiddleware, playlistCoverUpload.single('cover'), 
     const { name, description, cover_url, is_public } = req.body;
     if (!name?.trim()) return res.status(400).json({ error: 'Playlist adı gerekli' });
     const uploadedCover = req.file ? await handleUpload(req.file) : (cover_url || '');
+    if (uploadedCover) {
+      const kapakNsfw = await screenMediaForNsfw(req.user.id, 'playlist_cover', [uploadedCover]);
+      if (kapakNsfw.blocked) return res.status(422).json({ error: NSFW_BLOCK_MESSAGE, nsfw_blocked: true });
+    }
     const { rows } = await query(
       'INSERT INTO playlists (user_id, public_id, name, description, emoji, cover_url, is_public) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
       [req.user.id, createPlaylistPublicId(), name.trim(), description?.trim() || '', '', uploadedCover, parseFormBoolean(is_public, true) ? 1 : 0]
@@ -14736,6 +14744,10 @@ app.put('/api/playlists/:id', authMiddleware, playlistCoverUpload.single('cover'
     const nextCover = req.file
       ? await handleUpload(req.file)
       : (parseFormBoolean(remove_cover, false) ? '' : (Object.prototype.hasOwnProperty.call(req.body, 'cover_url') ? (cover_url || '') : null));
+    if (nextCover) {
+      const kapakNsfw = await screenMediaForNsfw(req.user.id, 'playlist_cover', [nextCover]);
+      if (kapakNsfw.blocked) return res.status(422).json({ error: NSFW_BLOCK_MESSAGE, nsfw_blocked: true });
+    }
     const { rows } = await query(
       'UPDATE playlists SET name=$1, description=$2,emoji=$3,cover_url=COALESCE($4, cover_url),is_public=$5 WHERE (public_id=$6 OR id::text=$6) AND user_id=$7 AND source_playlist_id IS NULL RETURNING *',
       [name.trim(), description?.trim() || '', '', nextCover, parseFormBoolean(is_public, true) ? 1 : 0, req.params.id, req.user.id]
@@ -15555,6 +15567,175 @@ function injectMeta(title, desc, url, imageUrl, extraMeta, bodyHtml) {
   // Yedek: regex ile herhangi bir title tag'ını değiştir
   return injectCrawlableBody(html.replace(/<title>[^<]*<\/title>/, () => meta), bodyHtml);
 }
+
+
+/* ==================================================================
+ * KURUCU SAYFASI — /ismaildemircan
+ * Sayfa sunucuda uretilir: butun metin ve baglantilar HTML kaynaginda
+ * durur. Boylece Google ve yapay zeka tarayicilari JavaScript
+ * calistirmadan icerigi okuyabilir. Icerik adminden degistirilir ve
+ * degisiklik aninda kaynaga yansir (onbellek tutulmaz).
+ * ================================================================== */
+const KURUCU_VARSAYILAN = {
+  founder_name: 'İsmail Demircan',
+  founder_heading: 'İsmail Demircan Kimdir?',
+  founder_tagline: 'CigCig kurucusu',
+  founder_bio: 'İsmail Demircan, CigCig sosyal platformunun kurucusudur.',
+  founder_job_title: 'Kurucu',
+  founder_location: 'Türkiye',
+  founder_image: '',
+  founder_links: '[]',
+  founder_facts: '[]',
+  founder_published: '1'
+};
+
+async function kurucuVerisiOku() {
+  const anahtarlar = Object.keys(KURUCU_VARSAYILAN);
+  let kayitli = {};
+  try {
+    const { rows } = await query('SELECT key,value FROM settings WHERE key = ANY($1::text[])', [anahtarlar]);
+    kayitli = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  } catch (error) {
+    console.error('[kurucu] ayarlar okunamadı:', error.message);
+  }
+  const veri = { ...KURUCU_VARSAYILAN, ...kayitli };
+  const jsonCoz = (metin, varsayilan) => {
+    try {
+      const sonuc = JSON.parse(metin || '[]');
+      return Array.isArray(sonuc) ? sonuc : varsayilan;
+    } catch { return varsayilan; }
+  };
+  veri.links = jsonCoz(veri.founder_links, []);
+  veri.facts = jsonCoz(veri.founder_facts, []);
+  return veri;
+}
+
+function kurucuSayfaGovdesi(veri) {
+  const baglantilar = veri.links
+    .filter(l => l && l.url)
+    .map(l => `<li><a class="founder-link" href="${escapeHtml(l.url)}" rel="me noopener" target="_blank">
+        <span class="founder-link-label">${escapeHtml(l.label || l.url)}</span>
+        <span class="founder-link-url">${escapeHtml(String(l.url).replace(/^https?:\/\//, ''))}</span>
+      </a></li>`).join('');
+  const gercekler = veri.facts
+    .filter(f => f && (f.label || f.value))
+    .map(f => `<div class="founder-fact"><dt>${escapeHtml(f.label || '')}</dt><dd>${escapeHtml(f.value || '')}</dd></div>`).join('');
+  // Paragraflar: bos satirla ayrilmis metin ayri <p> olur.
+  const paragraflar = String(veri.founder_bio || '')
+    .split(/\n\s*\n/)
+    .map(p => p.trim())
+    .filter(Boolean)
+    .map(p => `<p>${escapeHtml(p).replace(/\n/g, '<br />')}</p>`)
+    .join('');
+
+  return `<main class="container page founder-page">
+    <article class="founder-card">
+      <header class="founder-head">
+        ${veri.founder_image ? `<img class="founder-photo" src="${escapeHtml(veri.founder_image)}" alt="${escapeHtml(veri.founder_name)}" width="140" height="140" />` : ''}
+        <div class="founder-head-text">
+          <p class="founder-eyebrow">${escapeHtml(veri.founder_tagline)}</p>
+          <h1 class="founder-title">${escapeHtml(veri.founder_heading)}</h1>
+        </div>
+      </header>
+      <section class="founder-bio">${paragraflar}</section>
+      ${gercekler ? `<dl class="founder-facts">${gercekler}</dl>` : ''}
+      ${baglantilar ? `<section class="founder-links-section">
+        <h2 class="founder-subtitle">Bağlantılar</h2>
+        <ul class="founder-links">${baglantilar}</ul>
+      </section>` : ''}
+    </article>
+  </main>`;
+}
+
+app.get('/ismaildemircan', async (req, res) => {
+  try {
+    const veri = await kurucuVerisiOku();
+    if (veri.founder_published === '0') return res.status(404).send('Sayfa bulunamadı');
+    const url = `${SITE_URL}/ismaildemircan`;
+    const ozet = String(veri.founder_bio || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    // Person semasi: Google ve yapay zeka tarayicilari bunu dogrudan okur.
+    const sema = {
+      '@context': 'https://schema.org',
+      '@type': 'Person',
+      name: veri.founder_name,
+      jobTitle: veri.founder_job_title,
+      description: ozet,
+      url,
+      ...(veri.founder_image ? { image: veri.founder_image } : {}),
+      ...(veri.founder_location ? { address: { '@type': 'PostalAddress', addressCountry: veri.founder_location } } : {}),
+      ...(veri.links.length ? { sameAs: veri.links.map(l => l.url).filter(Boolean) } : {}),
+      worksFor: { '@type': 'Organization', name: 'CigCig', url: SITE_URL }
+    };
+    const ekMeta = `
+    <meta name="robots" content="index,follow,max-snippet:-1,max-image-preview:large" />
+    <meta name="author" content="${escapeHtml(veri.founder_name)}" />
+    <meta name="keywords" content="${escapeHtml(`${veri.founder_name}, ${veri.founder_name} kimdir, ${veri.founder_job_title}, CigCig kurucusu`)}" />
+    <script type="application/ld+json">${safeJsonLd(sema)}</script>`;
+    // Onbellek yok: adminden degisen icerik aninda kaynaga yansisin.
+    res.set('Cache-Control', 'no-store, must-revalidate');
+    res.type('html').send(injectMeta(
+      `${veri.founder_heading} | ${veri.founder_name}`,
+      ozet || `${veri.founder_name} hakkında.`,
+      url,
+      veri.founder_image || '',
+      ekMeta,
+      kurucuSayfaGovdesi(veri)
+    ));
+  } catch (error) {
+    console.error('[kurucu] sayfa üretilemedi:', error.message);
+    res.status(500).send('Sayfa yüklenemedi');
+  }
+});
+
+// Admin: kurucu sayfasini duzenle
+app.get('/api/admin/founder', adminMiddleware, async (req, res) => {
+  try {
+    const veri = await kurucuVerisiOku();
+    res.json(veri);
+  } catch (error) {
+    res.status(500).json({ error: 'Okunamadı: ' + error.message });
+  }
+});
+
+app.put('/api/admin/founder', adminMiddleware, async (req, res) => {
+  const metin = (deger, uzunluk) => String(deger ?? '').slice(0, uzunluk);
+  const guvenliBaglanti = url => {
+    const s = String(url || '').trim();
+    return /^https?:\/\//i.test(s) ? s.slice(0, 400) : '';
+  };
+  try {
+    const baglantilar = Array.isArray(req.body.links)
+      ? req.body.links
+          .map(l => ({ label: metin(l?.label, 80), url: guvenliBaglanti(l?.url) }))
+          .filter(l => l.url)
+          .slice(0, 20)
+      : [];
+    const gercekler = Array.isArray(req.body.facts)
+      ? req.body.facts
+          .map(f => ({ label: metin(f?.label, 60), value: metin(f?.value, 160) }))
+          .filter(f => f.label || f.value)
+          .slice(0, 20)
+      : [];
+    const kayitlar = {
+      founder_name: metin(req.body.name, 120) || KURUCU_VARSAYILAN.founder_name,
+      founder_heading: metin(req.body.heading, 160) || KURUCU_VARSAYILAN.founder_heading,
+      founder_tagline: metin(req.body.tagline, 160),
+      founder_bio: metin(req.body.bio, 20000),
+      founder_job_title: metin(req.body.jobTitle, 120),
+      founder_location: metin(req.body.location, 120),
+      founder_image: guvenliBaglanti(req.body.image),
+      founder_links: JSON.stringify(baglantilar),
+      founder_facts: JSON.stringify(gercekler),
+      founder_published: req.body.published === false ? '0' : '1'
+    };
+    for (const [key, value] of Object.entries(kayitlar)) {
+      await query('INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value', [key, value]);
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Kaydedilemedi: ' + error.message });
+  }
+});
 
 app.get(['/video', '/videolar'], async (req, res) => {
   const { rows: videos } = await query(`SELECT v.slug, v.id, v.title, v.description, v.thumbnail_url, v.created_at, u.username
@@ -18170,6 +18351,11 @@ app.post('/api/cig-gifs', authMiddleware, uploadLimiter, (req, res, next) => {
       return res.status(400).json({ error: `GIF süresi en fazla ${CIG_GIF_MAX_DURATION_MS / 1000} saniye olabilir. Şu an ${(probe.durationMs / 1000).toFixed(1)} sn.` });
     }
     const mediaUrl = await handleUpload(req.file);
+    const gifNsfw = await screenMediaForNsfw(req.user.id, 'cig_gif', [mediaUrl]);
+    if (gifNsfw.blocked) {
+      cleanup();
+      return res.status(422).json({ error: NSFW_BLOCK_MESSAGE, nsfw_blocked: true });
+    }
     const { rows } = await query(
       `INSERT INTO cig_gifs (user_id, media_url, media_type, width, height, duration_ms, byte_size)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
