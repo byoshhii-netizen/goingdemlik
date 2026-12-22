@@ -14090,8 +14090,11 @@ app.get('/api/songs/for-me', authMiddleware, async (req, res) => {
          WHERE p.user_id=$1 AND p.played_at >= NOW() - INTERVAL '365 days'
          GROUP BY p.song_id
        ),
-       ruh AS (SELECT t.mood AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id GROUP BY t.mood),
-       tur AS (SELECT t.genre AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id GROUP BY t.genre),
+       -- 'nötr'/'diğer' bir zevk degil, "bilinmiyor" demek: zevk profiline girmez.
+       ruh AS (SELECT t.mood AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id
+               WHERE t.mood IS NOT NULL AND t.mood <> 'nötr' GROUP BY t.mood),
+       tur AS (SELECT t.genre AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id
+               WHERE t.genre IS NOT NULL AND t.genre <> 'diğer' GROUP BY t.genre),
        snt AS (SELECT lower(s.artist_name) AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN songs s ON s.id=g.song_id GROUP BY lower(s.artist_name)),
        duygu AS (
          SELECT SUM(t.energy*g.taze)/NULLIF(SUM(g.taze),0) AS enerji,
@@ -14110,8 +14113,8 @@ app.get('/api/songs/for-me', authMiddleware, async (req, res) => {
               s.song_type, s.published_at, s.share_reason,
               u.username AS uploader, u.avatar AS uploader_avatar,
               COALESCE(g.calma,0)::int AS my_plays,
-              (   $2 * COALESCE(r.puan,0)/ust.ruh_ust
-                + $3 * COALESCE(tr.puan,0)/ust.tur_ust
+              (   $2 * (CASE WHEN t.mood IS NOT NULL AND t.mood <> 'nötr' THEN COALESCE(r.puan,0)/ust.ruh_ust ELSE 0 END)
+                + $3 * (CASE WHEN t.genre IS NOT NULL AND t.genre <> 'diğer' THEN COALESCE(tr.puan,0)/ust.tur_ust ELSE 0 END)
                 + $4 * (1 - LEAST(1,(ABS(COALESCE(t.energy,0.5)-COALESCE(d.enerji,0.5))+ABS(COALESCE(t.valence,0.5)-COALESCE(d.keyif,0.5)))/2))
                 + $5 * COALESCE(sn.puan,0)/ust.snt_ust
                 + $6 * COALESCE(g.taze,0)/ust.gec_ust
@@ -14241,6 +14244,10 @@ const MUZIK_TUR_MOOD_EGILIMI = {
   'marş': 'epik', 'arabesk': 'huzunlu', 'klasik': 'sakin',
   'slow': 'sakin', 'elektronik': 'enerjik', 'rap': 'enerjik'
 };
+// Siniflandirici her degistiginde bu sayi artar; eski surumle yazilmis
+// song_traits satirlari kendiliginden yeniden hesaplanir. Boylece elle
+// "yeniden tarama" calistirmaya gerek kalmaz.
+const MUZIK_SINIFLAYICI_SURUMU = 2;
 const MUZIK_AGIRLIK_VARSAYILAN = { mood: 35, tur: 25, duygu: 15, sanatci: 10, ortak: 15 };
 
 // Turkce ve Ingilizce kucultme ayri yapilir: toLocaleLowerCase('tr-TR')
@@ -14353,16 +14360,46 @@ async function muzikOzellikYaz(song, { zorla = false } = {}) {
   const tur = muzikTurBelirle(song.genre, song.title, song.artist_name);
   const ruh = muzikRuhHaliBelirle(song.title, song.lyrics, song.genre, tur);
   await query(
-    `INSERT INTO song_traits (song_id, mood, genre, energy, valence, confidence, source, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,'auto',NOW())
+    `INSERT INTO song_traits (song_id, mood, genre, energy, valence, confidence, source, classifier_version, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,'auto',$7,NOW())
      ON CONFLICT (song_id) DO UPDATE
        SET mood=EXCLUDED.mood, genre=EXCLUDED.genre, energy=EXCLUDED.energy,
            valence=EXCLUDED.valence, confidence=EXCLUDED.confidence,
-           source='auto', updated_at=NOW()
+           source='auto', classifier_version=EXCLUDED.classifier_version, updated_at=NOW()
      WHERE song_traits.source <> 'manual'`,
-    [song.id, ruh.mood, tur, ruh.enerji, ruh.valans, ruh.guven]
+    [song.id, ruh.mood, tur, ruh.enerji, ruh.valans, ruh.guven, MUZIK_SINIFLAYICI_SURUMU]
   );
   return { mood: ruh.mood, genre: tur, energy: ruh.enerji, valence: ruh.valans, confidence: ruh.guven };
+}
+
+// Siniflandirici surumu eskimis ya da hic siniflanmamis sarkilari yeniden
+// hesaplar. Parca parca calisir ki acilista sunucuyu kilitlemesin.
+let muzikTazelemeCalisiyor = false;
+async function muzikEskimisOzellikleriTazele({ batch = 200, maxBatches = 60 } = {}) {
+  if (muzikTazelemeCalisiyor) return { atlandi: true };
+  muzikTazelemeCalisiyor = true;
+  let islenen = 0;
+  try {
+    for (let i = 0; i < maxBatches; i++) {
+      const { rows } = await query(
+        `SELECT s.id, s.title, s.artist_name, s.genre, s.lyrics
+         FROM songs s
+         LEFT JOIN song_traits t ON t.song_id = s.id
+         WHERE s.status='active'
+           AND (t.song_id IS NULL
+                OR (COALESCE(t.classifier_version,0) < $1 AND COALESCE(t.source,'auto') <> 'manual'))
+         LIMIT $2`,
+        [MUZIK_SINIFLAYICI_SURUMU, batch]
+      );
+      if (!rows.length) break;
+      for (const sarki of rows) {
+        try { await muzikOzellikYaz(sarki, { zorla: true }); islenen++; } catch { /* tek sarki patlarsa devam */ }
+      }
+      if (rows.length < batch) break;
+    }
+  } finally { muzikTazelemeCalisiyor = false; }
+  if (islenen) console.log(`[muzik] ${islenen} sarkinin ozellikleri yeni siniflandiriciyla guncellendi.`);
+  return { islenen };
 }
 
 // Verilen sarkiya en yakin sarkilar.
@@ -14386,25 +14423,51 @@ async function muzikBenzerSarkilar(songId, { limit = 20, userId = 0, excludeIds 
      )
      SELECT s.id, s.slug, s.title, s.artist_name, s.cover_url, s.audio_url,
             s.youtube_id, s.source, s.remastered_audio_url, s.duration_seconds,
-            t.mood, t.genre,
-            ( $3::real * (CASE WHEN t.mood IS NOT NULL AND t.mood = k.mood THEN 1 ELSE 0 END)
-            + $4::real * (CASE WHEN t.genre IS NOT NULL AND t.genre = k.genre THEN 1 ELSE 0 END)
-            + $5::real * (1 - LEAST(1, (ABS(COALESCE(t.energy,0.5) - COALESCE(k.energy,0.5))
-                                      + ABS(COALESCE(t.valence,0.5) - COALESCE(k.valence,0.5))) / 2))
-            + $6::real * (CASE WHEN s.artist_name = k.artist_name THEN 1 ELSE 0 END)
-            + $7::real * COALESCE(o.kisi / NULLIF((SELECT MAX(kisi) FROM ortak), 0), 0)
-            ) AS skor
+            t.mood, t.genre, p.kanit, p.skor
      FROM songs s
      CROSS JOIN kaynak k
      LEFT JOIN song_traits t ON t.song_id = s.id
      LEFT JOIN ortak o ON o.song_id = s.id
+     -- ONEMLI: 'nötr' ve 'diğer' birer siniflandirma degil, "bilinmiyor" demek.
+     -- Eskiden iki bilinmeyen sarki birbirine "ayni ruh hali/tur" diye tam puan
+     -- aliyordu; katalogun cogu bu kovada oldugu icin oneri fiilen "en cok
+     -- dinlenenler" listesine donusuyordu. Artik bilinmeyen eslesme puan vermez.
+     CROSS JOIN LATERAL (SELECT
+        (t.mood IS NOT NULL AND k.mood IS NOT NULL AND t.mood = k.mood AND t.mood <> 'nötr') AS m,
+        (t.genre IS NOT NULL AND k.genre IS NOT NULL AND t.genre = k.genre AND t.genre <> 'diğer') AS g,
+        (s.artist_name IS NOT NULL AND k.artist_name IS NOT NULL AND s.artist_name = k.artist_name) AS a,
+        COALESCE(o.kisi / NULLIF((SELECT MAX(kisi) FROM ortak), 0), 0) AS c
+     ) e
+     CROSS JOIN LATERAL (SELECT
+        (e.m OR e.g OR e.a OR e.c > 0) AS kanit,
+        ( $3::real * (CASE WHEN e.m THEN 1 ELSE 0 END)
+        + $4::real * (CASE WHEN e.g THEN 1 ELSE 0 END)
+        -- Enerji/duygu yakinligi tek basina benzerlik sayilmaz; yalnizca
+        -- baska bir kanit varsa siralamayi inceltir.
+        + $5::real * (CASE WHEN (e.m OR e.g OR e.a)
+            THEN (1 - LEAST(1, (ABS(COALESCE(t.energy,0.5) - COALESCE(k.energy,0.5))
+                              + ABS(COALESCE(t.valence,0.5) - COALESCE(k.valence,0.5))) / 2))
+            ELSE 0 END)
+        + $6::real * (CASE WHEN e.a THEN 1 ELSE 0 END)
+        + $7::real * e.c
+        -- Iki sarkinin da turu BILINIYOR ama FARKLIYSA ceza. Yoksa yalnizca
+        -- ruh hali tuttugu icin turkunun ardindan Requiem gelebiliyordu.
+        - (CASE WHEN t.genre IS NOT NULL AND k.genre IS NOT NULL
+                 AND t.genre <> 'diğer' AND k.genre <> 'diğer'
+                 AND t.genre <> k.genre
+            THEN $4::real * 0.5 ELSE 0 END) ) AS skor
+     ) p
      WHERE s.status = 'active' AND s.id <> ALL($2::bigint[])
-     ORDER BY skor DESC, s.play_count DESC NULLS LAST, s.id DESC
+     ORDER BY p.kanit DESC, p.skor DESC, s.play_count DESC NULLS LAST, s.id DESC
      LIMIT $8`,
     [songId, haricTut, n(agirlik.mood), n(agirlik.tur), n(agirlik.duygu),
      n(agirlik.sanatci), n(agirlik.ortak), Math.min(50, Math.max(1, limit))]
   );
-  return rows;
+  // Gercekten benzeyen sarki varsa yalnizca onlari ver. Hic yoksa (kaynak sarki
+  // henuz siniflanmamis olabilir) populerlige gore siralanmis liste doner ki
+  // "siradaki sarki" akisi kesilmesin.
+  const kanitli = rows.filter(r => r.kanit);
+  return kanitli.length ? kanitli : rows;
 }
 
 app.post('/api/songs/:slug/play', optionalAuth, async (req, res) => {
@@ -22699,7 +22762,13 @@ initDb().then(() => {
 
     // ===== KANAL SİSTEMİ API'LAR SONU =====
 
-    server.listen(PORT, () => console.log(`CigCig çalışıyor: http://localhost:${PORT}`));
+    server.listen(PORT, () => {
+      console.log(`CigCig çalışıyor: http://localhost:${PORT}`);
+      // Siniflandirici guncellendiyse sarki ozelliklerini kendiliginden tazele.
+      setTimeout(() => {
+        muzikEskimisOzellikleriTazele().catch(e => console.error('[muzik] tazeleme hatasi:', e.message));
+      }, 4000);
+    });
   });
 }).catch(err => {
   console.error('DB başlatma hatası:', err);
