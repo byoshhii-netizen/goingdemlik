@@ -18734,6 +18734,19 @@ const cigGifUpload = multer({
 });
 
 // Harici bağımlılık olmadan dosya başlığından ölçü ve süre okur.
+// Cloudinary teslim adresine olcu siniri ekler: gorsel kutuya sigacak kadar
+// kucultulur, orani bozulmaz, buyutulmez. Hareketli GIF'te kareler korunur.
+function cigOlcuSinirla(url, kenar) {
+  const adres = String(url || '');
+  try {
+    const u = new URL(adres, 'https://x');
+    if (!/\/image\/upload\//.test(u.pathname)) return adres;
+    if (/\/image\/upload\/[^/]*c_limit/.test(u.pathname)) return adres;
+    u.pathname = u.pathname.replace('/image/upload/', `/image/upload/c_limit,w_${kenar},h_${kenar}/`);
+    return adres.startsWith('http') ? u.href : u.pathname + u.search;
+  } catch { return adres; }
+}
+
 function probeCigMedia(buffer) {
   if (!buffer || buffer.length < 16) return null;
 
@@ -18928,15 +18941,16 @@ app.post('/api/cig-gifs', authMiddleware, uploadLimiter, (req, res, next) => {
       cleanup();
       return res.status(400).json({ error: `En küçük boyut ${CIG_MEDIA_MIN_SIDE}x${CIG_MEDIA_MIN_SIDE} piksel olmalı.` });
     }
-    if (probe.width > maxSide || probe.height > maxSide) {
-      cleanup();
-      return res.status(400).json({ error: `Cig arşivi ${CIG_GIF_BOX_SIDE}x${CIG_GIF_BOX_SIDE} kare kutuya sığan dosyalar alır. Bu dosya ${probe.width}x${probe.height}; uzun kenarı en fazla ${CIG_GIF_BOX_SIDE} piksel olacak şekilde küçült.` });
-    }
+    // Buyuk dosyayi geri cevirmek yerine kutuya sigdiriyoruz. Olculer
+    // Cloudinary tarafinda sinirlanir (hareketli GIF'te de kareler korunur),
+    // boylece kullanici elle kucultmek zorunda kalmaz.
+    const kucultmeGerekli = probe.width > maxSide || probe.height > maxSide;
     if (isAnimated && probe.durationMs > CIG_GIF_MAX_DURATION_MS) {
       cleanup();
       return res.status(400).json({ error: `GIF süresi en fazla ${CIG_GIF_MAX_DURATION_MS / 1000} saniye olabilir. Şu an ${(probe.durationMs / 1000).toFixed(1)} sn.` });
     }
-    const mediaUrl = await handleUpload(req.file);
+    let mediaUrl = await handleUpload(req.file);
+    if (kucultmeGerekli) mediaUrl = cigOlcuSinirla(mediaUrl, maxSide);
     const gifNsfw = await screenMediaForNsfw(req.user.id, 'cig_gif', [mediaUrl]);
     if (gifNsfw.blocked) {
       cleanup();

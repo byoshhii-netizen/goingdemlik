@@ -5910,3 +5910,68 @@ html, body { overflow-x: clip; max-width: 100%; }
 /* Sayfa içeriğinde sık görülen taşma kaynakları */
 #app table { max-width: 100%; }
 #app pre { max-width: 100%; overflow-x: auto; }
+
+/* ===================================================================
+   Kurucu sayfası — özellik listesi
+   Ham dt/dd olarak çıkıyordu, kartın tasarımına uymuyordu.
+   =================================================================== */
+.founder-features { margin-top: 26px; }
+.founder-features .founder-subtitle {
+  margin: 0 0 14px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.founder-feature-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+.founder-feature {
+  margin: 0;
+  padding: 13px 15px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .025);
+  transition: border-color .16s ease, background .16s ease;
+}
+.founder-feature:hover {
+  border-color: rgba(var(--accent-rgb), .3);
+  background: rgba(255, 255, 255, .05);
+}
+.founder-feature dt {
+  margin: 0 0 5px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.founder-feature dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+@media (max-width: 560px) {
+  .founder-feature-list { grid-template-columns: 1fr; gap: 8px; }
+  .founder-feature { padding: 11px 13px; }
+}
+
+/* ===================================================================
+   Vurgu rengi üzerindeki yazı — "içi boş tuş" sorunu
+   Sitenin vurgu rengi beyaz (--accent-red: #ffffff). Canlı ölçümde
+   vurgu arka planı + beyaz yazı yüzünden GERÇEKTEN görünmez olan iki
+   öğe bulundu; diğer tuşlar sonraki kurallarla zaten koyu arka plana
+   çevrildiği için onlara dokunulmuyor.
+   Tema doğru kontrast rengini zaten hesaplıyor: --accent-contrast.
+   =================================================================== */
+.cg-gif-submit:not(:disabled),
+.cg-gif-icon--add {
+  color: var(--accent-contrast, #111318) !important;
+}
+.cg-gif-submit:not(:disabled) i,
+.cg-gif-icon--add i {
+  color: inherit !important;
+}
