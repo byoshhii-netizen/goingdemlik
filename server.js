@@ -15586,7 +15586,8 @@ const KURUCU_VARSAYILAN = {
   founder_image: '',
   founder_links: '[]',
   founder_facts: '[]',
-  founder_published: '1'
+  founder_published: '1',
+  founder_account: ''
 };
 
 async function kurucuVerisiOku() {
@@ -15637,6 +15638,16 @@ function kurucuSayfaGovdesi(veri) {
           <h1 class="founder-title">${escapeHtml(veri.founder_heading)}</h1>
         </div>
       </header>
+      ${veri.hesap ? `<a class="founder-account" href="/profil/${escapeHtml(profileRouteKey(veri.hesap.username))}" rel="author">
+        ${veri.hesap.avatar && Number(veri.hesap.avatar_removed) !== 1
+          ? `<img class="founder-account-avatar" src="${escapeHtml(veri.hesap.avatar)}" alt="" width="34" height="34" />`
+          : '<span class="founder-account-avatar founder-account-avatar-ph"><i class="fas fa-user"></i></span>'}
+        <span class="founder-account-copy">
+          <b>${escapeHtml(veri.hesap.nickname || veri.hesap.username)}</b>
+          <small>@${escapeHtml(veri.hesap.username)}</small>
+        </span>
+        <i class="fas fa-chevron-right founder-account-arrow" aria-hidden="true"></i>
+      </a>` : ''}
       <section class="founder-bio">${paragraflar}</section>
       ${gercekler ? `<dl class="founder-facts">${gercekler}</dl>` : ''}
       ${baglantilar ? `<section class="founder-links-section">
@@ -15651,6 +15662,16 @@ app.get('/ismaildemircan', async (req, res) => {
   try {
     const veri = await kurucuVerisiOku();
     if (veri.founder_published === '0') return res.status(404).send('Sayfa bulunamadı');
+    // Kurucu hesabi: varsa profil baglantisi olarak basilir.
+    veri.hesap = null;
+    if (veri.founder_account) {
+      const { rows: hesaplar } = await query(
+        `SELECT username, nickname, avatar, avatar_removed FROM users
+         WHERE LOWER(username)=LOWER($1) AND COALESCE(is_deleted,0)=0 LIMIT 1`,
+        [veri.founder_account]
+      );
+      if (hesaplar.length) veri.hesap = hesaplar[0];
+    }
     const url = `${SITE_URL}/ismaildemircan`;
     const ozet = String(veri.founder_bio || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     // Person semasi: Google ve yapay zeka tarayicilari bunu dogrudan okur.
@@ -15663,7 +15684,12 @@ app.get('/ismaildemircan', async (req, res) => {
       url,
       ...(veri.founder_image ? { image: veri.founder_image } : {}),
       ...(veri.founder_location ? { address: { '@type': 'PostalAddress', addressCountry: veri.founder_location } } : {}),
-      ...(veri.links.length ? { sameAs: veri.links.map(l => l.url).filter(Boolean) } : {}),
+      ...((() => {
+        // sameAs: dis baglantilar + sitedeki kendi profili
+        const adresler = veri.links.map(l => l.url).filter(Boolean);
+        if (veri.hesap) adresler.push(`${SITE_URL}/profil/${profileRouteKey(veri.hesap.username)}`);
+        return adresler.length ? { sameAs: adresler } : {};
+      })()),
       worksFor: { '@type': 'Organization', name: 'CigCig', url: SITE_URL }
     };
     const ekMeta = `
@@ -15729,8 +15755,19 @@ app.put('/api/admin/founder-page', adminMiddleware, async (req, res) => {
       founder_image: guvenliBaglanti(req.body.image),
       founder_links: JSON.stringify(baglantilar),
       founder_facts: JSON.stringify(gercekler),
-      founder_published: req.body.published === false ? '0' : '1'
+      founder_published: req.body.published === false ? '0' : '1',
+      founder_account: metin(req.body.account, 60).replace(/^@/, '')
     };
+    // Hesap yazildiysa gercekten var mi diye bakilir; yoksa sayfada kirik
+    // bir baglanti olusur.
+    if (kayitlar.founder_account) {
+      const { rows: varMi } = await query(
+        'SELECT username FROM users WHERE LOWER(username)=LOWER($1) AND COALESCE(is_deleted,0)=0 LIMIT 1',
+        [kayitlar.founder_account]
+      );
+      if (!varMi.length) return res.status(404).json({ error: `"${kayitlar.founder_account}" adında bir kullanıcı yok.` });
+      kayitlar.founder_account = varMi[0].username;
+    }
     for (const [key, value] of Object.entries(kayitlar)) {
       await query('INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value', [key, value]);
     }

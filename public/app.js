@@ -24975,23 +24975,132 @@ function playQueuedMusicAds(ad, onComplete, remainingAds = [], firstOptions = {}
   playNext(ad, remainingAds, firstOptions);
 }
 
+// --- Calma modu altyapisi --------------------------------------------------
+// Kuyrugun nereden geldigini tutar. Karisik calma bu sinirin disina cikamaz:
+// playlist caliyorsak karisik da playlistin icinde kalir.
+let currentQueueScope = null;      // { tur: 'playlist', id }
+let playerShuffleOrder = [];       // karisik modda gezilecek indeks sirasi
+let playerShufflePos = -1;         // o siradaki konumumuz
+
+function setQueueScope(tur, id) {
+  const yeniId = tur ? String(id == null ? '' : id) : '';
+  const ayniMi = !!currentQueueScope && !!tur && currentQueueScope.tur === tur && currentQueueScope.id === yeniId;
+  currentQueueScope = tur ? { tur, id: yeniId } : null;
+  if (!ayniMi) { playerShuffleOrder = []; playerShufflePos = -1; }
+}
+
+// Calan sarkinin kuyruktaki gercek yerini bulur. Saklanan indeks kayarsa
+// (araya sarki girdiyse, liste yenilendiyse) sira bu yuzden kaciyordu.
+function aktifKuyrukIndeksi() {
+  if (!Array.isArray(currentQueue) || !currentQueue.length) return -1;
+  const saklanan = currentQueue[currentQueueIndex];
+  if (saklanan && currentSlug && saklanan.slug === currentSlug) return currentQueueIndex;
+  const kaynak = currentAudio && currentAudio.src ? currentAudio.src : '';
+  let bulunan = -1;
+  if (currentSlug) bulunan = currentQueue.findIndex(t => t && t.slug && t.slug === currentSlug);
+  if (bulunan < 0 && kaynak) bulunan = currentQueue.findIndex(t => t && t.audio_url && (t.audio_url === kaynak || kaynak.indexOf(t.audio_url) >= 0));
+  if (bulunan >= 0) { currentQueueIndex = bulunan; return bulunan; }
+  // Hic eslesmediyse indeksi sinirlarin icine cek; boylece "sonraki" sessizce
+  // olmek yerine calmaya devam eder.
+  if (currentQueueIndex < 0 || currentQueueIndex >= currentQueue.length) currentQueueIndex = 0;
+  return currentQueueIndex;
+}
+
+function calinabilirKuyrukIndeksleri() {
+  return currentQueue.map((t, i) => (t && t.audio_url ? i : -1)).filter(i => i >= 0);
+}
+
+// Karisik sirayi kurar: calan sarki basa, kalanlar karisik. Boylece bir tur
+// bitmeden ayni sarki tekrar gelmez ve kuyrugun disina asla cikilmaz.
+function karisikSirayiKur(baslangicIndeksi) {
+  const uygun = calinabilirKuyrukIndeksleri();
+  if (!uygun.length) { playerShuffleOrder = []; playerShufflePos = -1; return; }
+  const bastaMi = uygun.indexOf(baslangicIndeksi) >= 0;
+  const kalan = uygun.filter(i => i !== baslangicIndeksi);
+  playerShuffleOrder = (bastaMi ? [baslangicIndeksi] : []).concat(shuffleArray(kalan));
+  playerShufflePos = Math.max(0, playerShuffleOrder.indexOf(baslangicIndeksi));
+}
+
+function karisikSiraGecerliMi() {
+  if (!playerShuffleOrder.length) return false;
+  if (playerShuffleOrder.length !== calinabilirKuyrukIndeksleri().length) return false;
+  return playerShuffleOrder.every(i => i >= 0 && i < currentQueue.length && currentQueue[i] && currentQueue[i].audio_url);
+}
+
+// Moda gore sonraki/onceki sarkinin indeksini verir. Hangi kuyruk caliyorsa
+// onun icinde kalir; playlistteysek playlist disina cikmaz.
+function sonrakiCalmaIndeksi(yon) {
+  const aktif = aktifKuyrukIndeksi();
+  if (aktif < 0) return null;
+  const uygun = calinabilirKuyrukIndeksleri();
+  if (uygun.length < 2) return null;
+
+  if (playerAutoShuffle) {
+    if (!karisikSiraGecerliMi() || playerShuffleOrder[playerShufflePos] !== aktif) karisikSirayiKur(aktif);
+    if (playerShuffleOrder.length < 2) return null;
+    let yeniPos = playerShufflePos + yon;
+    if (yeniPos >= playerShuffleOrder.length) {
+      // Tur bitti: ayni kuyrugu yeniden karistirip devam et, disari cikma.
+      karisikSirayiKur(aktif);
+      if (playerShuffleOrder.length < 2) return null;
+      yeniPos = 1;
+    }
+    if (yeniPos < 0) yeniPos = playerShuffleOrder.length - 1;
+    playerShufflePos = yeniPos;
+    return playerShuffleOrder[yeniPos];
+  }
+
+  // Sirali mod: listedeki sirayi izler. Calinamayan kayitlari atlar; eskiden
+  // bos bir kayda denk gelince calma tamamen duruyordu.
+  let adim = aktif;
+  for (let i = 0; i < currentQueue.length; i++) {
+    adim += yon;
+    if (adim < 0 || adim >= currentQueue.length) return null;
+    if (currentQueue[adim] && currentQueue[adim].audio_url) return adim;
+  }
+  return null;
+}
+
 async function playRandomNextTrack() {
-  const queuedSongs = currentQueue
-    .map((track, index) => ({ track, index }))
-    .filter(({ track, index }) => index !== currentQueueIndex && track?.audio_url && track?.slug !== currentSlug);
-  if (queuedSongs.length) {
-    const next = queuedSongs[Math.floor(Math.random() * queuedSongs.length)];
-    openMiniPlayer(next.track.audio_url, next.track.slug, next.track, currentQueue, next.index);
+  // Once mevcut kuyrugun icinde ilerle.
+  const sonraki = sonrakiCalmaIndeksi(1);
+  if (sonraki !== null) { playQueueTrack(sonraki); return true; }
+
+  // Playlist/liste siniri varsa disari CIKMA. Kullanicinin actigi playlist
+  // bittiyse ayni playlistin icinde bastan devam et.
+  if (currentQueueScope) {
+    const uygun = calinabilirKuyrukIndeksleri();
+    if (!uygun.length) return false;
+    if (playerAutoShuffle) {
+      karisikSirayiKur(-1);
+      if (!playerShuffleOrder.length) return false;
+      playerShufflePos = 0;
+      playQueueTrack(playerShuffleOrder[0]);
+      return true;
+    }
+    playQueueTrack(uygun[0]);
     return true;
   }
 
-  const librarySongs = (await api('/songs'))
-    .filter(track => track?.audio_url && track?.slug !== currentSlug);
-  if (!librarySongs.length) return false;
-  const nextIndex = Math.floor(Math.random() * librarySongs.length);
-  const next = librarySongs[nextIndex];
-  currentQueue = librarySongs;
-  currentQueueIndex = nextIndex;
+  // Serbest dinlemede algoritmaya gore devam: once benzer muzik onerisi,
+  // o yoksa tum kutuphane.
+  let adaylar = [];
+  if (currentSlug && playerAutoShuffle) {
+    adaylar = await api(`/songs/${encodeURIComponent(currentSlug)}/similar?limit=25`).catch(() => []);
+  }
+  if (!Array.isArray(adaylar)) adaylar = [];
+  adaylar = adaylar.filter(track => track && track.audio_url && track.slug !== currentSlug);
+  if (!adaylar.length) {
+    const kutuphane = await api('/songs').catch(() => []);
+    adaylar = (Array.isArray(kutuphane) ? kutuphane : []).filter(track => track && track.audio_url && track.slug !== currentSlug);
+  }
+  if (!adaylar.length) return false;
+  const secim = playerAutoShuffle ? Math.floor(Math.random() * adaylar.length) : 0;
+  const next = adaylar[secim];
+  currentQueue = adaylar;
+  currentQueueIndex = secim;
+  playerShuffleOrder = [];
+  playerShufflePos = -1;
   openMiniPlayer(next.audio_url, next.slug, next, currentQueue, currentQueueIndex);
   return true;
 }
@@ -26132,8 +26241,20 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   }
   // If queue provided, update global queue state
   if (queue && queue.length > 0) {
+    const oncekiKuyruk = currentQueue;
     currentQueue = queue;
     currentQueueIndex = queueIndex !== undefined ? queueIndex : 0;
+    // Kapsami tazele: yeni kuyruk acik playliste aitse playlist sinirini koru,
+    // degilse serbest dinlemeye don. Boylece playlist disi bir sarkiya gecince
+    // karisik calma yanlislikla playliste hapsolmaz.
+    try {
+      const baglam = (typeof activePlaylistContext !== 'undefined') ? activePlaylistContext : null;
+      const playlisteAit = !!baglam && baglam.songIds && queue.every(t => t && baglam.songIds.has(String(t.id)));
+      if (playlisteAit) setQueueScope('playlist', baglam.id);
+      else setQueueScope(null, null);
+    } catch (e) { setQueueScope(null, null); }
+    // Kuyruk gercekten degistiyse karisik sirayi sifirla.
+    if (oncekiKuyruk !== queue && oncekiKuyruk.length !== queue.length) { playerShuffleOrder = []; playerShufflePos = -1; }
   } else if (!queue && currentQueue.length === 0) {
     // Single song – create a one-item queue
     currentQueue = [song || { slug, audio_url: audioUrl }];
@@ -26192,8 +26313,8 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
 
   const inListeningRoom = !!listeningRoom;
   const canControlListeningRoom = !inListeningRoom || listeningRoom.isOwner;
-  const autoShuffleActive = 'gplayer-mode-btn active';
-  const autoShuffleTitle = playerAutoShuffle ? 'Karışık çal açık' : 'Sıralı çal';
+  const autoShuffleActive = playerAutoShuffle ? 'gplayer-mode-btn active' : 'gplayer-mode-btn';
+  const autoShuffleTitle = playerAutoShuffle ? 'Karışık çalıyor - sıralıya geçmek için tıkla' : 'Sırayla çalıyor - karışığa geçmek için tıkla';
   const repeatActive = playerRepeatOne ? 'gplayer-mode-btn active' : 'gplayer-mode-btn';
 
   player.innerHTML = `
@@ -26207,8 +26328,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       </div>
       <div class="gplayer-controls">
         ${currentUser && !inListeningRoom ? '<button class="gplayer-mode-btn" id="gp-listen-together" title="Ortak dinleyiş başlat"><i class="fas fa-tower-broadcast"></i></button>' : ''}
-        ${!inListeningRoom ? `<button class="gplayer-mode-btn" id="gp-shuffle" type="button" title="Sırayı karıştır" aria-label="Sıradaki şarkıları karıştır"><i class="fas fa-random"></i><span class="gplayer-mode-label">Karıştır</span></button>
-        <button class="${autoShuffleActive}" id="gp-auto-shuffle" type="button" title="${autoShuffleTitle}" aria-label="${autoShuffleTitle}"><i class="fas fa-${playerAutoShuffle ? 'shuffle' : 'list-ol'}"></i><span class="gplayer-mode-label">${playerAutoShuffle ? 'Karışık çal' : 'Sıralı çal'}</span></button>` : ''}
+        ${!inListeningRoom ? `<button class="${autoShuffleActive}" id="gp-auto-shuffle" type="button" title="${autoShuffleTitle}" aria-label="${autoShuffleTitle}" aria-pressed="${playerAutoShuffle ? 'true' : 'false'}"><i class="fas fa-${playerAutoShuffle ? 'shuffle' : 'list-ol'}"></i><span class="gplayer-mode-label">${playerAutoShuffle ? 'Karışık' : 'Sıralı'}</span></button>` : ''}
         <button class="gplayer-btn" id="gp-prev" type="button" title="Önceki şarkı" ${canControlListeningRoom ? '' : 'disabled'}><i class="fas fa-step-backward"></i></button>
         <button class="gplayer-btn gplayer-play" id="gp-play" type="button" title="${(listeningRoom ? currentListeningTrack()?.state !== 'playing' : options.autoplay === false) ? 'Devam et' : 'Duraklat'}" ${canControlListeningRoom ? '' : 'disabled'}><i class="fas fa-${(listeningRoom ? currentListeningTrack()?.state !== 'playing' : options.autoplay === false) ? 'play' : 'pause'}"></i></button>
         <button class="gplayer-btn" id="gp-next" type="button" title="Sonraki şarkı" ${canControlListeningRoom ? '' : 'disabled'}><i class="fas fa-step-forward"></i></button>
@@ -26316,16 +26436,15 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       return;
     }
     const continueQueue = async () => {
-      if (playerAutoShuffle) {
-        try {
-          if (await playRandomNextTrack()) return;
-        } catch (error) {
-          toast(error.message || 'Rastgele şarkı yüklenemedi.', 'error');
-        }
+      // Tek yol: mod ne olursa olsun once kuyrugun icinde ilerlemeyi dene.
+      const next = sonrakiCalmaIndeksi(1);
+      if (next !== null) { playQueueTrack(next); return; }
+      try {
+        if (await playRandomNextTrack()) return;
+      } catch (error) {
+        toast(error.message || 'Sıradaki şarkı yüklenemedi.', 'error');
       }
-      const next = getNextQueueIndex(1);
-      if (next !== null) playQueueTrack(next);
-      else {
+      {
         const pb = document.getElementById('gp-play');
         if (pb) {
           pb.innerHTML = '<i class="fas fa-play"></i>';
@@ -26414,48 +26533,44 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       if (listeningRoom.isOwner) api(`/listening-rooms/${listeningRoom.public_id}/control`, { method: 'POST', body: JSON.stringify({ action: 'skip' }) }).then(refreshListeningRoom).catch(error => toast(error.message, 'error'));
       return;
     }
-    const prev = getNextQueueIndex(-1);
+    const prev = sonrakiCalmaIndeksi(-1);
     if (prev !== null) playQueueTrack(prev);
+    else toast('Listenin başındasın.');
   });
   document.getElementById('gp-next').addEventListener('click', () => {
     if (listeningRoom) {
       if (listeningRoom.isOwner) api(`/listening-rooms/${listeningRoom.public_id}/control`, { method: 'POST', body: JSON.stringify({ action: 'skip' }) }).then(refreshListeningRoom).catch(error => toast(error.message, 'error'));
       return;
     }
-    const next = getNextQueueIndex(1);
-    if (next !== null) playQueueTrack(next);
-  });
-
-  // Karıştır: çalma kuyruğunu bir kez yeniden sırala.
-  document.getElementById('gp-shuffle')?.addEventListener('click', () => {
-    if (shuffleCurrentQueue()) {
-      toast('Sıradaki şarkılar karıştırıldı');
-      return;
-    }
-    api('/songs').then(songs => {
-      const current = { slug: currentSlug, audio_url: currentAudio?.src };
-      const remaining = shuffleArray(songs.filter(track => track?.audio_url && track?.slug !== currentSlug));
-      if (!current.slug || !current.audio_url || !remaining.length) {
-        toast('Karıştırılacak başka şarkı bulunamadı.', 'error');
-        return;
-      }
-      currentQueue = [current, ...remaining];
-      currentQueueIndex = 0;
-      toast('Şarkı listesi karıştırıldı');
-    }).catch(error => toast(error.message || 'Şarkılar yüklenemedi.', 'error'));
+    const next = sonrakiCalmaIndeksi(1);
+    if (next !== null) { playQueueTrack(next); return; }
+    // Kuyruk bittiyse kapsam kurallarina gore devam et.
+    playRandomNextTrack().then(oldu => { if (!oldu) toast('Çalınacak başka şarkı yok.'); }).catch(() => {});
   });
 
   // Otomatik karışık çalma tercihi yenilemeler arasında saklanır.
   document.getElementById('gp-auto-shuffle')?.addEventListener('click', event => {
     playerAutoShuffle = !playerAutoShuffle;
     localStorage.setItem(MUSIC_AUTO_SHUFFLE_KEY, playerAutoShuffle ? '1' : '0');
+
+    // Mod degisti: siradaki sarki yeni moda gore secilsin.
+    playerShuffleOrder = [];
+    playerShufflePos = -1;
+    if (playerAutoShuffle) karisikSirayiKur(aktifKuyrukIndeksi());
+
     const button = event.currentTarget;
-    button.classList.add('active');
-    const modeTitle = playerAutoShuffle ? 'Karışık çal açık' : 'Sıralı çal';
+    button.classList.toggle('active', playerAutoShuffle);
+    const modeTitle = playerAutoShuffle ? 'Karışık çalıyor - sıralıya geçmek için tıkla' : 'Sırayla çalıyor - karışığa geçmek için tıkla';
     button.title = modeTitle;
     button.setAttribute('aria-label', modeTitle);
+    button.setAttribute('aria-pressed', playerAutoShuffle ? 'true' : 'false');
     button.querySelector('i').className = `fas fa-${playerAutoShuffle ? 'shuffle' : 'list-ol'}`;
-    button.querySelector('.gplayer-mode-label').textContent = modeTitle;
+    const etiket = button.querySelector('.gplayer-mode-label');
+    if (etiket) etiket.textContent = playerAutoShuffle ? 'Karışık' : 'Sıralı';
+
+    const playlistte = !!currentQueueScope && currentQueueScope.tur === 'playlist';
+    if (playerAutoShuffle) toast(playlistte ? 'Karışık çalıyor (playlistin içinde)' : 'Karışık çalıyor');
+    else toast(playlistte ? 'Playlist sırasıyla çalıyor' : 'Liste sırasıyla çalıyor');
   });
 
   // Tekrar modunu aç/kapat ve tercihi yenilemeler arasında koru.
@@ -30385,6 +30500,8 @@ function playlistStatsHTML(stats = {}) {
 // ve "su an dinliyor" nabzi bu baglama gore gonderilir.
 let activePlaylistContext = null;
 function setActivePlaylistContext(playlistId, songList) {
+  // Karisik calma bu playlistin disina cikmasin diye kapsami isaretle.
+  setQueueScope('playlist', playlistId);
   activePlaylistContext = {
     id: String(playlistId),
     songIds: new Set((songList || []).map(item => String(item?.id)))
@@ -30893,6 +31010,11 @@ async function renderPlaylistDetail(app, plId) {
     // Sırayla çal
     document.getElementById('pl-play-seq')?.addEventListener('click', () => {
       if (!songs.length) return;
+      // Playlistten sirayla calmak istendi: mod anahtarini da sirali yap.
+      playerAutoShuffle = false;
+      localStorage.setItem(MUSIC_AUTO_SHUFFLE_KEY, '0');
+      playerShuffleOrder = [];
+      playerShufflePos = -1;
       currentQueue = songs;
       currentQueueIndex = 0;
       setActivePlaylistContext(plId, songs);
@@ -30916,12 +31038,19 @@ async function renderPlaylistDetail(app, plId) {
     // Karışık çal
     document.getElementById('pl-play-shuf')?.addEventListener('click', () => {
       if (!songs.length) return;
-      const shuffled = [...songs];
-      for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; }
-      currentQueue = shuffled;
-      currentQueueIndex = 0;
+      // Playlistten karisik calmak istendi: mod anahtarini karisiga al.
+      // Kuyruk playlistin kendisi kalir; karistirmayi mod yapar, boylece
+      // alttaki tek tustan sirali moda gecince playlist sirasi geri gelir.
+      playerAutoShuffle = true;
+      localStorage.setItem(MUSIC_AUTO_SHUFFLE_KEY, '1');
+      currentQueue = songs;
       setActivePlaylistContext(plId, songs);
-      openMiniPlayer(shuffled[0].audio_url, shuffled[0].slug, shuffled[0], shuffled, 0);
+      const calinabilir = songs.map((t, i) => (t && t.audio_url ? i : -1)).filter(i => i >= 0);
+      if (!calinabilir.length) return;
+      const ilk = calinabilir[Math.floor(Math.random() * calinabilir.length)];
+      currentQueueIndex = ilk;
+      karisikSirayiKur(ilk);
+      openMiniPlayer(songs[ilk].audio_url, songs[ilk].slug, songs[ilk], songs, ilk);
     });
 
     // Satira tiklayinca sarkinin kendi sayfasi acilir (muzik listesindeki gibi).
@@ -31673,7 +31802,7 @@ init();
       else if (action === 'play') $n('gp-play')?.click();
       else if (action === 'prev') $n('gp-prev')?.click();
       else if (action === 'next') $n('gp-next')?.click();
-      else if (action === 'shuffle') $n('gp-shuffle')?.click();
+      else if (action === 'shuffle') $n('gp-auto-shuffle')?.click();
       else if (action === 'repeat') $n('gp-repeat')?.click();
       else if (action === 'playlist') $n('gp-add-playlist')?.click();
     });

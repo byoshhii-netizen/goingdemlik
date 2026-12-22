@@ -4323,6 +4323,9 @@ async function renderFounderPage(main) {
           <input class="adm-input" id="kurucu-location" maxlength="120" value="${escHtml(veri.founder_location || '')}"></label>
         <label class="kurucu-alan"><span>Fotoğraf adresi</span>
           <input class="adm-input" id="kurucu-image" maxlength="400" placeholder="https://..." value="${escHtml(veri.founder_image || '')}"></label>
+        <label class="kurucu-alan"><span>Kurucu hesabı</span>
+          <input class="adm-input" id="kurucu-account" maxlength="60" placeholder="kullaniciadi" value="${escHtml(veri.founder_account || '')}">
+          <small>Sayfada <b>@kullaniciadi</b> olarak çıkar, tıklayınca o profil açılır. Hesap yoksa kaydetmez.</small></label>
         <label class="adm-check">
           <input type="checkbox" id="kurucu-published" ${veri.founder_published === '0' ? '' : 'checked'}>
           Sayfa yayında <small>(kapatırsan adres 404 döner)</small>
@@ -4382,6 +4385,7 @@ async function renderFounderPage(main) {
       jobTitle: main.querySelector('#kurucu-job').value.trim(),
       location: main.querySelector('#kurucu-location').value.trim(),
       image: main.querySelector('#kurucu-image').value.trim(),
+      account: main.querySelector('#kurucu-account').value.trim().replace(/^@/, ''),
       bio: bio.value,
       published: main.querySelector('#kurucu-published').checked,
       links: [...main.querySelectorAll('[data-link-row]')].map(satir => ({
