@@ -29075,6 +29075,7 @@ async function renderMediaExplore(app) {
     let mediaLoaded = false;
     let resultsRendered = false;
     let loadingMediaPage = false;
+    let mediaPagePromise = null;
     let mediaPageIndex = 0;
 
     const sentinel = document.createElement('div');
@@ -29145,8 +29146,14 @@ async function renderMediaExplore(app) {
     };
 
     const loadNextMediaPage = async () => {
-      if (loadingMediaPage || !hasMoreMedia() || !feed.isConnected) return false;
+      // Zaten bir sayfa yukleniyorsa onu BEKLE. Eskiden hemen false donuyordu;
+      // loadAllMedia'nin while dongusu de bos donuslerle donup duruyor ve
+      // tarayiciyi kilitliyordu.
+      if (loadingMediaPage) { await mediaPagePromise; return hasMoreMedia(); }
+      if (!hasMoreMedia() || !feed.isConnected) return false;
       loadingMediaPage = true;
+      let bitir;
+      mediaPagePromise = new Promise(res => { bitir = res; });
       sentinel.classList.add('is-loading');
       try {
         const batches = await Promise.all(Object.keys(mediaSources).map(fetchMediaSource));
@@ -29161,13 +29168,25 @@ async function renderMediaExplore(app) {
         return true;
       } finally {
         loadingMediaPage = false;
+        mediaPagePromise = null;
+        bitir?.();
         sentinel.classList.remove('is-loading');
         sentinel.hidden = !hasMoreMedia();
       }
     };
 
     const loadAllMedia = async () => {
-      while (hasMoreMedia()) await loadNextMediaPage();
+      // Guvenlik: ilerleme olmazsa dongude kalma. Her turda yuklenen oge
+      // sayisi artmiyorsa durur; ayrica makul bir ust sinir vardir.
+      let tur = 0;
+      let oncekiSayi = -1;
+      while (hasMoreMedia() && tur < 200) {
+        const sayiOnce = mediaItems.length;
+        await loadNextMediaPage();
+        tur++;
+        if (mediaItems.length === sayiOnce && sayiOnce === oncekiSayi) break;
+        oncekiSayi = sayiOnce;
+      }
       mediaLoaded = true;
     };
 

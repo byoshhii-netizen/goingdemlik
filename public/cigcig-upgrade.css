@@ -5834,3 +5834,21 @@ body.dmfg-acik { overflow: hidden; }
   display: block;
   background: var(--bg-card2);
 }
+
+/* Yorum avatarları her yerde tam daire kalsın (link sarmalayıcı dahil) */
+.comment-avatar-link,
+.ig-comments-list .comment-avatar-link,
+.reals-comments-list .comment-avatar-link {
+  aspect-ratio: 1 / 1;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: 50%;
+}
+.comment-avatar,
+.ig-comments-list .comment-avatar,
+.reals-comments-list .comment-avatar {
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
