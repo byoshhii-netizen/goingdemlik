@@ -5868,3 +5868,45 @@ body.dmfg-acik { overflow: hidden; }
   width: 100% !important;
   height: 100% !important;
 }
+
+/* ===================================================================
+   Yatay taşma koruması — her ekran boyutunda
+   Kenar çubuğu düzeninde #app, footer ve üst çubuk 238px'lik çubuk payını
+   düşmek zorunda; menü yazıları sıkışınca taşmak yerine kısalmalı.
+   Ayrıca 100vw dikey kaydırma çubuğunu da saydığı için tam genişlik
+   isteyen akış öğelerinde yüzde kullanılır.
+   =================================================================== */
+html, body { overflow-x: clip; max-width: 100%; }
+#app, #site-footer { box-sizing: border-box; min-width: 0; }
+
+@media (min-width: 1000px) {
+  #app,
+  #site-footer {
+    width: calc(100% - 238px) !important;
+    max-width: calc(100% - 238px) !important;
+  }
+}
+
+/* Menü: öğeler taşmak yerine kısalsın */
+.navbar { max-width: 100%; }
+.navbar .nav-container { min-width: 0; }
+.navbar .nav-links { min-width: 0; max-width: 100%; overflow-x: clip; }
+.navbar .nav-link { min-width: 0; }
+.navbar .nav-link > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 100vw yerine yüzde: dikey kaydırma çubuğu kadar taşmayı önler.
+   (Sabit/tam ekran katmanlar hariç; onlar sayfayı kaydırmaz.) */
+.reals-container {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+/* Sayfa içeriğinde sık görülen taşma kaynakları */
+#app table { max-width: 100%; }
+#app pre { max-width: 100%; overflow-x: auto; }
