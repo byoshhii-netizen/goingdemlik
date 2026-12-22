@@ -2644,6 +2644,22 @@ function renderRoute(fullPath) {
 
   // Query string'i ayır
   const [path, queryStr] = fullPath.split('?');
+
+  // Kurucu tanitim sayfasi sunucuda uretiliyor. Istemci yonlendiricisi bu
+  // adresi tanimadigi icin sunucunun bastigi icerigi silip 404 ekranini
+  // gosteriyordu. Sunucu icerigi duruyorsa ona dokunma; SPA icinden
+  // gelindiyse tam sayfa yukle ki sunucu yeniden uretsin.
+  if (path === '/ismaildemircan') {
+    const appEl = document.getElementById('app');
+    if (appEl?.querySelector('.founder-card')) {
+      document.body.classList.remove('reals-page');
+      previousRenderedRoutePath = path;
+      return;
+    }
+    location.href = '/ismaildemircan';
+    return;
+  }
+
   const previousPath = previousRenderedRoutePath;
   let rotateDmSuggestions = false;
   const wasOnReals = document.body.classList.contains('reals-page');
