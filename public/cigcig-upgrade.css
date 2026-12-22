@@ -4983,3 +4983,43 @@ img[class*="avatar"] {
     width: 56px !important; height: 56px !important; flex: 0 0 56px !important;
   }
 }
+
+/* ==================================================================
+ * FOTOĞRAF OLUŞTURMA — "Fotoğraf ekle" düğmesi fotoğrafı örtüyordu
+ * Sebep: aynı öğeye iki ayrı kural uyuyordu.
+ *   .social-compose-preview-frame.has-media .social-compose-pick → top: 8px
+ *   .social-compose-photo-frame.has-media  .social-compose-pick → bottom: 10px
+ * Çerçevede her iki sınıf da bulunduğu için top ve bottom birlikte
+ * uygulanıyor, düğme çerçevenin tamamı kadar uzuyordu (ölçüm: 461 px'lik
+ * çerçevede 437 px'lik düğme). Aşağısı bunu tek bir kurala bağlar.
+ * ================================================================== */
+.social-compose-photo-frame.has-media .social-compose-pick,
+.social-compose-preview-frame.has-media .social-compose-pick {
+  top: auto !important;
+  bottom: 12px !important;
+  left: 50% !important;
+  right: auto !important;
+  transform: translateX(-50%) !important;
+  height: 34px !important;
+  min-height: 34px !important;
+  max-height: 34px !important;
+  width: auto !important;
+  padding: 0 14px !important;
+  font-size: 11.5px !important;
+  gap: 7px;
+  background: rgba(12, 13, 16, .82);
+  border: 1px solid rgba(255, 255, 255, .18);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+}
+.social-compose-photo-frame.has-media .social-compose-pick:hover,
+.social-compose-preview-frame.has-media .social-compose-pick:hover {
+  background: rgba(22, 24, 30, .92);
+}
+/* Fotoğraf hiçbir zaman gerilmesin: çerçeveye sığdırılır, kırpılmaz. */
+.social-compose-photo-frame .photo-file-preview img {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+  object-fit: contain !important;
+  background: #080808;
+}
