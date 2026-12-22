@@ -5455,38 +5455,7 @@ img[class*="avatar"] {
 /* ===================================================================
    Hesap üzerinden çalma — cihaz şeridi ve cihaz seçici
    =================================================================== */
-.calma-cihaz-cubugu {
-  position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(var(--music-player-height, 74px) + 8px);
-  z-index: 3400;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  max-width: min(94vw, 460px);
-  padding: 8px 14px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, .12);
-  background: rgba(18, 20, 26, .96);
-  backdrop-filter: blur(10px);
-  color: var(--text-primary, #fff);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
-}
-.calma-cihaz-cubugu span {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.calma-cihaz-cubugu.is-uzak { border-color: rgba(var(--accent-rgb), .5); color: var(--accent-red2); }
-.calma-cihaz-cubugu.is-bagimsiz { border-color: rgba(255, 255, 255, .22); }
-.calma-cihaz-ok { font-size: 11px; opacity: .55; flex: 0 0 auto; }
-
+#global-music-player #gp-cihaz.is-uzak { color: var(--accent-red2); }
 .calma-cihaz-aciklama { color: var(--text-muted); font-size: 13px; margin: 0 0 14px; line-height: 1.5; }
 .calma-cihaz-liste { display: flex; flex-direction: column; gap: 8px; }
 .calma-cihaz-satir {
@@ -5532,6 +5501,3 @@ img[class*="avatar"] {
 .calma-cihaz-bagimsiz input { margin-top: 3px; flex: 0 0 auto; }
 .calma-cihaz-bagimsiz span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .calma-cihaz-bagimsiz small { color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
-@media (max-width: 560px) {
-  .calma-cihaz-cubugu { bottom: calc(var(--music-player-height, 74px) + 60px); font-size: 12.5px; padding: 7px 12px; }
-}

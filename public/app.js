@@ -26486,29 +26486,17 @@ const CigCigCalma = {
 };
 window.CigCigCalma = CigCigCalma;
 
-// Oynaticinin ustunde "X uzerinde caliyor" seridi + cihaz secici.
+// Cihaz erisimi oynaticidaki kucuk tusla olur; ekranda yuzen serit YOK.
 function calmaCihazCubuguCiz() {
-  const oynatici = document.getElementById('global-music-player');
+  document.getElementById('calma-cihaz-cubugu')?.remove();
+  const tus = document.getElementById('gp-cihaz');
+  if (!tus) return;
   const C = CigCigCalma;
-  let cubuk = document.getElementById('calma-cihaz-cubugu');
-  const gerekli = !!(currentUser && C.hazir && (C.uzaktanMi() || C.bagimsiz || (C.cihazlar || []).length > 1));
-  if (!gerekli) { cubuk?.remove(); return; }
-  if (!cubuk) {
-    cubuk = document.createElement('div');
-    cubuk.id = 'calma-cihaz-cubugu';
-    cubuk.className = 'calma-cihaz-cubugu';
-    cubuk.addEventListener('click', () => calmaCihazPaneliAc());
-    (oynatici?.parentNode || document.body).insertBefore(cubuk, oynatici || null);
-  }
   const uzak = C.uzaktanMi();
-  const simge = uzak
-    ? (C.durum?.active_kind === 'mobile' ? 'fa-mobile-screen' : C.durum?.active_kind === 'tablet' ? 'fa-tablet-screen-button' : 'fa-display')
-    : 'fa-tower-broadcast';
-  const yazi = C.bagimsiz
-    ? 'Bu cihazda ayrı dinliyorsun'
-    : uzak ? `${escHtml(C.aktifCihazAdi())} üzerinde çalıyor` : 'Cihazlar';
-  cubuk.className = `calma-cihaz-cubugu${uzak ? ' is-uzak' : ''}${C.bagimsiz ? ' is-bagimsiz' : ''}`;
-  cubuk.innerHTML = `<i class="fas ${simge}" aria-hidden="true"></i><span>${yazi}</span><i class="fas fa-chevron-right calma-cihaz-ok" aria-hidden="true"></i>`;
+  tus.hidden = !(currentUser && C.hazir && ((C.cihazlar || []).length > 1 || uzak || C.bagimsiz));
+  tus.classList.toggle('is-uzak', uzak);
+  tus.title = uzak ? `${C.aktifCihazAdi()} üzerinde çalıyor` : 'Cihazlar';
+  tus.setAttribute('aria-label', tus.title);
 }
 
 function calmaCihazPaneliAc() {
@@ -26687,6 +26675,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       </div>
       <div class="gplayer-controls">
         ${currentUser && !inListeningRoom ? '<button class="gplayer-mode-btn" id="gp-listen-together" title="Ortak dinleyiş başlat"><i class="fas fa-tower-broadcast"></i></button>' : ''}
+        ${currentUser && !inListeningRoom ? '<button class="gplayer-mode-btn" id="gp-cihaz" type="button" title="Cihazlar" aria-label="Cihazlar" hidden><i class="fas fa-display"></i></button>' : ''}
         ${!inListeningRoom ? `<button class="${autoShuffleActive}" id="gp-auto-shuffle" type="button" title="${autoShuffleTitle}" aria-label="${autoShuffleTitle}" aria-pressed="${playerAutoShuffle ? 'true' : 'false'}"><i class="fas fa-${playerAutoShuffle ? 'shuffle' : 'list-ol'}"></i><span class="gplayer-mode-label">${playerAutoShuffle ? 'Karışık' : 'Sıralı'}</span></button>` : ''}
         <button class="gplayer-btn" id="gp-prev" type="button" title="Önceki şarkı" ${canControlListeningRoom ? '' : 'disabled'}><i class="fas fa-step-backward"></i></button>
         <button class="gplayer-btn gplayer-play" id="gp-play" type="button" title="${(listeningRoom ? currentListeningTrack()?.state !== 'playing' : options.autoplay === false) ? 'Devam et' : 'Duraklat'}" ${canControlListeningRoom ? '' : 'disabled'}><i class="fas fa-${(listeningRoom ? currentListeningTrack()?.state !== 'playing' : options.autoplay === false) ? 'play' : 'pause'}"></i></button>
@@ -26931,6 +26920,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   });
 
   // Otomatik karışık çalma tercihi yenilemeler arasında saklanır.
+  document.getElementById('gp-cihaz')?.addEventListener('click', () => calmaCihazPaneliAc());
   document.getElementById('gp-auto-shuffle')?.addEventListener('click', event => {
     playerAutoShuffle = !playerAutoShuffle;
     localStorage.setItem(MUSIC_AUTO_SHUFFLE_KEY, playerAutoShuffle ? '1' : '0');
