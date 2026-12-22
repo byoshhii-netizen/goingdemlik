@@ -82,6 +82,14 @@
 
   // ---------- Mikrofon ----------
   async function getMic() {
+    // Kullanici daha once bir mikrofon sectiyse aramaya onunla baslanir.
+    let secili = '';
+    try { secili = localStorage.getItem('cigcig_call_input') || ''; } catch { /* yoksay */ }
+    if (secili) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: secili } } });
+      } catch { /* cihaz takili degilse varsayilana dus */ }
+    }
     if (window.CigCigVoice?.acquireMicrophone) return window.CigCigVoice.acquireMicrophone();
     return navigator.mediaDevices.getUserMedia({ audio: true });
   }
@@ -550,8 +558,10 @@
       participantInfo: new Map(),
       muted: false,
       speaker: false,
-      sinkId: '',
+      sinkId: (() => { try { return localStorage.getItem('cigcig_call_output') || ''; } catch { return ''; } })(),
       canPickSpeaker: typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype,
+      // Onceki aramada secilen cihazlar hatirlanir.
+      girisId: (() => { try { return localStorage.getItem('cigcig_call_input') || ''; } catch { return ''; } })(),
       connectedAt: null,
       minimized: false,
       timer: 0
@@ -756,12 +766,19 @@
     if (!call) return false;
     if (!call.canPickSpeaker) return false;
     call.sinkId = deviceId || 'default';
-    let oldu = false;
-    for (const peer of call.peers.values()) {
-      if (peer.audio?.setSinkId) { await peer.audio.setSinkId(call.sinkId).then(() => { oldu = true; }).catch(() => {}); }
-    }
+    // Tercihi her halukarda sakla: sonradan baglanan eslerin ses ogesine de
+    // uygulanir (peer olusturulurken call.sinkId okunuyor).
     try { localStorage.setItem('cigcig_call_output', deviceId || ''); } catch { /* yoksay */ }
-    return oldu;
+    let hata = false, uygulanan = 0;
+    for (const peer of call.peers.values()) {
+      if (!peer.audio?.setSinkId) continue;
+      try { await peer.audio.setSinkId(call.sinkId); uygulanan++; }
+      catch { hata = true; }
+    }
+    // Henuz karsi taraf baglanmadiysa uygulanacak ses ogesi yoktur; bu bir
+    // hata degil, secim kaydedildi ve baglanir baglanmaz gecerli olacak.
+    if (!call.peers.size) return true;
+    return uygulanan > 0 && !hata;
   }
 
   async function renderDeviceSheet() {

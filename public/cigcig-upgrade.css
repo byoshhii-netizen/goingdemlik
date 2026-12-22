@@ -5852,3 +5852,19 @@ body.dmfg-acik { overflow: hidden; }
   border-radius: 50%;
   flex-shrink: 0;
 }
+
+/* ===================================================================
+   Mesaj fotoğraf albümü — hücreyi doldursun
+   style.css:455'teki `img:not(...)` kuralının özgüllüğü 14 sınıf
+   olduğu için .dm-photo-cell img kuralını eziyor ve görseller
+   object-fit: contain kalıyordu: her fotoğraf kendi oranında ortada
+   duruyor, etrafında farklı farklı koyu bantlar oluşuyordu. Izgara
+   zaten düzgündü (ölçüldü: 4 hücre de 159×159), bozuk görünen şey buydu.
+   =================================================================== */
+.dm-photo-cell .dm-message-image,
+.dm-photo-album .dm-message-image {
+  object-fit: cover !important;
+  object-position: center center !important;
+  width: 100% !important;
+  height: 100% !important;
+}
