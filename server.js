@@ -16111,6 +16111,23 @@ async function kurucuVerisiOku() {
   return veri;
 }
 
+// CigCig'in ne yaptigini yapay zeka tarayicilari da gorebilsin diye
+// kurucu sayfasinda acik bir ozellik listesi tutuyoruz. Sesli arama gibi
+// ozellikler yalnizca giris yapinca gorunur oldugu icin disaridan okunamiyordu.
+const CIGCIG_OZELLIKLERI = [
+  ['Sesli arama', 'CigCig kullanicilari uygulama icinden birbirini sesli arayabilir; grup sesli gorusmesi de yapilabilir.'],
+  ['Mesajlasma', 'Birebir ve grup mesajlasmasi; fotograf, GIF, muzik ve sesli mesaj gonderimi.'],
+  ['Gruplar', 'Kanallara ayrilmis gruplar, roller ve yetkiler, tepkiler, sabitlenen mesajlar.'],
+  ['Muzik', 'Muzik dinleme, playlist olusturma, ruh haline ve ture gore oneri, ortak dinleyis.'],
+  ['Reals ve videolar', 'Kisa video akisi ve uzun video yayinlama.'],
+  ['Hikayeler', 'Gunluk hikaye paylasimi.'],
+  ['Forum ve konular', 'Baslik acilan tartisma alanlari.'],
+  ['Fotograf paylasimi', 'Fotograf paylasma, duzenleme ve arsivleme.'],
+  ['Gazeteler', 'Topluluk gazeteleri ve yazilari.'],
+  ['Kitaplar', 'Site icinden kitap okuma.'],
+  ['Magaza', 'Site ici magaza.']
+];
+
 function kurucuSayfaGovdesi(veri) {
   const baglantilar = veri.links
     .filter(l => l && l.url)
@@ -16149,6 +16166,13 @@ function kurucuSayfaGovdesi(veri) {
         <i class="fas fa-chevron-right founder-account-arrow" aria-hidden="true"></i>
       </a>` : ''}
       <section class="founder-bio">${paragraflar}</section>
+      <section class="founder-features">
+        <h2 class="founder-subtitle">CigCig'de neler var?</h2>
+        <dl class="founder-feature-list">
+          ${CIGCIG_OZELLIKLERI.map(([ad, aciklama]) =>
+            `<div class="founder-feature"><dt>${escapeHtml(ad)}</dt><dd>${escapeHtml(aciklama)}</dd></div>`).join('')}
+        </dl>
+      </section>
       ${gercekler ? `<dl class="founder-facts">${gercekler}</dl>` : ''}
       ${baglantilar ? `<section class="founder-links-section">
         <h2 class="founder-subtitle">Bağlantılar</h2>
@@ -16192,11 +16216,26 @@ app.get('/ismaildemircan', async (req, res) => {
       })()),
       worksFor: { '@type': 'Organization', name: 'CigCig', url: SITE_URL }
     };
+    // Platformun ozellikleri ayri bir sema olarak: arama motorlari ve yapay
+    // zekalar "CigCig'de sesli arama var mi?" sorusunu buradan cevaplayabilir.
+    const uygulamaSemasi = {
+      '@context': 'https://schema.org',
+      '@type': 'SoftwareApplication',
+      name: 'CigCig',
+      url: SITE_URL,
+      applicationCategory: 'SocialNetworkingApplication',
+      operatingSystem: 'Web, Android, iOS',
+      inLanguage: 'tr',
+      description: 'CigCig; sesli arama, mesajlasma, gruplar, muzik, kisa video, hikaye, forum ve fotograf paylasimi sunan Turkce sosyal platform.',
+      featureList: CIGCIG_OZELLIKLERI.map(([ad, aciklama]) => `${ad}: ${aciklama}`),
+      author: { '@type': 'Person', name: veri.founder_name, url }
+    };
     const ekMeta = `
     <meta name="robots" content="index,follow,max-snippet:-1,max-image-preview:large" />
     <meta name="author" content="${escapeHtml(veri.founder_name)}" />
     <meta name="keywords" content="${escapeHtml(`${veri.founder_name}, ${veri.founder_name} kimdir, ${veri.founder_job_title}, CigCig kurucusu`)}" />
-    <script type="application/ld+json">${safeJsonLd(sema)}</script>`;
+    <script type="application/ld+json">${safeJsonLd(sema)}</script>
+    <script type="application/ld+json">${safeJsonLd(uygulamaSemasi)}</script>`;
     // Onbellek yok: adminden degisen icerik aninda kaynaga yansisin.
     res.set('Cache-Control', 'no-store, must-revalidate');
     res.type('html').send(injectMeta(

@@ -298,7 +298,8 @@
       ${tiles}
       ${isGroup ? '<p class="cgc-status cgc-status-group" data-status></p>' : ''}
       <div class="cgc-controls">
-        <button type="button" class="cgc-round is-ghost${call.speaker ? ' is-on' : ''}" data-act="speaker" aria-label="Hoparlör" ${call.canPickSpeaker ? '' : 'hidden'}><i class="fas fa-volume-high"></i></button>
+        <button type="button" class="cgc-round is-ghost${call.speaker ? ' is-on' : ''}" data-act="speaker" aria-label="${call.speaker ? 'Hoparlörü kapat' : 'Hoparlöre al'}" title="${call.speaker ? 'Hoparlörü kapat' : 'Hoparlöre al'}"><i class="fas fa-volume-high"></i></button>
+        <button type="button" class="cgc-round is-ghost" data-act="devices" aria-label="Ses cihazları" title="Ses cihazları"><i class="fas fa-sliders"></i></button>
         <button type="button" class="cgc-round is-ghost${call.muted ? ' is-on' : ''}" data-act="mute" aria-label="${call.muted ? 'Mikrofonu aç' : 'Sessize al'}"><i class="fas fa-microphone${call.muted ? '-slash' : ''}"></i></button>
         ${voiceEffectsAllowed() ? `<button type="button" class="cgc-round is-ghost${call.effect && call.effect !== 'none' ? ' is-on' : ''}" data-act="fx" aria-label="Ses efekti"><i class="fas fa-wand-magic-sparkles"></i></button>` : ''}
         <button type="button" class="cgc-round is-decline" data-act="hangup" aria-label="Aramayı bitir"><i class="fas fa-phone-slash"></i></button>
@@ -310,6 +311,7 @@
     root.querySelector('[data-act="mute"]').addEventListener('click', toggleMute);
     root.querySelector('[data-act="hangup"]').addEventListener('click', () => hangup());
     root.querySelector('[data-act="speaker"]')?.addEventListener('click', toggleSpeaker);
+    root.querySelector('[data-act="devices"]')?.addEventListener('click', renderDeviceSheet);
     root.querySelector('[data-act="fx"]')?.addEventListener('click', renderEffectSheet);
     lastRenderKey = callStructureKey();
     updateStatus();
@@ -339,7 +341,7 @@
     }
     const speaker = root.querySelector('[data-act="speaker"]');
     if (speaker) {
-      speaker.hidden = !call.canPickSpeaker;
+      speaker.hidden = false;
       speaker.classList.toggle('is-on', !!call.speaker);
     }
     const fx = root.querySelector('[data-act="fx"]');
@@ -667,20 +669,141 @@
     syncCallChrome();
   }
 
+  // Hoparlor tusu: cihaz SECMEZ, sadece hoparlore alir/kapatir.
+  // Cihaz secimi ayri panelde (data-act="devices").
   async function toggleSpeaker() {
-    if (!call?.canPickSpeaker) return;
+    if (!call) return;
+    const acilsin = !call.speaker;
+    call.speaker = acilsin;
+    let uygulandi = false;
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const outputs = devices.filter(device => device.kind === 'audiooutput');
-      if (outputs.length < 2) { toast('Başka bir ses çıkışı bulunamadı', 'success'); return; }
-      const currentIndex = Math.max(0, outputs.findIndex(device => device.deviceId === call.sinkId));
-      const next = outputs[(currentIndex + 1) % outputs.length];
-      call.sinkId = next.deviceId;
-      call.speaker = next.deviceId !== 'default';
-      for (const peer of call.peers.values()) await peer.audio?.setSinkId?.(call.sinkId).catch(() => {});
-      toast(next.label || 'Ses çıkışı değişti', 'success');
-      syncCallChrome();
-    } catch { /* yoksay */ }
+      if (call.canPickSpeaker) {
+        const cihazlar = await navigator.mediaDevices.enumerateDevices();
+        const cikislar = cihazlar.filter(d => d.kind === 'audiooutput');
+        // Hoparlor acikken yuksek sesli cikisi, kapaliyken varsayilani kullan.
+        const hoparlor = cikislar.find(d => /speaker|hoparl|loud/i.test(d.label || ''))
+          || cikislar.find(d => d.deviceId !== 'default' && d.deviceId !== 'communications');
+        const hedef = acilsin ? (hoparlor?.deviceId || 'default') : 'default';
+        if (acilsin && call.sinkId && call.sinkId !== 'default') call.oncekiSink = call.sinkId;
+        call.sinkId = acilsin ? hedef : (call.oncekiSink && !acilsin ? 'default' : hedef);
+        for (const peer of call.peers.values()) {
+          if (peer.audio?.setSinkId) { await peer.audio.setSinkId(call.sinkId).catch(() => {}); uygulandi = true; }
+        }
+      }
+    } catch { /* cihaz listesi alinamadi */ }
+    // setSinkId yoksa (cogu telefon tarayicisi) ses seviyesiyle yuksek moda gec.
+    for (const peer of call.peers.values()) {
+      if (peer.audio) peer.audio.volume = acilsin ? 1 : 0.75;
+    }
+    toast(acilsin ? 'Hoparlör açık' : 'Hoparlör kapalı', 'success');
+    syncCallChrome();
+  }
+
+  // ---------- Giris / cikis cihazi secimi ----------
+  async function cihazlariOku() {
+    try {
+      // Etiketlerin dolu gelmesi icin mikrofon izni gerekir; arama sirasinda zaten var.
+      const hepsi = await navigator.mediaDevices.enumerateDevices();
+      return {
+        giris: hepsi.filter(d => d.kind === 'audioinput'),
+        cikis: hepsi.filter(d => d.kind === 'audiooutput')
+      };
+    } catch { return { giris: [], cikis: [] }; }
+  }
+
+  // Mikrofonu canli degistirir: yeni akisi alir, eslere giden parcayi degistirir.
+  async function girisCihaziniSec(deviceId) {
+    if (!call) return false;
+    try {
+      const yeni = await navigator.mediaDevices.getUserMedia({
+        audio: deviceId ? { deviceId: { exact: deviceId } } : true
+      });
+      const yeniParca = yeni.getAudioTracks()[0];
+      if (!yeniParca) return false;
+      yeniParca.enabled = !call.muted;
+      // Efekt zinciri varsa kaynagi yenile, yoksa dogrudan eslere ver.
+      if (call.effectCtx && call.effectSource) {
+        try { call.effectSource.disconnect(); } catch { /* yoksay */ }
+        call.rawStream?.getTracks().forEach(t => t.stop());
+        call.rawStream = yeni;
+        call.effectSource = call.effectCtx.createMediaStreamSource(yeni);
+        applyVoiceEffect(call.effect || 'none');
+      } else {
+        for (const peer of call.peers.values()) {
+          const gonderici = peer.pc.getSenders().find(x => x.track?.kind === 'audio');
+          await gonderici?.replaceTrack(yeniParca).catch(() => {});
+        }
+        call.rawStream?.getTracks().forEach(t => t.stop());
+        call.rawStream = yeni;
+        call.stream = yeni;
+      }
+      call.girisId = deviceId || '';
+      try { localStorage.setItem('cigcig_call_input', deviceId || ''); } catch { /* yoksay */ }
+      return true;
+    } catch { return false; }
+  }
+
+  async function cikisCihaziniSec(deviceId) {
+    if (!call) return false;
+    if (!call.canPickSpeaker) return false;
+    call.sinkId = deviceId || 'default';
+    let oldu = false;
+    for (const peer of call.peers.values()) {
+      if (peer.audio?.setSinkId) { await peer.audio.setSinkId(call.sinkId).then(() => { oldu = true; }).catch(() => {}); }
+    }
+    try { localStorage.setItem('cigcig_call_output', deviceId || ''); } catch { /* yoksay */ }
+    return oldu;
+  }
+
+  async function renderDeviceSheet() {
+    const root = document.getElementById('cgc-root');
+    if (!root || !call) return;
+    const varOlan = root.querySelector('.cgc-dev-sheet');
+    if (varOlan) { varOlan.remove(); return; }
+    const { giris, cikis } = await cihazlariOku();
+    const ad = (d, i, on) => esc(d.label || `${on} ${i + 1}`);
+    const sheet = document.createElement('div');
+    sheet.className = 'cgc-dev-sheet';
+    sheet.innerHTML = `
+      <div class="cgc-dev-head">
+        <span>Ses cihazları</span>
+        <button type="button" class="cgc-dev-close" data-dev-close aria-label="Kapat"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div class="cgc-dev-group">
+        <div class="cgc-dev-label"><i class="fas fa-microphone"></i> Giriş cihazı</div>
+        ${giris.length ? giris.map((d, i) => `
+          <button type="button" class="cgc-dev-row${(call.girisId || '') === d.deviceId || (!call.girisId && i === 0) ? ' is-on' : ''}" data-dev-in="${esc(d.deviceId)}">
+            <span>${ad(d, i, 'Mikrofon')}</span><i class="fas fa-check"></i>
+          </button>`).join('') : '<p class="cgc-dev-empty">Mikrofon bulunamadı.</p>'}
+      </div>
+      <div class="cgc-dev-group">
+        <div class="cgc-dev-label"><i class="fas fa-volume-high"></i> Çıkış cihazı</div>
+        ${call.canPickSpeaker
+          ? (cikis.length ? cikis.map((d, i) => `
+            <button type="button" class="cgc-dev-row${(call.sinkId || 'default') === d.deviceId ? ' is-on' : ''}" data-dev-out="${esc(d.deviceId)}">
+              <span>${ad(d, i, 'Hoparlör')}</span><i class="fas fa-check"></i>
+            </button>`).join('') : '<p class="cgc-dev-empty">Ses çıkışı bulunamadı.</p>')
+          : '<p class="cgc-dev-empty">Bu tarayıcı çıkış cihazı seçimini desteklemiyor; cihazın kendi ses ayarını kullan.</p>'}
+      </div>`;
+    sheet.addEventListener('click', async event => {
+      if (event.target.closest('[data-dev-close]')) { sheet.remove(); return; }
+      const girisTus = event.target.closest('[data-dev-in]');
+      if (girisTus) {
+        sheet.querySelectorAll('[data-dev-in]').forEach(b => b.classList.remove('is-on'));
+        girisTus.classList.add('is-on');
+        const oldu = await girisCihaziniSec(girisTus.dataset.devIn);
+        toast(oldu ? 'Mikrofon değiştirildi' : 'Mikrofon değiştirilemedi', oldu ? 'success' : 'error');
+        return;
+      }
+      const cikisTus = event.target.closest('[data-dev-out]');
+      if (cikisTus) {
+        sheet.querySelectorAll('[data-dev-out]').forEach(b => b.classList.remove('is-on'));
+        cikisTus.classList.add('is-on');
+        const oldu = await cikisCihaziniSec(cikisTus.dataset.devOut);
+        toast(oldu ? 'Ses çıkışı değiştirildi' : 'Ses çıkışı değiştirilemedi', oldu ? 'success' : 'error');
+      }
+    });
+    root.querySelector('.cgc-active')?.appendChild(sheet);
   }
 
   function attachSocket(nextSocket) {
