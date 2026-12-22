@@ -359,6 +359,15 @@ function applyDefaultAvatar(url) {
   root.classList.toggle('has-default-avatar', Boolean(defaultAvatarUrl));
   if (defaultAvatarUrl) root.style.setProperty('--default-avatar-image', `url(${JSON.stringify(defaultAvatarUrl)})`);
   else root.style.removeProperty('--default-avatar-image');
+  // Alt menudeki profil yuvarlagi bir <img>, CSS degiskeninden beslenmiyor.
+  // Ayarlar navigasyon cizildikten sonra gelirse eski yedek gorselde takili
+  // kalmasin diye burada tazelenir.
+  const altAvatar = document.getElementById('mbb-avatar');
+  if (altAvatar && defaultAvatarUrl && !hasUsableAvatar(currentUser)
+      && altAvatar.getAttribute('src') !== defaultAvatarUrl
+      && !altAvatar.classList.contains('avatar-fallback-logo')) {
+    altAvatar.src = defaultAvatarUrl;
+  }
 }
 
 function applyDefaultAvatarSize(value) {
@@ -390,6 +399,12 @@ document.addEventListener('click', event => {
   if (!(event.target instanceof Element) || !defaultAvatarUrl) return;
   const placeholder = event.target.closest('.avatar-placeholder, .profile-avatar-placeholder');
   if (!placeholder) return;
+  // Profil fotografi olmayan avatarlar da normal avatarlar gibi davranmali.
+  // Bu dinleyici eskiden HER tiklamayi kacirip resim goruntuleyici aciyordu;
+  // bu yuzden profilsiz birine tiklayinca profiline gidilemiyordu.
+  // Tiklanan yer bir baglanti, dugme ya da kendi davranisi olan bir avatar
+  // kutusuysa karisma; isini yapsin.
+  if (placeholder.closest('a, button, label, .profile-avatar-wrap, .story-user, .dm-chat-avatar-link, .dm-msg-avatar-link')) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   showDmImageViewer([defaultAvatarUrl]);
@@ -4633,7 +4648,12 @@ function updateNavUI() {
       const avatar = $('#mbb-avatar');
       if (avatar) {
         const hasAvatar = hasUsableAvatar(currentUser);
-        avatar.src = hasAvatar ? currentUser.avatar : 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"%3E%3Ccircle cx="32" cy="32" r="32" fill="%23353535"/%3E%3Ccircle cx="32" cy="23" r="11" fill="%23909090"/%3E%3Cpath d="M14 51c1-11 8-17 18-17s17 6 18 17" fill="%23909090"/%3E%3C/svg%3E';
+        // Profil fotografi yoksa yonetimden secilen varsayilan gorsel kullanilir.
+        // Eskiden burada gomulu gri bir SVG ikon vardi; sitenin geri kalaniyla
+        // ayni gorsel cikmiyordu.
+        const yedekAvatar = defaultAvatarUrl
+          || 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"%3E%3Ccircle cx="32" cy="32" r="32" fill="%23353535"/%3E%3Ccircle cx="32" cy="23" r="11" fill="%23909090"/%3E%3Cpath d="M14 51c1-11 8-17 18-17s17 6 18 17" fill="%23909090"/%3E%3C/svg%3E';
+        avatar.src = hasAvatar ? currentUser.avatar : yedekAvatar;
         avatar.classList.toggle('avatar-fallback-logo', false);
         avatar.style.display = 'block';
       }
@@ -15589,7 +15609,7 @@ async function renderListeningHistory() {
       <div class="listen-history-dates">
         <label>Başlangıç<input type="date" id="listen-from" value="${escHtml(state.from)}" /></label>
         <label>Bitiş<input type="date" id="listen-to" value="${escHtml(state.to)}" /></label>
-        <button type="button" class="btn btn-ghost btn-sm" id="listen-clear"><i class="fas fa-rotate-left"></i> Temizle</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="listen-clear"><i class="fas fa-rotate-left"></i> Filtreleri temizle</button>
       </div>
       <div class="listen-history-months">
         ${LISTEN_MONTHS.map((name, index) => `<button type="button" class="listen-month${state.month === index + 1 ? ' is-active' : ''}" data-month="${index + 1}">${name}</button>`).join('')}
@@ -15687,7 +15707,11 @@ async function renderListeningHistory() {
       draw();
     });
   });
-  document.getElementById('listen-clear')?.addEventListener('click', () => {
+  document.getElementById('listen-clear')?.addEventListener('click', async () => {
+    const suzgecVar = state.q || state.month || state.from || state.to;
+    if (!suzgecVar) { toast('Zaten bir süzgeç yok.'); return; }
+    // Hemen temizleme: once onay al.
+    if (!await CigCigDialogs.confirm('Arama ve tarih süzgeçleri temizlensin mi? Dinleme geçmişin silinmez.')) return;
     state.q = ''; state.month = 0; state.from = ''; state.to = ''; state.offset = 0;
     box.innerHTML = shell();
     renderListeningHistory();
@@ -26069,7 +26093,11 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   };
   bindMusicPlaybackPersistence(audio);
   if (options.countPlay !== false && slug) {
-    fetch('/api/songs/' + slug + '/play', { method: 'POST' }).catch(() => {});
+    // DIKKAT: burada duz fetch kullanilamaz. optionalAuth yalnizca
+    // Authorization basligini okuyor (cerez yedegi yok); baslik gitmeyince
+    // sunucu istegi misafir sayiyor ve user_song_plays'e satir yazmiyordu.
+    // Dinleme gecmisinin bos gorunmesinin sebebi buydu.
+    api('/songs/' + encodeURIComponent(slug) + '/play', { method: 'POST' }).catch(() => {});
     reportPlaylistSongPlay(song);
   }
   // Sure bilinmiyorsa tarayici ogrenince bir kez bildirilir.
