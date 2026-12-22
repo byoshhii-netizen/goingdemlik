@@ -5339,3 +5339,59 @@ img[class*="avatar"] {
   color: var(--accent-red2);
   background: rgba(var(--accent-rgb),.2);
 }
+
+/* ===================================================================
+   "Şimdi çalıyor" tam ekran oynatıcı — ölçülmüş üç hata
+   =================================================================== */
+
+/* 1) Kapak görünmüyordu. cigcig-pro.css'teki
+      .gpn-sleeve-ph { display: grid } kuralı, tarayıcının
+      [hidden] { display: none } kuralını eziyordu. Bu yüzden JS
+      ph.hidden = true yapsa bile yer tutucu kapağın ÜSTÜNDE kalıyordu
+      (z-index: 2). Ölçüm: hidden=true iken display hâlâ "grid". */
+#gp-now .gpn-sleeve-ph[hidden],
+#gp-now .gpn-sleeve[hidden] { display: none !important; }
+
+/* 2) Oynat tuşu görünmüyordu. .gpn-controls button { background: none }
+      seçicisi (0,1,1) .gpn-play { background: #fff } kuralından (0,1,0)
+      daha güçlü olduğu için beyaz daire kayboluyor, geriye
+      color:#111 !important kalıyordu: koyu zeminde koyu simge. */
+#gp-now .gpn-controls button.gpn-play {
+  background: #fff;
+  color: #111;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .45);
+}
+#gp-now .gpn-controls button.gpn-play:hover { background: #f0f0f0; }
+
+/* 3) Yan tuşlar (karışık / tekrar) sabit soluk renkteydi ve açık
+      olduklarında hiçbir fark göstermiyorlardı. */
+#gp-now .gpn-controls button.gpn-side {
+  color: rgba(255, 255, 255, .62) !important;
+  border-radius: 50%;
+  width: 44px;
+  height: 44px;
+  position: relative;
+  transition: color .18s ease, background .18s ease;
+}
+#gp-now .gpn-controls button.gpn-side:hover {
+  color: #fff !important;
+  background: rgba(255, 255, 255, .1);
+}
+#gp-now .gpn-controls button.gpn-side.is-on {
+  color: var(--accent-red2, #ff4d6d) !important;
+  background: rgba(255, 77, 109, .14);
+}
+/* Açık olduğunu tek bakışta gösteren nokta */
+#gp-now .gpn-controls button.gpn-side.is-on::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+/* İleri/geri tuşları tam beyaz kalsın, yan tuşlarla karışmasın */
+#gp-now .gpn-controls button.gpn-skip { color: #fff; }

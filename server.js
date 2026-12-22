@@ -13838,6 +13838,73 @@ function parseLrcToSegments(lrc) {
     text: line.text
   })).filter(segment => segment.end > segment.start);
 }
+// "Bana gore" sekmesi: kullanicinin kendi dinleme gecmisi ile muzik
+// algoritmasini (ruh hali / tur / duygu / sanatci) tek bir siralamada birlestirir.
+// Boylece hem cok dinledikleri hem de zevkine uyan yeni sarkilar ayni listede gelir.
+// NOT: Bu rota '/api/songs/:slug' ten ONCE tanimlanmali, yoksa "for-me" slug sanilir.
+app.get('/api/songs/for-me', authMiddleware, async (req, res) => {
+  try {
+    const istenen = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(istenen) ? Math.min(Math.max(istenen, 1), 100) : 100;
+    const a = await muzikAgirliklariOku();
+    // Algoritma kapaliysa nesnel populerlige don.
+    const gecmisAgirlik = a.enabled ? 30 : 0;
+    const popAgirlik = a.enabled ? 8 : 100;
+
+    const { rows } = await query(
+      `WITH gecmis AS (
+         SELECT p.song_id, COUNT(*)::real AS calma,
+                SUM(EXP(-EXTRACT(EPOCH FROM (NOW()-p.played_at))/5184000.0))::real AS taze
+         FROM user_song_plays p
+         WHERE p.user_id=$1 AND p.played_at >= NOW() - INTERVAL '365 days'
+         GROUP BY p.song_id
+       ),
+       ruh AS (SELECT t.mood AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id GROUP BY t.mood),
+       tur AS (SELECT t.genre AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id GROUP BY t.genre),
+       snt AS (SELECT lower(s.artist_name) AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN songs s ON s.id=g.song_id GROUP BY lower(s.artist_name)),
+       duygu AS (
+         SELECT SUM(t.energy*g.taze)/NULLIF(SUM(g.taze),0) AS enerji,
+                SUM(t.valence*g.taze)/NULLIF(SUM(g.taze),0) AS keyif
+         FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id
+       ),
+       ust AS (
+         SELECT GREATEST(COALESCE((SELECT MAX(puan) FROM ruh),0),0.0001) AS ruh_ust,
+                GREATEST(COALESCE((SELECT MAX(puan) FROM tur),0),0.0001) AS tur_ust,
+                GREATEST(COALESCE((SELECT MAX(puan) FROM snt),0),0.0001) AS snt_ust,
+                GREATEST(COALESCE((SELECT MAX(taze) FROM gecmis),0),0.0001) AS gec_ust,
+                GREATEST(COALESCE((SELECT MAX(play_count) FROM songs WHERE status='active'),0),1)::real AS pop_ust
+       )
+       SELECT s.id, s.title, s.artist_name, s.distributor, s.genre, s.cover_url, s.audio_url,
+              s.source, s.youtube_id, s.remastered_audio_url, s.play_count, s.slug,
+              s.song_type, s.published_at, s.share_reason,
+              u.username AS uploader, u.avatar AS uploader_avatar,
+              COALESCE(g.calma,0)::int AS my_plays,
+              (   $2 * COALESCE(r.puan,0)/ust.ruh_ust
+                + $3 * COALESCE(tr.puan,0)/ust.tur_ust
+                + $4 * (1 - LEAST(1,(ABS(COALESCE(t.energy,0.5)-COALESCE(d.enerji,0.5))+ABS(COALESCE(t.valence,0.5)-COALESCE(d.keyif,0.5)))/2))
+                + $5 * COALESCE(sn.puan,0)/ust.snt_ust
+                + $6 * COALESCE(g.taze,0)/ust.gec_ust
+                + $7 * (s.play_count::real/ust.pop_ust)
+              )::real AS for_me_score
+       FROM songs s
+       JOIN users u ON s.uploader_id=u.id AND COALESCE(u.is_deleted,0)=0
+       LEFT JOIN song_traits t ON t.song_id=s.id
+       LEFT JOIN gecmis g ON g.song_id=s.id
+       LEFT JOIN ruh r ON r.ad=t.mood
+       LEFT JOIN tur tr ON tr.ad=t.genre
+       LEFT JOIN snt sn ON sn.ad=lower(s.artist_name)
+       CROSS JOIN duygu d CROSS JOIN ust
+       WHERE s.status='active'
+         AND (s.song_type <> 'other' OR COALESCE((SELECT value FROM settings WHERE key='other_songs_enabled'), '1') <> '0')
+         AND NOT EXISTS (SELECT 1 FROM user_content_archive ar WHERE ar.content_type='song' AND ar.content_id=s.id::text)
+       ORDER BY for_me_score DESC, s.play_count DESC, s.id ASC
+       LIMIT $8`,
+      [req.user.id, a.mood, a.tur, a.duygu, a.sanatci, gecmisAgirlik, popAgirlik, limit]
+    );
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/songs/:slug/auto-lyrics', optionalAuth, async (req, res) => {
   const { rows } = await query("SELECT title, artist_name, lyrics, lyrics_timed FROM songs WHERE slug=$1 AND status='active'", [req.params.slug]);
   const song = rows[0];
@@ -13927,17 +13994,17 @@ const MUZIK_MOOD_SOZLUGU = {
   nostaljik: { kelimeler:['eski','hatıra','çocukluk','yıllar','geçmiş','anılar','memory','remember','nostalgia'], enerji:0.35, valans:0.45 }
 };
 const MUZIK_TUR_ESLEME = [
-  ['rock',['rock','metal','punk','grunge','alternatif']],
-  ['pop',['pop','synthpop','electropop']],
-  ['rap',['rap','hip hop','hiphop','trap','drill']],
-  ['elektronik',['elektronik','electronic','edm','house','techno','trance','dubstep']],
-  ['arabesk',['arabesk','fantezi']],
-  ['halk',['türkü','halk','folk','bağlama','ozan']],
-  ['klasik',['klasik','classical','orkestra','orchestra','senfoni','piyano','piano','enstrümantal','instrumental']],
-  ['jazz',['jazz','caz','blues','soul','funk']],
-  ['marş',['marş','anthem','askeri','military']],
-  ['sanat',['sanat müziği','tsm','fasıl']],
-  ['slow',['slow','ballad','balad','akustik','acoustic']]
+  ['rock',['rock','metal','punk','grunge','alternatif','sabaton','psychedelic','fuzz','anatolian rock','cem karaca','moğollar']],
+  ['pop',['pop','synthpop','electropop','tarkan','sezen aksu','doja cat','ace of base','tame impala','vevo']],
+  ['rap',['rap','hip hop','hiphop','trap','drill','uzi','mero','ceza','sagopa','motive','no.1','gng']],
+  ['elektronik',['elektronik','electronic','edm','house','techno','trance','dubstep','jumpstyle','slowed','remix','synthwave','gothwave','molchat']],
+  ['arabesk',['arabesk','fantezi','orhan gencebay','müslüm','ferdi tayfur']],
+  ['halk',['türkü','halk','folk','bağlama','ozan','neşet ertaş','musa eroğlu','selda bağcan','dombra','bozlak','hasan mutlucan','zeybek','uzun hava','mutlucan','anadolu']],
+  ['marş',['marş','anthem','askeri','military','hymn','march','ordu','asker','panzerlied','katyusha','katyuşa','erika','ussr','soviet','sovyet','harbiye','mehter','milli','bando','mızıka','armoni','bella ciao','partizan','polyushka','internationale']],
+  ['klasik',['klasik','classical','orkestra','orchestra','senfoni','symphony','filarmoni','philharmonic','piyano','piano','enstrümantal','instrumental','nocturne','requiem','suite','waltz','vals','sonata','concerto','konçerto','opera','chopin','mozart','beethoven','bach','wagner','bizet','schubert','grieg','satie','shostakovich','tchaikovsky','vivaldi','debussy','liszt','brahms','handel','gnossienne','medley','hans zimmer','soundtrack','ost','score','theme']],
+  ['jazz',['jazz','caz','blues','soul','funk','swing','bossa']],
+  ['sanat',['sanat müziği','tsm','fasıl','şarkı müziği','osmanlı','saray musikisi','incesaz','müzeyyen','nesrin sipahi','kamuran akkor']],
+  ['slow',['slow','ballad','balad','akustik','acoustic','yavaş']]
 ];
 const MUZIK_TUR_MOOD_EGILIMI = {
   'marş': 'epik', 'arabesk': 'huzunlu', 'klasik': 'sakin',
@@ -13953,18 +14020,59 @@ function muzikMetinVaryantlari(metin) {
 }
 // Kelime siniriyla arama. Duz alt dize aramasi "parti" kelimesini
 // "partizan" icinde bulup sarkiyi yanlis sinifliyordu.
+// Turkce ek toleransli kelime eslesmesi.
+// "marş" kelimesi "Marşı", "Marşları" icinde de bulunmali; ama "pop" kelimesi
+// "popüler" icinde BULUNMAMALI. Bu yuzden tek sesli harf eki yalnizca 4+ harfli
+// anahtarlara uygulanir ve ekler sabit bir listeden gelir.
+const MUZIK_TR_EKLER = ['lar','ler','sı','si','su','sü','nın','nin','nun','nün','ın','in','un','ün',
+                  'dan','den','tan','ten','da','de','ta','te','la','le','ya','ye','yı','yi','yu','yü'];
+const MUZIK_TR_SESLI = ['ı','i','u','ü','a','e'];
+
+function muzikEkKalibi(kelime) {
+  const kacis = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const ekler = MUZIK_TR_EKLER.map(kacis);
+  // 4+ harfli anahtarlarda tek sesli ek de kabul (marş -> marşı)
+  if (kelime.length >= 4) ekler.push(...MUZIK_TR_SESLI.map(kacis));
+  const ekGrup = `(?:${ekler.join('|')})`;
+  // En fazla iki ek ust uste: marş + lar + ı
+  return `${kacis(kelime)}${ekGrup}?${ekGrup}?`;
+}
+
 function muzikKelimeGecer(metinler, kelime) {
-  const kalip = String(kelime).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${kalip}([^\\p{L}\\p{N}]|$)`, 'u');
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${muzikEkKalibi(String(kelime))}([^\\p{L}\\p{N}]|$)`, 'u');
   return metinler.some(m => re.test(m));
 }
+
+// Alan agirliklari: tur alani > baslik > sanatci.
+// "Sezen Aksu (Royal Philharmonic Orchestra)" sanatci yuzunden klasik
+// sayilmamali; baslik ve tur alani daha belirleyici olmali.
 function muzikTurBelirle(genre, baslik, sanatci) {
-  const metinler = muzikMetinVaryantlari(`${genre || ''} ${baslik || ''} ${sanatci || ''}`);
-  for (const [ad, anahtarlar] of MUZIK_TUR_ESLEME) {
-    if (anahtarlar.some(k => muzikKelimeGecer(metinler, k))) return ad;
+  const alanlar = [
+    [String(genre || ''), 5],
+    [String(baslik || ''), 3],
+    [String(sanatci || ''), 1]
+  ];
+  const puanlar = new Map();
+  for (const [metin, agirlik] of alanlar) {
+    if (!metin.trim()) continue;
+    const varyant = [metin.toLocaleLowerCase('tr-TR'), metin.toLowerCase()];
+    for (const [ad, anahtarlar] of MUZIK_TUR_ESLEME) {
+      let vurus = 0;
+      for (const k of anahtarlar) if (muzikKelimeGecer(varyant, k)) vurus++;
+      if (vurus) puanlar.set(ad, (puanlar.get(ad) || 0) + vurus * agirlik);
+    }
   }
-  return 'diğer';
+  if (!puanlar.size) return 'diğer';
+  // Esitlikte MUZIK_TUR_ESLEME sirasi karar verir; sonuc her zaman ayni.
+  const sira = MUZIK_TUR_ESLEME.map(t => t[0]);
+  let enIyi = null, enPuan = -1;
+  for (const ad of sira) {
+    const p = puanlar.get(ad) || 0;
+    if (p > enPuan) { enPuan = p; enIyi = ad; }
+  }
+  return enPuan > 0 ? enIyi : 'diğer';
 }
+
 function muzikRuhHaliBelirle(baslik, sozler, genre, tur) {
   const metinler = muzikMetinVaryantlari(`${baslik || ''} ${baslik || ''} ${genre || ''} ${String(sozler || '').slice(0, 4000)}`);
   const puanlar = {};

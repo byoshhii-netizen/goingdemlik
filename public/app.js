@@ -24235,9 +24235,9 @@ function musicSortTabsHTML() {
   const active = getMusicSortMode();
   const tabs = [
     { id: 'best', icon: 'fa-ranking-star', label: 'En iyiler' },
-    { id: 'all', icon: 'fa-shuffle', label: 'Tüm müzikler' }
+    { id: 'all', icon: 'fa-shuffle', label: 'Tümü' }
   ];
-  if (currentUser) tabs.push({ id: 'mine', icon: 'fa-heart', label: 'En çok dinlediklerim' });
+  if (currentUser) tabs.push({ id: 'mine', icon: 'fa-wand-magic-sparkles', label: 'Bana göre' });
   return `<div class="music-sort-tabs" id="music-sort-tabs" role="tablist" aria-label="Müzik sıralaması">
       ${tabs.map(tab => `<button type="button" class="music-sort-tab${tab.id === active ? ' is-active' : ''}" data-mode="${tab.id}" role="tab" aria-selected="${tab.id === active}"><i class="fas ${tab.icon}" aria-hidden="true"></i><span>${tab.label}</span></button>`).join('')}
     </div>`;
@@ -24373,12 +24373,12 @@ async function renderMusicList(app) {
     el.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
     try {
       const mode = getMusicSortMode();
-      // En iyiler: toplam dinlenmeye gore kesin siralama. Tum muzikler: sira onemsiz,
-      // nasil olsa karistirilacak. En cok dinlediklerim: once populerleri al, sonra
-      // kullanicinin kendi dinleme sayisina gore basa tasi.
+      // En iyiler: toplam dinlenmeye gore nesnel siralama, herkeste ayni.
+      // Tumu: sira onemsiz, nasil olsa karistirilacak.
+      // Bana gore: sunucudaki oneri ucu siralar (gecmis + ruh hali/tur/sanatci).
       const url = q
         ? `/songs?q=${encodeURIComponent(q)}`
-        : (mode === 'all' ? '/songs' : '/songs?sort=popular');
+        : (mode === 'mine' ? '/songs/for-me' : mode === 'all' ? '/songs' : '/songs?sort=popular');
       const youtubeAllowed = isMusicYouTubeEnabled();
       // Oynatici iframe'ini sarki secilmeden once hazirla. Boylece "oynat"a basildigi
       // anda baslatma komutu dogrudan kullanici hareketi icinde calisir ve tarayici
@@ -24386,26 +24386,26 @@ async function renderMusicList(app) {
       if (youtubeAllowed) prewarmYouTubePlayer();
       songs = filterSongsByMusicSourcePref(await api(url));
       if (!q && mode === 'best') {
-        // Kesin siralama: en cok dinlenen 1, sonraki 2... Rastgelelik yok.
-        songs = [...songs].sort((a, b) => (Number(b.play_count) || 0) - (Number(a.play_count) || 0));
+        // Nesnel siralama: en cok dinlenen 1, sonraki 2... Rastgelelik yok ve
+        // esitlik halinde id'ye gore sabitlenir; boylece her acilista ve her
+        // kullanicida AYNI sira gelir.
+        songs = [...songs].sort((a, b) => {
+          const fark = (Number(b.play_count) || 0) - (Number(a.play_count) || 0);
+          if (fark) return fark;
+          return (Number(a.id) || 0) - (Number(b.id) || 0);
+        });
       }
       if (!q && mode === 'mine') {
-        let myPlays = new Map();
-        try {
-          const rows = await api('/my-top-songs');
-          myPlays = new Map((rows || []).map(row => [String(row.song_id), Number(row.plays) || 0]));
-        } catch { /* gecmis alinamazsa populer siralama kalir */ }
-        songs = [...songs].sort((a, b) => {
-          const mineA = myPlays.get(String(a.id)) || 0;
-          const mineB = myPlays.get(String(b.id)) || 0;
-          if (mineA !== mineB) return mineB - mineA;
-          return (Number(b.play_count) || 0) - (Number(a.play_count) || 0);
-        });
-        songs = songs.map(song => ({ ...song, _myPlays: myPlays.get(String(song.id)) || 0 }));
+        // Siralamayi sunucu yapti (/songs/for-me). Burada sadece "kac kez
+        // dinledim" bilgisini listeye tasiyoruz.
+        songs = songs.map(song => ({ ...song, _myPlays: Number(song.my_plays) || 0 }));
       }
       // Anasayfada (arama yokken): önce sitenin en çok dinlenenleri (yukarıda sıralandı),
       // sonra YouTube'dan popüler müziklerle doldur (Spotify tarzı öneri).
-      if (!q && youtubeAllowed) {
+      // YouTube onerileri SADECE "Tumu" sekmesinde. "En iyiler" nesnel olmali
+      // (disaridan gelen degisken liste sirayi bozardi), "Bana gore" ise
+      // kisisellestirilmis kalmali.
+      if (!q && youtubeAllowed && mode === 'all') {
         try {
           const popular = await api('/youtube/popular');
           const existingYt = new Set(songs.map(s => s.youtube_id).filter(Boolean));
@@ -31842,11 +31842,35 @@ init();
     const title = document.querySelector('#global-music-player .gplayer-title')?.textContent || '';
     const artist = document.querySelector('#global-music-player .gplayer-artist')?.textContent || '';
     const cover = document.querySelector('#global-music-player .gplayer-cover');
-    const coverSrc = cover && cover.tagName === 'IMG' ? cover.getAttribute('src') : '';
+    let coverSrc = cover && cover.tagName === 'IMG' ? cover.getAttribute('src') : '';
+    // Yedek: mini oynatici henuz cizilmediyse calan sarkinin kendi kapagini kullan.
+    if (!coverSrc) {
+      const sarki = window.currentAudio?.musicResume?.song;
+      coverSrc = (sarki && (sarki.cover_url || sarki.cover)) || '';
+    }
     const addButton = $n('gpn-add-playlist');
     if (addButton) addButton.hidden = !document.getElementById('gp-add-playlist');
     $n('gpn-title').textContent = title;
     $n('gpn-artist').textContent = artist;
+    // Karisik / tekrar tuslari gercek durumu gostersin. Eskiden bu tuslar
+    // hep ayni gorunuyordu, acik mi kapali mi anlasilmiyordu.
+    const yanTus = (eylem, acik, simge, baslik) => {
+      const b = root.querySelector(`[data-gpn="${eylem}"]`);
+      if (!b) return;
+      b.classList.toggle('is-on', !!acik);
+      b.setAttribute('aria-pressed', acik ? 'true' : 'false');
+      if (baslik) { b.title = baslik; b.setAttribute('aria-label', baslik); }
+      const i = b.querySelector('i');
+      if (i && simge && i.className !== simge) i.className = simge;
+    };
+    const karisikAcik = typeof playerAutoShuffle !== 'undefined' && playerAutoShuffle;
+    yanTus('shuffle', karisikAcik,
+      `fas fa-${karisikAcik ? 'shuffle' : 'list-ol'}`,
+      karisikAcik ? 'Karışık çalıyor' : 'Sırayla çalıyor');
+    yanTus('repeat', typeof playerRepeatOne !== 'undefined' && playerRepeatOne,
+      'fas fa-repeat',
+      (typeof playerRepeatOne !== 'undefined' && playerRepeatOne) ? 'Şarkı tekrarı açık' : 'Şarkı tekrarı kapalı');
+
     const sleeve = $n('gpn-sleeve'), ph = $n('gpn-sleeve-ph');
     if (coverSrc) {
       if (sleeve.getAttribute('src') !== coverSrc) sleeve.src = coverSrc;
