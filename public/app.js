@@ -5085,6 +5085,30 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('keydown', event => {
+  // WhatsApp gibi: acik sohbette Escape'e basinca sohbetten cikilir ve
+  // "Bir konusma secin" bos ekrani gelir. Yazarken veya bir pencere acikken
+  // Escape'i calmaz.
+  if (event.key === 'Escape' && !event.defaultPrevented) {
+    const yol = location.pathname;
+    const sohbetAcik = yol.startsWith('/mesajlar/') && yol.length > '/mesajlar/'.length;
+    if (sohbetAcik) {
+      const hedef = event.target;
+      const yaziyor = hedef instanceof Element && (
+        hedef.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
+        || hedef.closest('[contenteditable="true"]'));
+      // Acik bir pencere/panel varsa once o kapansin.
+      const pencereAcik = document.getElementById('dm-foto-goruntuleyici')
+        || document.querySelector('#modal-overlay:not([hidden]), .modal-overlay.is-open, .cgc-active')
+        || document.body.classList.contains('dmfg-acik');
+      if (!yaziyor && !pencereAcik) {
+        event.preventDefault();
+        navigate('/mesajlar');
+        return;
+      }
+      // Yaziyorsa once yazi alanindan cikilir, ikinci Escape sohbeti kapatir.
+      if (yaziyor && !pencereAcik) { hedef.blur?.(); return; }
+    }
+  }
   if (event.key === 'Escape' && document.body.classList.contains('mobile-create-menu-open')) {
     closeMobileCreateMenu();
   }
@@ -21637,23 +21661,44 @@ function animateMessageEntry(row) {
 }
 
 // Sohbetteki tum fotograflari gonderim sirasiyla toplar (DOM sirasi = zaman sirasi).
+// ONEMLI: Bir albumde yalnizca 4 fotograf CIZILIR, tamami data-dm-all icinde
+// durur. Sadece cizilen <img>'lere bakmak 5. fotograftan sonrasini kaciriyordu.
 function dmSohbetFotograflari(baslangicDugumu) {
-  const sohbet = baslangicDugumu?.closest?.('.dm-chat, .dm-messages, .chat-messages, .group-chat-messages')
-    || document.querySelector('.dm-messages, .dm-chat, .chat-messages');
+  let sohbet = baslangicDugumu?.closest?.('#dm-messages, .dm-messages, .dm-chat, .chat-messages, .group-chat-messages');
+  // Kap bulunamazsa yukari dogru yurup birden fazla fotograf iceren ilk ataya cik.
+  if (!sohbet && baslangicDugumu) {
+    let ata = baslangicDugumu.parentElement;
+    while (ata && ata !== document.body) {
+      if (ata.querySelectorAll('.dm-message-image').length > 1) { sohbet = ata; break; }
+      ata = ata.parentElement;
+    }
+  }
   if (!sohbet) return [];
   const gorulen = new Set();
   const liste = [];
-  sohbet.querySelectorAll('.dm-message-image').forEach(img => {
-    const url = img.dataset.dmImageUrl || img.getAttribute('src');
+  const ekle = (url, satir) => {
     if (!url || gorulen.has(url)) return;
     gorulen.add(url);
-    const satir = img.closest('.dm-msg-wrap, .chat-msg');
     liste.push({
       url,
       gonderen: satir?.dataset.senderName || satir?.querySelector('.dm-msg-sender, .chat-msg-sender')?.textContent?.trim() || '',
       zaman: satir?.dataset.createdAt || '',
       benMi: satir?.classList.contains('dm-msg-me') || satir?.classList.contains('me') || false
     });
+  };
+  // Mesaj satirlarini sirayla gez; her satirin albumu varsa TAM listesini al.
+  sohbet.querySelectorAll('.dm-photo-album, .dm-message-image').forEach(dugum => {
+    const satir = dugum.closest('.dm-msg-wrap, .chat-msg');
+    if (dugum.classList.contains('dm-photo-album')) {
+      let tam = null;
+      try { tam = JSON.parse(dugum.dataset.dmAll || 'null'); } catch { tam = null; }
+      if (Array.isArray(tam) && tam.length) { tam.forEach(u => ekle(u, satir)); return; }
+      dugum.querySelectorAll('.dm-message-image').forEach(img => ekle(img.dataset.dmImageUrl || img.getAttribute('src'), satir));
+      return;
+    }
+    // Album disinda tek basina duran fotograf
+    if (dugum.closest('.dm-photo-album')) return;
+    ekle(dugum.dataset.dmImageUrl || dugum.getAttribute('src'), satir);
   });
   return liste;
 }
@@ -21682,8 +21727,20 @@ function showDmImageViewer(imageUrls, ephemeral = false, secenekler = {}) {
   if (!ephemeral && secenekler.kaynakDugum) {
     seri = dmSohbetFotograflari(secenekler.kaynakDugum);
   }
+  // Sohbet taranamadiysa en azindan tiklanan mesajin tum fotograflarini goster;
+  // tek fotografa dusmek "digerine gecemiyorum" sorununa yol aciyordu.
+  if (!seri.length && secenekler.kaynakDugum) {
+    const albumu = dmAlbumUrls(secenekler.kaynakDugum);
+    if (albumu.length > 1) seri = albumu.map(u => ({ url: u, gonderen: '', zaman: '', benMi: false }));
+  }
   if (!seri.length) seri = urls.map(u => ({ url: u, gonderen: '', zaman: '', benMi: false }));
-  let indeks = Math.max(0, seri.findIndex(x => x.url === urls[0]));
+  let bulunan = seri.findIndex(x => x.url === urls[0]);
+  // Kucuk resim adresi ile tam adres farkli olabilir: son parcaya gore de ara.
+  if (bulunan < 0 && urls[0]) {
+    const anahtar = String(urls[0]).split('/').pop().split('?')[0];
+    bulunan = seri.findIndex(x => String(x.url).includes(anahtar));
+  }
+  let indeks = Math.max(0, bulunan);
 
   document.getElementById('dm-foto-goruntuleyici')?.remove();
   const kok = document.createElement('div');

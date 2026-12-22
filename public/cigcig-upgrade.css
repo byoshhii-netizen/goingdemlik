@@ -5682,9 +5682,9 @@ body.dmfg-acik { overflow: hidden; }
    Hoparlör tuşu artık cihaz seçmiyor, sadece hoparlöre alıyor.
    =================================================================== */
 .cgc-dev-sheet {
-  position: absolute;
+  position: fixed;
   left: 50%;
-  bottom: calc(100% + 14px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 152px);
   transform: translateX(-50%);
   width: min(92vw, 340px);
   max-height: min(56vh, 420px);
@@ -5774,4 +5774,63 @@ body.dmfg-acik { overflow: hidden; }
   }
   @keyframes cgcDevGir { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
   .cgc-dev-row { padding: 12px 13px; font-size: 14px; }
+}
+
+/* Cihaz ayarı tuşu diğerleri kadar büyük durmasın; yardımcı bir tuş. */
+.cgc-round.cgc-dev-btn { width: 46px; height: 46px; font-size: 16px; background: rgba(255, 255, 255, .08); }
+@media (max-width: 560px) {
+  .cgc-round.cgc-dev-btn { width: 38px; height: 38px; font-size: 13px; }
+}
+
+/* ===================================================================
+   Kitap kapağı — her yerde aynı davranış
+   style.css içinde .book-cover / .book-detail-cover için birbiriyle
+   çakışan ~12 tanım var ve doğru olanlar @media (max-width:480px)
+   içine kilitlenmiş; masaüstünde uygulanmıyordu. Sonuç: kapak çerçevesi
+   görselin boyutuna göre şekil alıyor, görsel ortada bantlı kalıyordu.
+   Beklenen davranış müzik kapaklarındaki gibi: çerçeve sabit 2/3,
+   görsel çerçeveyi dolduracak kadar BÜYÜR ve ortalanır.
+   =================================================================== */
+.book-cover,
+.book-detail-cover,
+.books-catalog-grid .book-cover,
+.profile-books-grid .book-cover {
+  aspect-ratio: 2 / 3 !important;
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: var(--bg-card2);
+}
+.book-cover > img,
+.book-detail-cover > img,
+.books-catalog-grid .book-cover > img,
+.profile-books-grid .book-cover > img {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  object-fit: cover !important;
+  object-position: center center !important;
+  display: block !important;
+}
+/* Kapağı olmayan kitapta yer tutucu da çerçeveyi doldursun */
+.book-cover > .book-cover-placeholder,
+.book-detail-cover > .book-cover-placeholder {
+  width: 100% !important;
+  height: 100% !important;
+}
+/* Kitap ekleme/düzenleme ekranındaki kapak önizlemesi de aynı davransın */
+#bk-cover-preview {
+  width: 110px !important;
+  height: 165px !important;
+  object-fit: cover !important;
+  object-position: center center !important;
+  border-radius: 10px;
+  display: block;
+  background: var(--bg-card2);
 }

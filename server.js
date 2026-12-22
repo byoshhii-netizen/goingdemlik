@@ -14083,7 +14083,8 @@ app.get('/api/songs/for-me', authMiddleware, async (req, res) => {
     const popAgirlik = a.enabled ? 8 : 100;
 
     const { rows } = await query(
-      `WITH gecmis AS (
+      `SELECT * FROM (
+       WITH gecmis AS (
          SELECT p.song_id, COUNT(*)::real AS calma,
                 SUM(EXP(-EXTRACT(EPOCH FROM (NOW()-p.played_at))/5184000.0))::real AS taze
          FROM user_song_plays p
@@ -14131,8 +14132,14 @@ app.get('/api/songs/for-me', authMiddleware, async (req, res) => {
        WHERE s.status='active'
          AND (s.song_type <> 'other' OR COALESCE((SELECT value FROM settings WHERE key='other_songs_enabled'), '1') <> '0')
          AND NOT EXISTS (SELECT 1 FROM user_content_archive ar WHERE ar.content_type='song' AND ar.content_id=s.id::text)
-       ORDER BY for_me_score DESC, s.play_count DESC, s.id ASC
-       LIMIT $8`,
+       ORDER BY for_me_score DESC
+       LIMIT 300
+     ) secilen
+     -- "Bana gore" bir siralama degil, bir SECKI. Puan hangi sarkilarin
+     -- listeye girecegini belirler; sira ise her acilista degisir. Boylece
+     -- en cok dinlediklerin hep tepede cakili kalmaz.
+     ORDER BY power(random(), 1.0 / GREATEST(secilen.for_me_score, 0.01)) DESC
+     LIMIT $8`,
       [req.user.id, a.mood, a.tur, a.duygu, a.sanatci, gecmisAgirlik, popAgirlik, limit]
     );
     res.json(rows);

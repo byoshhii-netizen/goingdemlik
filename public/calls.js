@@ -298,8 +298,8 @@
       ${tiles}
       ${isGroup ? '<p class="cgc-status cgc-status-group" data-status></p>' : ''}
       <div class="cgc-controls">
-        <button type="button" class="cgc-round is-ghost${call.speaker ? ' is-on' : ''}" data-act="speaker" aria-label="${call.speaker ? 'Hoparlörü kapat' : 'Hoparlöre al'}" title="${call.speaker ? 'Hoparlörü kapat' : 'Hoparlöre al'}"><i class="fas fa-volume-high"></i></button>
-        <button type="button" class="cgc-round is-ghost" data-act="devices" aria-label="Ses cihazları" title="Ses cihazları"><i class="fas fa-sliders"></i></button>
+        <button type="button" class="cgc-round is-ghost${call.speaker ? ' is-on' : ''}" data-act="speaker" aria-label="${call.speaker ? 'Hoparlörü kapat' : 'Hoparlöre al'}" title="${call.speaker ? 'Hoparlörü kapat' : 'Hoparlöre al'}" ${hoparlorGerekli() ? '' : 'hidden'}><i class="fas fa-volume-high"></i></button>
+        <button type="button" class="cgc-round is-ghost cgc-dev-btn" data-act="devices" aria-label="Ses cihazları" title="Ses cihazları"><i class="fas fa-sliders"></i></button>
         <button type="button" class="cgc-round is-ghost${call.muted ? ' is-on' : ''}" data-act="mute" aria-label="${call.muted ? 'Mikrofonu aç' : 'Sessize al'}"><i class="fas fa-microphone${call.muted ? '-slash' : ''}"></i></button>
         ${voiceEffectsAllowed() ? `<button type="button" class="cgc-round is-ghost${call.effect && call.effect !== 'none' ? ' is-on' : ''}" data-act="fx" aria-label="Ses efekti"><i class="fas fa-wand-magic-sparkles"></i></button>` : ''}
         <button type="button" class="cgc-round is-decline" data-act="hangup" aria-label="Aramayı bitir"><i class="fas fa-phone-slash"></i></button>
@@ -341,7 +341,7 @@
     }
     const speaker = root.querySelector('[data-act="speaker"]');
     if (speaker) {
-      speaker.hidden = false;
+      speaker.hidden = !hoparlorGerekli();
       speaker.classList.toggle('is-on', !!call.speaker);
     }
     const fx = root.querySelector('[data-act="fx"]');
@@ -667,6 +667,15 @@
     call.rawStream?.getAudioTracks().forEach(track => { track.enabled = !call.muted; });
     socket?.emit('call:mute', { callId: call.id, muted: call.muted });
     syncCallChrome();
+  }
+
+  // Bilgisayarda "hoparlore al" diye bir sey yok: zaten hoparlorden caliyor.
+  // Tus yalnizca dokunmatik cihazlarda (telefon/tablet) gosterilir.
+  function hoparlorGerekli() {
+    try {
+      if (window.matchMedia?.('(pointer: coarse)')?.matches) return true;
+      return (navigator.maxTouchPoints || 0) > 0 && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    } catch { return false; }
   }
 
   // Hoparlor tusu: cihaz SECMEZ, sadece hoparlore alir/kapatir.
