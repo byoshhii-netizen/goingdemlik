@@ -5501,3 +5501,138 @@ img[class*="avatar"] {
 .calma-cihaz-bagimsiz input { margin-top: 3px; flex: 0 0 auto; }
 .calma-cihaz-bagimsiz span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .calma-cihaz-bagimsiz small { color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
+
+/* ===================================================================
+   Mesajlarda fotoğraf görüntüleyici — WhatsApp düzeni
+   Üstte gönderen ve zaman, ortada tek büyük fotoğraf, iki yanda yön
+   tuşları, altta gönderim sırasına göre küçük önizlemeler.
+   =================================================================== */
+body.dmfg-acik { overflow: hidden; }
+.dmfg {
+  position: fixed;
+  inset: 0;
+  z-index: 8500;
+  display: flex;
+  flex-direction: column;
+  background: #0b0d11;
+  animation: dmfgGir .16s ease-out;
+}
+@keyframes dmfgGir { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .dmfg { animation: none; } }
+
+.dmfg-ust {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px max(14px, env(safe-area-inset-right)) 12px max(14px, env(safe-area-inset-left));
+  padding-top: max(12px, env(safe-area-inset-top));
+  background: rgba(18, 21, 27, .96);
+  border-bottom: 1px solid rgba(255, 255, 255, .07);
+}
+.dmfg-kimlik { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dmfg-gonderen { font-size: 15px; font-weight: 700; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dmfg-zaman { font-size: 12.5px; color: rgba(255, 255, 255, .55); }
+.dmfg-eylemler { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
+.dmfg-oran { font-size: 12px; color: rgba(255, 255, 255, .5); min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+.dmfg-tus {
+  width: 38px; height: 38px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, .85);
+  font-size: 16px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.dmfg-tus:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+.dmfg-tus:disabled { opacity: .35; cursor: default; }
+
+.dmfg-sahne {
+  flex: 1 1 auto;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 10px;
+}
+.dmfg-tuval {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  overflow: hidden;
+}
+.dmfg-resim {
+  max-width: 100%;
+  max-height: calc(100vh - 210px);
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+  transition: transform .18s ease;
+  cursor: zoom-in;
+}
+.dmfg-resim.dmfg-yakin { cursor: grab; transition: none; }
+.dmfg-filigran {
+  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+  font-size: 12px; color: rgba(255, 255, 255, .55); pointer-events: none;
+  background: rgba(0, 0, 0, .35); padding: 3px 10px; border-radius: 999px;
+}
+
+.dmfg-yon {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 46px; height: 46px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 50%;
+  background: rgba(22, 25, 32, .85);
+  color: #fff; font-size: 17px; cursor: pointer;
+  transition: background .15s ease, opacity .15s ease;
+}
+.dmfg-yon:hover:not(:disabled) { background: rgba(40, 45, 56, .95); }
+.dmfg-yon:disabled { opacity: 0; pointer-events: none; }
+.dmfg-geri { left: 14px; }
+.dmfg-ileri { right: 14px; }
+
+.dmfg-serit {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+  padding: 12px max(14px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-bottom));
+  overflow-x: auto;
+  overflow-y: hidden;
+  align-items: center;
+  scrollbar-width: thin;
+  background: rgba(18, 21, 27, .96);
+  border-top: 1px solid rgba(255, 255, 255, .07);
+}
+.dmfg-serit > * { box-sizing: border-box; }
+.dmfg-serit[hidden] { display: none; }
+.dmfg-kucuk {
+  flex: 0 0 auto;
+  width: 56px; height: 56px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .05);
+  overflow: hidden;
+  cursor: pointer;
+  opacity: .55;
+  transition: opacity .15s ease, border-color .15s ease, transform .15s ease;
+}
+.dmfg-kucuk img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dmfg-kucuk:hover { opacity: .85; }
+.dmfg-kucuk.is-aktif { opacity: 1; border-color: var(--accent-red2, #4ade80); transform: translateY(-2px); }
+
+@media (max-width: 560px) {
+  .dmfg-yon { width: 40px; height: 40px; font-size: 15px; background: rgba(22, 25, 32, .7); }
+  .dmfg-geri { left: 6px; }
+  .dmfg-ileri { right: 6px; }
+  .dmfg-kucuk { width: 48px; height: 48px; }
+  .dmfg-resim { max-height: calc(100vh - 190px); }
+  .dmfg-oran { display: none; }
+}

@@ -2192,6 +2192,8 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    "ALTER TABLE song_traits ADD COLUMN IF NOT EXISTS work_key TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS idx_song_traits_eser ON song_traits(work_key)",
     "ALTER TABLE song_traits ADD COLUMN IF NOT EXISTS classifier_version INTEGER NOT NULL DEFAULT 0",
     "CREATE INDEX IF NOT EXISTS idx_song_traits_surum ON song_traits(classifier_version)",
     // === Hesap uzerinden calma: cihazlar ve ortak durum (Spotify Connect benzeri) ===

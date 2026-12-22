@@ -11311,7 +11311,8 @@ async function renderGroupDetail(app, slug) {
     const groupImage = e.target.closest('.dm-message-image');
     if (groupImage) {
       const imageUrls = dmAlbumUrls(groupImage);
-      showDmImageViewer(imageUrls.length ? imageUrls : [groupImage.dataset.dmImageUrl || groupImage.src]);
+      showDmImageViewer(imageUrls.length ? imageUrls : [groupImage.dataset.dmImageUrl || groupImage.src],
+        false, { kaynakDugum: groupImage });
       return;
     }
     const reactionPill = e.target.closest('.dm-reaction-pill');
@@ -21056,8 +21057,11 @@ async function renderDMChat(username) {
     const messageImage = e.target.closest('.dm-message-image');
     if (messageImage) {
       e.preventDefault();
-      const imageUrls = dmAlbumUrls(messageImage);
-      showDmImageViewer(imageUrls.length ? imageUrls : [messageImage.dataset.dmImageUrl || messageImage.src]);
+      // Tiklanan fotograf basa gelsin ki goruntuleyici dogru yerden acilsin.
+      const tiklanan = messageImage.dataset.dmImageUrl || messageImage.getAttribute('src');
+      const imageUrls = tiklanan ? [tiklanan] : dmAlbumUrls(messageImage);
+      showDmImageViewer(imageUrls.length ? imageUrls : [messageImage.dataset.dmImageUrl || messageImage.src],
+        false, { kaynakDugum: messageImage });
       return;
     }
     const menuBtn = e.target.closest('.dm-msg-menu-btn');
@@ -21632,171 +21636,220 @@ function animateMessageEntry(row) {
   window.setTimeout(() => row.classList.remove(className), 500);
 }
 
-function showDmImageViewer(imageUrls, ephemeral = false) {
-  const urls = (Array.isArray(imageUrls) ? imageUrls : [imageUrls]).filter(url => typeof url === 'string' && url.trim());
-  if (!urls.length) return;
-  showModal(ephemeral ? 'Fotoğraf' : 'Fotoğrafı Görüntüle', `
-    <div class="dm-image-viewer-stage">
-      <div class="dm-ephemeral-view${urls.length > 1 ? ' dm-image-viewer-multiple' : ''}">
-      ${urls.map((url, index) => `<div class="dm-image-viewer-item"><img class="${ephemeral ? 'dm-image-view dm-ephemeral-image' : 'dm-image-view'}" src="${escHtml(url)}" alt="${urls.length > 1 ? `Mesaj fotoğrafı ${index + 1}` : 'Mesaj fotoğrafı'}" draggable="false" />${ephemeral ? `<span class="dm-ephemeral-watermark">@${escHtml(currentUser?.username || 'CigCig')} · CigCig</span>` : ''}</div>`).join('')}
-      </div>
-    </div>
-    <div class="dm-image-viewer-controls" role="group" aria-label="Fotoğraf yakınlaştırma">
-      <button type="button" data-image-zoom="out" aria-label="Uzaklaştır" title="Uzaklaştır"><i class="fas fa-minus"></i></button>
-      <span class="dm-image-viewer-zoom" aria-live="polite">100%</span>
-      <button type="button" data-image-zoom="in" aria-label="Yakınlaştır" title="Yakınlaştır"><i class="fas fa-plus"></i></button>
-      <button type="button" data-image-zoom="reset" aria-label="Yakınlaştırmayı sıfırla" title="Sıfırla"><i class="fas fa-expand"></i></button>
-      ${ephemeral ? '' : '<button type="button" data-image-download class="dm-image-download" aria-label="Fotoğrafı indir" title="İndir"><i class="fas fa-download"></i></button>'}
-      <span class="dm-image-viewer-help">Kaydırma tekerleği veya iki parmakla da yakınlaştırabilirsin</span>
-    </div>
-    ${ephemeral ? '<p class="form-hint">Bu fotoğraflar için sınırlı görüntüleme hakkı kullanıldı.</p>' : ''}
-  `, 'dm-image-viewer-modal');
-  const stage = document.querySelector('.dm-image-viewer-stage');
-  const items = [...(stage?.querySelectorAll('.dm-image-viewer-item') || [])];
-  const zoomLabel = document.querySelector('.dm-image-viewer-zoom');
-  let activeItem = items[0] || null;
-
-  // Sınırlı görüntüleme ile gönderilmemiş fotoğraflar indirilebilir.
-  document.querySelector('[data-image-download]')?.addEventListener('click', async event => {
-    const button = event.currentTarget;
-    const source = (activeItem || items[0])?.querySelector('.dm-image-view')?.getAttribute('src');
-    if (!source) return;
-    button.disabled = true;
-    const saveBlob = blob => {
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = href;
-      link.download = 'cigfoto.png';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(href), 5000);
-    };
-    try {
-      const response = await fetch(source, { mode: 'cors', credentials: 'omit' });
-      if (!response.ok) throw new Error('indirilemedi');
-      saveBlob(await response.blob());
-      toast('cigfoto.png indirildi');
-    } catch {
-      // Farklı alan adından (CDN) CORS engeli varsa sunucu üzerinden indir
-      try {
-        const response = await fetch('/api/download-image?url=' + encodeURIComponent(source), {
-          headers: currentToken ? { Authorization: 'Bearer ' + currentToken } : {}
-        });
-        if (!response.ok) throw new Error('indirilemedi');
-        saveBlob(await response.blob());
-        toast('cigfoto.png indirildi');
-      } catch {
-        toast('Fotoğraf indirilemedi.', 'error');
-      }
-    } finally {
-      button.disabled = false;
-    }
-  });
-
-  const states = new WeakMap();
-  const stateFor = item => {
-    let state = states.get(item);
-    if (!state) {
-      state = { scale: 1, x: 0, y: 0, pointers: new Map(), pinchDistance: 0, pinchScale: 1, dragX: 0, dragY: 0, dragPanX: 0, dragPanY: 0, galleryX: 0, galleryScroll: 0 };
-      states.set(item, state);
-    }
-    return state;
-  };
-  const renderZoom = item => {
-    if (!item) return;
-    const state = stateFor(item);
-    item.querySelector('.dm-image-view')?.style.setProperty('transform', `translate3d(${state.x}px, ${state.y}px, 0) scale(${state.scale})`);
-    if (item === activeItem && zoomLabel) zoomLabel.textContent = `${Math.round(state.scale * 100)}%`;
-  };
-  const setZoom = (item, scale) => {
-    if (!item) return;
-    const state = stateFor(item);
-    state.scale = Math.max(.5, Math.min(4, scale));
-    if (state.scale <= 1) state.x = state.y = 0;
-    renderZoom(item);
-  };
-  stage?.addEventListener('click', event => {
-    const item = event.target.closest('.dm-image-viewer-item');
-    if (!item) return;
-    activeItem = item;
-    renderZoom(item);
-  });
-  document.querySelector('.dm-image-viewer-controls')?.addEventListener('click', event => {
-    const button = event.target.closest('[data-image-zoom]');
-    if (!button || !activeItem) return;
-    const state = stateFor(activeItem);
-    if (button.dataset.imageZoom === 'reset') {
-      state.x = state.y = 0;
-      setZoom(activeItem, 1);
-    } else {
-      setZoom(activeItem, state.scale + (button.dataset.imageZoom === 'in' ? .25 : -.25));
-    }
-  });
-  stage?.addEventListener('wheel', event => {
-    const item = event.target.closest('.dm-image-viewer-item') || activeItem;
-    if (!item) return;
-    event.preventDefault();
-    activeItem = item;
-    const state = stateFor(item);
-    setZoom(item, state.scale + (event.deltaY < 0 ? .15 : -.15));
-  }, { passive: false });
-  stage?.addEventListener('pointerdown', event => {
-    const item = event.target.closest('.dm-image-viewer-item');
-    if (!item) return;
-    activeItem = item;
-    const state = stateFor(item);
-    state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (state.pointers.size === 1) {
-      state.dragX = event.clientX;
-      state.dragY = event.clientY;
-      state.dragPanX = state.x;
-      state.dragPanY = state.y;
-      state.galleryX = event.clientX;
-      state.galleryScroll = stage.scrollLeft;
-    } else if (state.pointers.size === 2) {
-      const points = [...state.pointers.values()];
-      state.pinchDistance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
-      state.pinchScale = state.scale;
-    }
-    stage.setPointerCapture?.(event.pointerId);
-  });
-  stage?.addEventListener('pointermove', event => {
-    const item = items.find(candidate => stateFor(candidate).pointers.has(event.pointerId));
-    if (!item) return;
-    const state = stateFor(item);
-    state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (state.pointers.size > 1) {
-      const points = [...state.pointers.values()];
-      const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
-      if (state.pinchDistance) setZoom(item, state.pinchScale * distance / state.pinchDistance);
-    } else if (state.scale > 1) {
-      state.x = state.dragPanX + event.clientX - state.dragX;
-      state.y = state.dragPanY + event.clientY - state.dragY;
-      renderZoom(item);
-    } else if (items.length > 1) {
-      stage.scrollLeft = state.galleryScroll - (event.clientX - state.galleryX);
-    }
-  });
-  const releasePointer = event => {
-    items.forEach(item => {
-      const state = stateFor(item);
-      if (!state.pointers.delete(event.pointerId)) return;
-      if (state.pointers.size < 2) state.pinchDistance = 0;
-      if (state.pointers.size === 1) {
-        const [point] = state.pointers.values();
-        state.dragX = point.x;
-        state.dragY = point.y;
-        state.dragPanX = state.x;
-        state.dragPanY = state.y;
-      }
+// Sohbetteki tum fotograflari gonderim sirasiyla toplar (DOM sirasi = zaman sirasi).
+function dmSohbetFotograflari(baslangicDugumu) {
+  const sohbet = baslangicDugumu?.closest?.('.dm-chat, .dm-messages, .chat-messages, .group-chat-messages')
+    || document.querySelector('.dm-messages, .dm-chat, .chat-messages');
+  if (!sohbet) return [];
+  const gorulen = new Set();
+  const liste = [];
+  sohbet.querySelectorAll('.dm-message-image').forEach(img => {
+    const url = img.dataset.dmImageUrl || img.getAttribute('src');
+    if (!url || gorulen.has(url)) return;
+    gorulen.add(url);
+    const satir = img.closest('.dm-msg-wrap, .chat-msg');
+    liste.push({
+      url,
+      gonderen: satir?.dataset.senderName || satir?.querySelector('.dm-msg-sender, .chat-msg-sender')?.textContent?.trim() || '',
+      zaman: satir?.dataset.createdAt || '',
+      benMi: satir?.classList.contains('dm-msg-me') || satir?.classList.contains('me') || false
     });
+  });
+  return liste;
+}
+
+function dmFotoZamani(ham) {
+  if (!ham) return '';
+  const d = new Date(ham);
+  if (Number.isNaN(d.getTime())) return '';
+  const bugun = new Date();
+  const ayniGun = d.toDateString() === bugun.toDateString();
+  const saat = d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  if (ayniGun) return 'Bugün, ' + saat;
+  const dun = new Date(bugun); dun.setDate(dun.getDate() - 1);
+  if (d.toDateString() === dun.toDateString()) return 'Dün, ' + saat;
+  return d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' }) + ', ' + saat;
+}
+
+// WhatsApp duzeni: ustte gonderen ve zaman, ortada tek buyuk fotograf,
+// iki yanda yon tuslari, altta gonderim sirasina gore kucuk onizlemeler.
+function showDmImageViewer(imageUrls, ephemeral = false, secenekler = {}) {
+  const urls = (Array.isArray(imageUrls) ? imageUrls : [imageUrls]).filter(u => typeof u === 'string' && u.trim());
+  if (!urls.length) return;
+
+  // Sohbetin tamamindaki fotograflari seride koy; tiklanan fotografta basla.
+  let seri = [];
+  if (!ephemeral && secenekler.kaynakDugum) {
+    seri = dmSohbetFotograflari(secenekler.kaynakDugum);
+  }
+  if (!seri.length) seri = urls.map(u => ({ url: u, gonderen: '', zaman: '', benMi: false }));
+  let indeks = Math.max(0, seri.findIndex(x => x.url === urls[0]));
+
+  document.getElementById('dm-foto-goruntuleyici')?.remove();
+  const kok = document.createElement('div');
+  kok.id = 'dm-foto-goruntuleyici';
+  kok.className = 'dmfg' + (ephemeral ? ' dmfg-gizli' : '');
+  kok.setAttribute('role', 'dialog');
+  kok.setAttribute('aria-modal', 'true');
+  kok.setAttribute('aria-label', 'Fotoğraf görüntüleyici');
+  kok.innerHTML = `
+    <header class="dmfg-ust">
+      <div class="dmfg-kimlik">
+        <strong class="dmfg-gonderen"></strong>
+        <small class="dmfg-zaman"></small>
+      </div>
+      <div class="dmfg-eylemler">
+        <button type="button" class="dmfg-tus" data-dmfg="uzaklas" title="Uzaklaştır" aria-label="Uzaklaştır"><i class="fas fa-magnifying-glass-minus"></i></button>
+        <span class="dmfg-oran" aria-live="polite">100%</span>
+        <button type="button" class="dmfg-tus" data-dmfg="yakinlas" title="Yakınlaştır" aria-label="Yakınlaştır"><i class="fas fa-magnifying-glass-plus"></i></button>
+        ${ephemeral ? '' : '<button type="button" class="dmfg-tus" data-dmfg="indir" title="İndir" aria-label="Fotoğrafı indir"><i class="fas fa-download"></i></button>'}
+        <button type="button" class="dmfg-tus dmfg-kapat" data-dmfg="kapat" title="Kapat" aria-label="Kapat"><i class="fas fa-xmark"></i></button>
+      </div>
+    </header>
+    <div class="dmfg-sahne">
+      <button type="button" class="dmfg-yon dmfg-geri" data-dmfg="geri" aria-label="Önceki fotoğraf"><i class="fas fa-chevron-left"></i></button>
+      <div class="dmfg-tuval"><img class="dmfg-resim" alt="Fotoğraf" draggable="false" />${ephemeral ? `<span class="dmfg-filigran">@${escHtml(currentUser?.username || 'CigCig')} · CigCig</span>` : ''}</div>
+      <button type="button" class="dmfg-yon dmfg-ileri" data-dmfg="ileri" aria-label="Sonraki fotoğraf"><i class="fas fa-chevron-right"></i></button>
+    </div>
+    <div class="dmfg-serit" role="tablist" aria-label="Sohbetteki fotoğraflar"></div>`;
+  document.body.appendChild(kok);
+  document.body.classList.add('dmfg-acik');
+
+  const resim = kok.querySelector('.dmfg-resim');
+  const tuval = kok.querySelector('.dmfg-tuval');
+  const serit = kok.querySelector('.dmfg-serit');
+  const oranYazi = kok.querySelector('.dmfg-oran');
+  let olcek = 1, kayX = 0, kayY = 0;
+
+  const olcekUygula = () => {
+    resim.style.transform = `translate3d(${kayX}px, ${kayY}px, 0) scale(${olcek})`;
+    resim.classList.toggle('dmfg-yakin', olcek > 1);
+    if (oranYazi) oranYazi.textContent = Math.round(olcek * 100) + '%';
   };
-  stage?.addEventListener('pointerup', releasePointer);
-  stage?.addEventListener('pointercancel', releasePointer);
-  items.forEach(item => item.querySelector('.dm-image-view')?.addEventListener('contextmenu', event => event.preventDefault()));
-  items.forEach(item => item.querySelector('.dm-image-view')?.addEventListener('dragstart', event => event.preventDefault()));
-  renderZoom(activeItem);
+  const olcekAyarla = yeni => {
+    olcek = Math.max(1, Math.min(5, yeni));
+    if (olcek <= 1) { kayX = 0; kayY = 0; }
+    olcekUygula();
+  };
+
+  const seritCiz = () => {
+    serit.innerHTML = seri.map((x, i) => `
+      <button type="button" class="dmfg-kucuk${i === indeks ? ' is-aktif' : ''}" data-dmfg-git="${i}" role="tab" aria-selected="${i === indeks}" aria-label="${i + 1}. fotoğraf">
+        <img src="${escHtml(x.url)}" alt="" loading="lazy" draggable="false" />
+      </button>`).join('');
+    serit.hidden = seri.length < 2;
+    serit.querySelector('.is-aktif')?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  };
+
+  const goster = () => {
+    const x = seri[indeks];
+    if (!x) return;
+    olcek = 1; kayX = 0; kayY = 0;
+    resim.src = x.url;
+    kok.querySelector('.dmfg-gonderen').textContent = x.benMi ? 'Siz' : (x.gonderen || '');
+    kok.querySelector('.dmfg-zaman').textContent = dmFotoZamani(x.zaman);
+    kok.querySelector('.dmfg-geri').disabled = indeks <= 0;
+    kok.querySelector('.dmfg-ileri').disabled = indeks >= seri.length - 1;
+    olcekUygula();
+    seritCiz();
+  };
+
+  const git = adim => {
+    const yeni = indeks + adim;
+    if (yeni < 0 || yeni >= seri.length) return;
+    indeks = yeni;
+    goster();
+  };
+
+  const kapat = () => {
+    document.removeEventListener('keydown', klavye);
+    document.body.classList.remove('dmfg-acik');
+    kok.remove();
+  };
+  const klavye = e => {
+    if (e.key === 'Escape') { e.preventDefault(); kapat(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); git(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); git(1); }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); olcekAyarla(olcek + .25); }
+    else if (e.key === '-') { e.preventDefault(); olcekAyarla(olcek - .25); }
+  };
+  document.addEventListener('keydown', klavye);
+
+  kok.addEventListener('click', e => {
+    const git1 = e.target.closest('[data-dmfg-git]');
+    if (git1) { indeks = Number(git1.dataset.dmfgGit) || 0; goster(); return; }
+    const t = e.target.closest('[data-dmfg]')?.dataset.dmfg;
+    if (t === 'kapat') return kapat();
+    if (t === 'geri') return git(-1);
+    if (t === 'ileri') return git(1);
+    if (t === 'yakinlas') return olcekAyarla(olcek + .25);
+    if (t === 'uzaklas') return olcekAyarla(olcek - .25);
+    if (t === 'indir') return dmFotografIndir(seri[indeks]?.url, e.target.closest('[data-dmfg]'));
+    // Bos alana tiklayinca kapan (WhatsApp gibi)
+    if (e.target === kok || e.target.classList.contains('dmfg-sahne')) kapat();
+  });
+
+  // Tekerlekle yakinlastirma
+  tuval.addEventListener('wheel', e => {
+    e.preventDefault();
+    olcekAyarla(olcek + (e.deltaY < 0 ? .2 : -.2));
+  }, { passive: false });
+
+  // Parmakla kaydirma: yakinlastirilmamissa fotograf degistirir
+  let basX = 0, basY = 0, suruklu = false, basKayX = 0, basKayY = 0;
+  tuval.addEventListener('pointerdown', e => {
+    suruklu = true; basX = e.clientX; basY = e.clientY; basKayX = kayX; basKayY = kayY;
+    tuval.setPointerCapture?.(e.pointerId);
+  });
+  tuval.addEventListener('pointermove', e => {
+    if (!suruklu || olcek <= 1) return;
+    kayX = basKayX + (e.clientX - basX);
+    kayY = basKayY + (e.clientY - basY);
+    olcekUygula();
+  });
+  const birak = e => {
+    if (!suruklu) return;
+    suruklu = false;
+    if (olcek > 1) return;
+    const fark = e.clientX - basX;
+    if (Math.abs(fark) > 60 && Math.abs(e.clientY - basY) < 80) git(fark < 0 ? 1 : -1);
+  };
+  tuval.addEventListener('pointerup', birak);
+  tuval.addEventListener('pointercancel', () => { suruklu = false; });
+  resim.addEventListener('dblclick', () => olcekAyarla(olcek > 1 ? 1 : 2));
+  resim.addEventListener('contextmenu', e => { if (ephemeral) e.preventDefault(); });
+  resim.addEventListener('dragstart', e => e.preventDefault());
+
+  goster();
+}
+
+async function dmFotografIndir(kaynak, tus) {
+  if (!kaynak) return;
+  if (tus) tus.disabled = true;
+  const kaydet = blob => {
+    const adres = URL.createObjectURL(blob);
+    const bag = document.createElement('a');
+    bag.href = adres; bag.download = 'cigfoto.png';
+    document.body.appendChild(bag); bag.click(); bag.remove();
+    setTimeout(() => URL.revokeObjectURL(adres), 5000);
+  };
+  try {
+    const cevap = await fetch(kaynak, { mode: 'cors', credentials: 'omit' });
+    if (!cevap.ok) throw new Error('indirilemedi');
+    kaydet(await cevap.blob());
+    toast('cigfoto.png indirildi');
+  } catch {
+    try {
+      const cevap = await fetch('/api/download-image?url=' + encodeURIComponent(kaynak), {
+        headers: currentToken ? { Authorization: 'Bearer ' + currentToken } : {}
+      });
+      if (!cevap.ok) throw new Error('indirilemedi');
+      kaydet(await cevap.blob());
+      toast('cigfoto.png indirildi');
+    } catch { toast('Fotoğraf indirilemedi.', 'error'); }
+  } finally {
+    if (tus) tus.disabled = false;
+  }
 }
 
 async function openDmCamera(onCapture) {

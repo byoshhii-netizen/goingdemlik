@@ -14372,6 +14372,99 @@ async function muzikOzellikYaz(song, { zorla = false } = {}) {
   return { mood: ruh.mood, genre: tur, energy: ruh.enerji, valence: ruh.valans, confidence: ruh.guven };
 }
 
+// --- Ayni eserin farkli kayitlarini birlestirme ---------------------------
+// Katalogta ayni sarkinin bircok kaydi var ("Gamzedeyim Deva Bulmam" 3 kez,
+// "Nazende Sevgilim" 6 kez). Siniflandirici basliktaki sus kelimelerini okudugu
+// icin ayni eserin kopyalari FARKLI turlere dusuyordu: biri "klasik", biri
+// "rock", biri "mars". Bunlari tek kumede toplayip en guvenilir etiketi
+// hepsine veriyoruz.
+const MUZIK_SUS_KELIMELER = new Set(['official','music','video','audio','audıo','lyric','lyrics','full','version',
+ 'album','canli','canlı','ifa','instrumental','instrumantal','fon','müziği','muzigi','karaoke','cover','remix',
+ 'mix','edit','slowed','sped','reverb','nightcore','jumpstyle','psychedelic','anatolian','fuzz','live','demo',
+ 'teaser','snippet','hour','saat','part','tiktok','keşfet','kesfet','shorts','topic','reklamsız','reklamsiz',
+ 'sözleri','sozleri','german','english','türkçe','turkce','orijinal','original','originale','orjinal','new',
+ 'the','and','with','for','feat','prod','records','müzik','muzik','yapım','yapim','production','productions',
+ 'soundtrack','ost','theme','bölüm','bolum','vol','bir','daha','var','gibi','ile','seslendirdi','performans',
+ 'arşiv','arsiv','long','short','studio','single','remaster','remastered','sesli']);
+
+function muzikOnemliKelimeler(metin) {
+  return String(metin || '')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[\(\[\{][^\)\]\}]*[\)\]\}]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(k => k.length > 2 && !MUZIK_SUS_KELIMELER.has(k) && !/^\d+$/.test(k));
+}
+
+// Baslik kelimelerine gore kumeler kurar ve her kumeye ortak bir anahtar verir.
+function muzikEserKumeleri(sarkilar) {
+  const kumeKelimeleri = sarkilar.map(s => new Set(muzikOnemliKelimeler(s.title)));
+  const df = new Map();
+  kumeKelimeleri.forEach(set => set.forEach(k => df.set(k, (df.get(k) || 0) + 1)));
+  const nadir = k => (df.get(k) || 0) <= 6;   // cok gecen kelime ayirt edici degil
+  const ebeveyn = sarkilar.map((_, i) => i);
+  const bul = x => { while (ebeveyn[x] !== x) { ebeveyn[x] = ebeveyn[ebeveyn[x]]; x = ebeveyn[x]; } return x; };
+  const birlestir = (a, b) => { a = bul(a); b = bul(b); if (a !== b) ebeveyn[b] = a; };
+  for (let i = 0; i < sarkilar.length; i++) {
+    for (let j = i + 1; j < sarkilar.length; j++) {
+      let ortakNadir = 0;
+      for (const k of kumeKelimeleri[i]) {
+        if (kumeKelimeleri[j].has(k) && nadir(k)) { ortakNadir++; if (ortakNadir >= 2) break; }
+      }
+      if (ortakNadir >= 2) birlestir(i, j);
+    }
+  }
+  const kumeler = new Map();
+  sarkilar.forEach((s, i) => {
+    const kok = bul(i);
+    if (!kumeler.has(kok)) kumeler.set(kok, []);
+    kumeler.get(kok).push(s);
+  });
+  return [...kumeler.values()];
+}
+
+// Kumedeki en guvenilir etiketi secip hepsine yazar.
+async function muzikEserEtiketleriniEsitle() {
+  const { rows } = await query(
+    `SELECT s.id, s.title, t.mood, t.genre, t.energy, t.valence, t.confidence, t.source
+     FROM songs s LEFT JOIN song_traits t ON t.song_id = s.id
+     WHERE s.status='active'`);
+  if (!rows.length) return { kume: 0, yazilan: 0 };
+  const kumeler = muzikEserKumeleri(rows);
+  let yazilan = 0, cokluKume = 0;
+  for (const kume of kumeler) {
+    if (kume.length < 2) continue;
+    cokluKume++;
+    const anahtar = 'k' + Math.min(...kume.map(x => Number(x.id)));
+    // En iyi tur: 'diğer' olmayanlar arasinda en cok tekrar eden.
+    const say = (alan, bosDeger) => {
+      const m = new Map();
+      for (const x of kume) {
+        const v = x[alan];
+        if (!v || v === bosDeger) continue;
+        m.set(v, (m.get(v) || 0) + 1 + Number(x.confidence || 0));
+      }
+      return [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+    };
+    const enTur = say('genre', 'diğer');
+    const enRuh = say('mood', 'nötr');
+    if (!enTur && !enRuh) continue;
+    const ornek = kume.find(x => x.genre === enTur) || kume.find(x => x.mood === enRuh) || kume[0];
+    for (const x of kume) {
+      if (x.source === 'manual') continue;
+      await query(
+        `UPDATE song_traits SET genre = COALESCE($2, genre), mood = COALESCE($3, mood),
+                energy = COALESCE($4, energy), valence = COALESCE($5, valence),
+                work_key = $6, updated_at = NOW()
+         WHERE song_id = $1 AND source <> 'manual'`,
+        [x.id, enTur, enRuh, ornek.energy, ornek.valence, anahtar]);
+      yazilan++;
+    }
+  }
+  if (yazilan) console.log(`[muzik] ${cokluKume} eser kumesinde ${yazilan} kaydin etiketi esitlendi.`);
+  return { kume: cokluKume, yazilan };
+}
+
 // Siniflandirici surumu eskimis ya da hic siniflanmamis sarkilari yeniden
 // hesaplar. Parca parca calisir ki acilista sunucuyu kilitlemesin.
 let muzikTazelemeCalisiyor = false;
@@ -14399,6 +14492,8 @@ async function muzikEskimisOzellikleriTazele({ batch = 200, maxBatches = 60 } = 
     }
   } finally { muzikTazelemeCalisiyor = false; }
   if (islenen) console.log(`[muzik] ${islenen} sarkinin ozellikleri yeni siniflandiriciyla guncellendi.`);
+  // Ayni eserin kopyalari ayni etiketi alsin.
+  try { await muzikEserEtiketleriniEsitle(); } catch (e) { console.error('[muzik] esitleme hatasi:', e.message); }
   return { islenen };
 }
 
@@ -14410,7 +14505,7 @@ async function muzikBenzerSarkilar(songId, { limit = 20, userId = 0, excludeIds 
   const haricTut = [Number(songId), ...excludeIds.map(Number).filter(Number.isFinite)];
   const { rows } = await query(
     `WITH kaynak AS (
-       SELECT s.id, s.artist_name, t.mood, t.genre, t.energy, t.valence
+       SELECT s.id, s.artist_name, t.mood, t.genre, t.energy, t.valence, t.work_key
        FROM songs s LEFT JOIN song_traits t ON t.song_id = s.id
        WHERE s.id = $1
      ),
@@ -14458,6 +14553,9 @@ async function muzikBenzerSarkilar(songId, { limit = 20, userId = 0, excludeIds 
             THEN $4::real * 0.5 ELSE 0 END) ) AS skor
      ) p
      WHERE s.status = 'active' AND s.id <> ALL($2::bigint[])
+       -- Ayni eserin baska bir kaydini "benzer sarki" diye onermek anlamsiz:
+       -- kullanici ayni parcayi ust uste dinlemis olur.
+       AND (k.work_key IS NULL OR k.work_key = '' OR COALESCE(t.work_key,'') <> k.work_key)
      ORDER BY p.kanit DESC, p.skor DESC, s.play_count DESC NULLS LAST, s.id DESC
      LIMIT $8`,
     [songId, haricTut, n(agirlik.mood), n(agirlik.tur), n(agirlik.duygu),
