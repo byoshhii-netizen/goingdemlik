@@ -7253,28 +7253,31 @@ app.get('/api/profile/:username', optionalAuth, async (req, res) => {
   }
   if (hideBlockedProfile) {
     const counts = fakeProfileCounts(user.id, block.created_at);
-    const { rows: musicTracks } = await query(`SELECT slug,title,cover_url,audio_url,published_at
-      FROM songs WHERE uploader_id=$1 AND status='active' ORDER BY published_at DESC LIMIT 50`, [user.id]);
+    // SIZINTI DUZELTMESI: burada engelleyen kisinin yayimladigi muzikler
+    // sorgulanip engellenen kisiye gonderiliyordu. Engellenen biri o hesabin
+    // hicbir icerigini gormemeli; sorgu tamamen kaldirildi.
+    //
+    // Vitrin, sira disi bir "engellendin" ekrani degil, siradan bir gizli
+    // hesap gibi gorunmeli: gercek kullanici adi, takma ad ve avatar kalir
+    // (bunlar gizli hesaplarda da herkese aciktir), icerik gizlenir.
     const fakeUser = {
       id: user.id,
-      username: 'gizli-hesap',
-      nickname: 'Gizli hesap',
-      avatar: '',
-      avatar_removed: 1,
-      bio: block.fake_profile ? '...' : '',
+      username: user.username,
+      nickname: user.nickname || user.username,
+      avatar: user.avatar || '',
+      avatar_removed: Number(user.avatar_removed) === 1 ? 1 : 0,
+      bio: '',
       is_private: 1,
       fake_profile: Number(block.fake_profile) === 1,
-      followers_count: block.fake_profile ? counts.followers : 0,
-      following_count: block.fake_profile ? counts.following : 0,
-      posts_count: block.fake_profile ? counts.posts : 0
+      followers_count: counts.followers,
+      following_count: counts.following,
+      posts_count: counts.posts
     };
     return res.json({
       blocked_profile: true, fake_profile: Number(block.fake_profile) === 1,
       user: fakeUser, followers_count: fakeUser.followers_count, following_count: fakeUser.following_count,
-      synthetic_level: !!(block.fake_profile && features.levels && Number(user.show_level_progress) !== 0),
-      synthetic_badges: block.fake_profile && features.badges ? [
-        { type: 'placeholder', name: 'Üye' }, { type: 'placeholder', name: 'Katılımcı' }
-      ] : [], music_tracks: musicTracks, features
+      synthetic_level: !!(features.levels && Number(user.show_level_progress) !== 0),
+      synthetic_badges: [], features
     });
   }
   if (blockByMe) {
@@ -13473,6 +13476,9 @@ app.post('/api/songs', authMiddleware, requireArtistBadge, upload.fields([
   const slug = makeSongSlug(title, id);
   await query('UPDATE songs SET slug=$1 WHERE id=$2', [slug, id]);
   await logAction(req.user.username, 'upload_song', slug);
+  // Yeni sarkiyi oneri motoru icin siniflandir (ruh hali + tur).
+  await muzikOzellikYaz({ id, title, artist_name, genre: genre || '', lyrics: lyrics || '' }).catch(error =>
+    console.error('[müzik-öneri] özellik yazılamadı:', error.message));
   await notifyFollowersOfContent(req.user, 'new_song', 'Yeni müzik', `@${req.user.username} yeni bir müzik paylaştı: ${title}`, '/muzik/' + slug).catch(() => {});
   res.json({ ok: true, slug });
 });
@@ -13745,6 +13751,8 @@ app.post('/api/songs/youtube', authMiddleware, async (req, res) => {
   const slug = makeSongSlug(title, newId);
   await query('UPDATE songs SET slug=$1 WHERE id=$2', [slug, newId]);
   await logAction(req.user.username, 'add_youtube_song', slug).catch(() => {});
+  await muzikOzellikYaz({ id: newId, title, artist_name, genre: '', lyrics: '' }).catch(error =>
+    console.error('[müzik-öneri] özellik yazılamadı:', error.message));
   res.json({ ok: true, id: newId, slug });
 });
 
@@ -13896,6 +13904,165 @@ app.post('/api/songs/:slug/duration', optionalAuth, async (req, res) => {
     res.status(500).json({ error: 'Süre kaydedilemedi.' });
   }
 });
+
+/* ==================================================================
+ * MÜZİK ÖNERİ MOTORU
+ * Bir şarkıdan sonra ne çalacağını belirler. Beş sinyali harmanlar:
+ *   ruh hali · tür · enerji-duygu yakınlığı · aynı sanatçı · ortak dinleyiş
+ * Ağırlıklar adminden ayarlanır.
+ * ================================================================== */
+const MUZIK_MOOD_SOZLUGU = {
+  huzunlu:   { kelimeler:['ağla','ağlıyor','gözyaşı','hüzün','yalnız','yalnızım','özlem','veda','ayrılık','gitti','terk','kayıp','acı','yara','keder','pişman','unut','sad','lonely','cry','goodbye','broken','alone','hurt','tears'], enerji:0.25, valans:0.15 },
+  romantik:  { kelimeler:['aşk','aşkım','sev','seviyorum','sevgilim','kalbim','öpücük','sarıl','canım','bir tanem','love','heart','kiss','baby','forever','darling'], enerji:0.45, valans:0.75 },
+  neseli:    { kelimeler:['dans','eğlence','eğlen','parti','mutlu','neşe','neşeli','bayram','kutlama','şenlik','happy','party','dance','fun','celebrate','sunshine','joy'], enerji:0.80, valans:0.90 },
+  enerjik:   { kelimeler:['koş','ateş','güç','hız','yüksel','patla','kalk','power','fire','run','fight','energy','pump','rise','boost'], enerji:0.95, valans:0.65 },
+  ofkeli:    { kelimeler:['nefret','öfke','isyan','lanet','kahrol','kavga','intikam','hate','rage','anger','riot','revolt'], enerji:0.85, valans:0.20 },
+  karanlik:  { kelimeler:['karanlık','gece','ölüm','korku','gölge','kabus','soğuk','boşluk','dark','night','death','fear','shadow','cold','void'], enerji:0.40, valans:0.15 },
+  sakin:     { kelimeler:['sakin','huzur','uyku','yumuşak','deniz','rüzgar','nefes','dingin','akşam','yavaş','calm','peace','sleep','soft','breeze','quiet','chill'], enerji:0.20, valans:0.60 },
+  epik:      { kelimeler:['destan','kahraman','ordu','marş','vatan','şan','bayrak','yemin','partizan','direniş','zafer','savaş','epic','hero','army','anthem','glory','legend','march','victory'], enerji:0.90, valans:0.55 },
+  nostaljik: { kelimeler:['eski','hatıra','çocukluk','yıllar','geçmiş','anılar','memory','remember','nostalgia'], enerji:0.35, valans:0.45 }
+};
+const MUZIK_TUR_ESLEME = [
+  ['rock',['rock','metal','punk','grunge','alternatif']],
+  ['pop',['pop','synthpop','electropop']],
+  ['rap',['rap','hip hop','hiphop','trap','drill']],
+  ['elektronik',['elektronik','electronic','edm','house','techno','trance','dubstep']],
+  ['arabesk',['arabesk','fantezi']],
+  ['halk',['türkü','halk','folk','bağlama','ozan']],
+  ['klasik',['klasik','classical','orkestra','orchestra','senfoni','piyano','piano','enstrümantal','instrumental']],
+  ['jazz',['jazz','caz','blues','soul','funk']],
+  ['marş',['marş','anthem','askeri','military']],
+  ['sanat',['sanat müziği','tsm','fasıl']],
+  ['slow',['slow','ballad','balad','akustik','acoustic']]
+];
+const MUZIK_TUR_MOOD_EGILIMI = {
+  'marş': 'epik', 'arabesk': 'huzunlu', 'klasik': 'sakin',
+  'slow': 'sakin', 'elektronik': 'enerjik', 'rap': 'enerjik'
+};
+const MUZIK_AGIRLIK_VARSAYILAN = { mood: 35, tur: 25, duygu: 15, sanatci: 10, ortak: 15 };
+
+// Turkce ve Ingilizce kucultme ayri yapilir: toLocaleLowerCase('tr-TR')
+// "ORIGINALE" -> "orıgınale" uretip Ingilizce kelimeleri kacirir.
+function muzikMetinVaryantlari(metin) {
+  const s = String(metin || '');
+  return [s.toLocaleLowerCase('tr-TR'), s.toLowerCase()];
+}
+// Kelime siniriyla arama. Duz alt dize aramasi "parti" kelimesini
+// "partizan" icinde bulup sarkiyi yanlis sinifliyordu.
+function muzikKelimeGecer(metinler, kelime) {
+  const kalip = String(kelime).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${kalip}([^\\p{L}\\p{N}]|$)`, 'u');
+  return metinler.some(m => re.test(m));
+}
+function muzikTurBelirle(genre, baslik, sanatci) {
+  const metinler = muzikMetinVaryantlari(`${genre || ''} ${baslik || ''} ${sanatci || ''}`);
+  for (const [ad, anahtarlar] of MUZIK_TUR_ESLEME) {
+    if (anahtarlar.some(k => muzikKelimeGecer(metinler, k))) return ad;
+  }
+  return 'diğer';
+}
+function muzikRuhHaliBelirle(baslik, sozler, genre, tur) {
+  const metinler = muzikMetinVaryantlari(`${baslik || ''} ${baslik || ''} ${genre || ''} ${String(sozler || '').slice(0, 4000)}`);
+  const puanlar = {};
+  for (const [mood, veri] of Object.entries(MUZIK_MOOD_SOZLUGU)) {
+    let puan = 0;
+    for (const k of veri.kelimeler) if (muzikKelimeGecer(metinler, k)) puan++;
+    if (puan) puanlar[mood] = puan;
+  }
+  const egilim = MUZIK_TUR_MOOD_EGILIMI[tur];
+  if (egilim) puanlar[egilim] = (puanlar[egilim] || 0) + 1.5;
+  const sirali = Object.entries(puanlar).sort((a, b) => b[1] - a[1]);
+  if (!sirali.length) return { mood: 'nötr', enerji: 0.5, valans: 0.5, guven: 0 };
+  const [mood, puan] = sirali[0];
+  const veri = MUZIK_MOOD_SOZLUGU[mood];
+  const toplam = sirali.reduce((t, [, p]) => t + p, 0);
+  return { mood, enerji: veri.enerji, valans: veri.valans, guven: Math.min(1, puan / Math.max(1, toplam)) };
+}
+
+async function muzikAgirliklariOku() {
+  try {
+    const { rows } = await query("SELECT key,value FROM settings WHERE key LIKE 'music_algo_%'");
+    const s = Object.fromEntries(rows.map(r => [r.key, r.value]));
+    const al = (ad, varsayilan) => {
+      const n = Number(s[`music_algo_${ad}`]);
+      return Number.isFinite(n) && n >= 0 && n <= 100 ? n : varsayilan;
+    };
+    return {
+      mood: al('mood', MUZIK_AGIRLIK_VARSAYILAN.mood),
+      tur: al('tur', MUZIK_AGIRLIK_VARSAYILAN.tur),
+      duygu: al('duygu', MUZIK_AGIRLIK_VARSAYILAN.duygu),
+      sanatci: al('sanatci', MUZIK_AGIRLIK_VARSAYILAN.sanatci),
+      ortak: al('ortak', MUZIK_AGIRLIK_VARSAYILAN.ortak),
+      enabled: s.music_algo_enabled !== '0'
+    };
+  } catch (error) {
+    return { ...MUZIK_AGIRLIK_VARSAYILAN, enabled: true };
+  }
+}
+
+// Bir sarkinin ozelliklerini hesaplayip kaydeder (elle girilmisse dokunmaz).
+async function muzikOzellikYaz(song, { zorla = false } = {}) {
+  if (!song?.id) return null;
+  if (!zorla) {
+    const { rows } = await query("SELECT source FROM song_traits WHERE song_id=$1", [song.id]);
+    if (rows.length && rows[0].source === 'manual') return null;
+  }
+  const tur = muzikTurBelirle(song.genre, song.title, song.artist_name);
+  const ruh = muzikRuhHaliBelirle(song.title, song.lyrics, song.genre, tur);
+  await query(
+    `INSERT INTO song_traits (song_id, mood, genre, energy, valence, confidence, source, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,'auto',NOW())
+     ON CONFLICT (song_id) DO UPDATE
+       SET mood=EXCLUDED.mood, genre=EXCLUDED.genre, energy=EXCLUDED.energy,
+           valence=EXCLUDED.valence, confidence=EXCLUDED.confidence,
+           source='auto', updated_at=NOW()
+     WHERE song_traits.source <> 'manual'`,
+    [song.id, ruh.mood, tur, ruh.enerji, ruh.valans, ruh.guven]
+  );
+  return { mood: ruh.mood, genre: tur, energy: ruh.enerji, valence: ruh.valans, confidence: ruh.guven };
+}
+
+// Verilen sarkiya en yakin sarkilar.
+async function muzikBenzerSarkilar(songId, { limit = 20, userId = 0, excludeIds = [] } = {}) {
+  const agirlik = await muzikAgirliklariOku();
+  const toplam = agirlik.mood + agirlik.tur + agirlik.duygu + agirlik.sanatci + agirlik.ortak;
+  const n = deger => (toplam > 0 ? deger / toplam : 0);
+  const haricTut = [Number(songId), ...excludeIds.map(Number).filter(Number.isFinite)];
+  const { rows } = await query(
+    `WITH kaynak AS (
+       SELECT s.id, s.artist_name, t.mood, t.genre, t.energy, t.valence
+       FROM songs s LEFT JOIN song_traits t ON t.song_id = s.id
+       WHERE s.id = $1
+     ),
+     ortak AS (
+       SELECT b.song_id, COUNT(DISTINCT b.user_id)::real AS kisi
+       FROM user_song_plays a
+       JOIN user_song_plays b ON b.user_id = a.user_id AND b.song_id <> a.song_id
+       WHERE a.song_id = $1
+       GROUP BY b.song_id
+     )
+     SELECT s.id, s.slug, s.title, s.artist_name, s.cover_url, s.audio_url,
+            s.youtube_id, s.source, s.remastered_audio_url, s.duration_seconds,
+            t.mood, t.genre,
+            ( $3::real * (CASE WHEN t.mood IS NOT NULL AND t.mood = k.mood THEN 1 ELSE 0 END)
+            + $4::real * (CASE WHEN t.genre IS NOT NULL AND t.genre = k.genre THEN 1 ELSE 0 END)
+            + $5::real * (1 - LEAST(1, (ABS(COALESCE(t.energy,0.5) - COALESCE(k.energy,0.5))
+                                      + ABS(COALESCE(t.valence,0.5) - COALESCE(k.valence,0.5))) / 2))
+            + $6::real * (CASE WHEN s.artist_name = k.artist_name THEN 1 ELSE 0 END)
+            + $7::real * COALESCE(o.kisi / NULLIF((SELECT MAX(kisi) FROM ortak), 0), 0)
+            ) AS skor
+     FROM songs s
+     CROSS JOIN kaynak k
+     LEFT JOIN song_traits t ON t.song_id = s.id
+     LEFT JOIN ortak o ON o.song_id = s.id
+     WHERE s.status = 'active' AND s.id <> ALL($2::bigint[])
+     ORDER BY skor DESC, s.play_count DESC NULLS LAST, s.id DESC
+     LIMIT $8`,
+    [songId, haricTut, n(agirlik.mood), n(agirlik.tur), n(agirlik.duygu),
+     n(agirlik.sanatci), n(agirlik.ortak), Math.min(50, Math.max(1, limit))]
+  );
+  return rows;
+}
 
 app.post('/api/songs/:slug/play', optionalAuth, async (req, res) => {
   const { rows } = await query("SELECT id FROM songs WHERE slug=$1 AND status='active' AND (song_type <> 'other' OR COALESCE((SELECT value FROM settings WHERE key='other_songs_enabled'), '1') <> '0')", [req.params.slug]);
@@ -14382,14 +14549,21 @@ app.get('/api/playlists/discover', authMiddleware, async (req, res) => {
 app.get('/api/playlists', authMiddleware, async (req, res) => {
   try {
     const { rows } = await query(
-      `SELECT p.*, owner.username AS owner_username, CAST(COUNT(ps.id) AS INTEGER) as song_count
+      // Kaydedilmis listelerde sayim ve bilgiler KAYNAK listeden okunur;
+      // kopyanin kendi satirlari artik tutulmuyor.
+      `SELECT p.id, p.public_id, p.user_id, p.emoji, p.is_public, p.created_at, p.source_playlist_id,
+              COALESCE(source_playlist.name, p.name) AS name,
+              COALESCE(source_playlist.description, p.description) AS description,
+              COALESCE(NULLIF(source_playlist.cover_url, ''), p.cover_url) AS cover_url,
+              owner.username AS owner_username,
+              CAST(COUNT(ps.id) AS INTEGER) as song_count
        FROM playlists p
-       LEFT JOIN playlist_songs ps ON ps.playlist_id = p.id
        LEFT JOIN playlists source_playlist ON source_playlist.id = p.source_playlist_id
+       LEFT JOIN playlist_songs ps ON ps.playlist_id = COALESCE(p.source_playlist_id, p.id)
        LEFT JOIN users owner ON owner.id = COALESCE(source_playlist.user_id, p.user_id)
        WHERE p.user_id = $1
          AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type='playlist' AND a.content_id=p.id::text)
-       GROUP BY p.id, owner.username
+       GROUP BY p.id, source_playlist.name, source_playlist.description, source_playlist.cover_url, owner.username
        ORDER BY p.created_at DESC`,
       [req.user.id]
     );
@@ -14523,6 +14697,9 @@ app.get('/api/playlists/:id', optionalAuth, async (req, res) => {
     if (!pl.length) return res.status(404).json({ error: 'Playlist bulunamadı' });
     const isOwner = !!req.user && String(pl[0].user_id) === String(req.user.id);
     if (!pl[0].is_public && !isOwner) return res.status(404).json({ error: 'Playlist bulunamadı' });
+    // Kaydedilmis bir listede icerik kaynaktan okunur; boylece kaynak
+    // degistiginde kutuphanedeki kayit da aninda guncellenir.
+    const icerikId = pl[0].source_playlist_id || pl[0].id;
     const { rows: songs } = await query(
       `SELECT ps.id as ps_id, ps.position, ps.added_at, ps.play_count AS playlist_play_count,
               s.id, s.slug, s.title, s.artist_name, s.cover_url, s.audio_url, s.play_count, s.lyrics, s.lyrics_timed,
@@ -14531,8 +14708,19 @@ app.get('/api/playlists/:id', optionalAuth, async (req, res) => {
        JOIN songs s ON s.id = ps.song_id
        WHERE ps.playlist_id = $1 AND s.status = 'active'
        ORDER BY ps.position ASC, ps.added_at ASC`,
-      [pl[0].id]
+      [icerikId]
     );
+    // Ad, aciklama ve kapak da kaynaktan gelsin: kaynak yeniden adlandirilinca
+    // kutuphanedeki kayit eski adla kalmasin.
+    if (pl[0].source_playlist_id) {
+      const { rows: kaynak } = await query(
+        'SELECT name, description, cover_url FROM playlists WHERE id=$1', [pl[0].source_playlist_id]);
+      if (kaynak.length) {
+        pl[0].name = kaynak[0].name;
+        pl[0].description = kaynak[0].description;
+        pl[0].cover_url = kaynak[0].cover_url;
+      }
+    }
     // Istatistikler her zaman asil playlist uzerinden sayilir: kaydedilmis bir
     // kopyaya bakiliyorsa da kaynak listenin rakamlari gosterilir.
     const statsId = pl[0].source_playlist_id || pl[0].id;
@@ -14562,12 +14750,40 @@ app.post('/api/playlists/:id/save', authMiddleware, async (req, res) => {
     const { rows: source } = await query('SELECT * FROM playlists WHERE public_id=$1 OR id::text=$1', [req.params.id]);
     if (!source.length || !source[0].is_public) return res.status(404).json({ error: 'Playlist bulunamadı' });
     const p = source[0];
-    const { rows: created } = await query(`INSERT INTO playlists (user_id,public_id,name,description,emoji,cover_url,is_public,source_playlist_id)
-      VALUES ($1,$2,$3,$4,$5,$6,1,$7) RETURNING *`, [req.user.id, createPlaylistPublicId(), p.name, p.description, '', p.cover_url || '', p.source_playlist_id || p.id]);
-    await query(`INSERT INTO playlist_songs (playlist_id,song_id,position)
-      SELECT $1,song_id,position FROM playlist_songs WHERE playlist_id=$2 ORDER BY position`, [created[0].id, p.id]);
+    // Kaynak her zaman asil listedir; bir kopyanin kopyasi tutulmaz.
+    const kaynakId = p.source_playlist_id || p.id;
+    // Kendi listeni kutuphaneye eklemek anlamsiz.
+    const { rows: asil } = await query('SELECT user_id FROM playlists WHERE id=$1', [kaynakId]);
+    if (asil.length && String(asil[0].user_id) === String(req.user.id)) {
+      return res.status(400).json({ error: 'Bu liste zaten senin.' });
+    }
+    // Zaten eklenmisse yenisini olusturma: eskiden her tiklama yeni bir
+    // kayit uretiyor ve ayni liste kutuphanede defalarca gorunuyordu.
+    const { rows: mevcut } = await query(
+      'SELECT * FROM playlists WHERE user_id=$1 AND source_playlist_id=$2 LIMIT 1',
+      [req.user.id, kaynakId]
+    );
+    if (mevcut.length) return res.json({ ...mevcut[0], already_saved: true });
+    // Sarkilar KOPYALANMAZ. Kayit sadece bir referanstir; icerik okunurken
+    // her zaman kaynak listeden alinir, boylece guncel kalir.
+    const { rows: created } = await query(
+      `INSERT INTO playlists (user_id,public_id,name,description,emoji,cover_url,is_public,source_playlist_id)
+       VALUES ($1,$2,$3,$4,$5,$6,1,$7) RETURNING *`,
+      [req.user.id, createPlaylistPublicId(), p.name, p.description, '', p.cover_url || '', kaynakId]
+    );
     res.json(created[0]);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) {
+    // Es zamanli iki istek ayni anda eklemeye calisirsa benzersiz indeks
+    // devreye girer; hata vermek yerine mevcut kaydi don.
+    if (e.code === '23505') {
+      const { rows: source } = await query('SELECT id, source_playlist_id FROM playlists WHERE public_id=$1 OR id::text=$1', [req.params.id]);
+      const kaynakId = source[0]?.source_playlist_id || source[0]?.id;
+      const { rows: mevcut } = await query(
+        'SELECT * FROM playlists WHERE user_id=$1 AND source_playlist_id=$2 LIMIT 1', [req.user.id, kaynakId]);
+      if (mevcut.length) return res.json({ ...mevcut[0], already_saved: true });
+    }
+    res.status(500).json({ error: e.message });
+  }
 });
 
 app.delete('/api/playlists/:id', authMiddleware, async (req, res) => {
@@ -20185,6 +20401,135 @@ async function recommendContentIds(userId, contentType, options = {}) {
     return [];
   }
 }
+
+
+// --- Oneri uclari ---
+app.get('/api/songs/:slug/similar', optionalAuth, async (req, res) => {
+  try {
+    const { rows } = await query("SELECT id FROM songs WHERE (slug=$1 OR id::text=$1) AND status='active'", [req.params.slug]);
+    if (!rows.length) return res.status(404).json({ error: 'Müzik bulunamadı' });
+    const agirlik = await muzikAgirliklariOku();
+    if (!agirlik.enabled) return res.json([]);
+    const haric = String(req.query.exclude || '').split(',').map(Number).filter(Number.isFinite);
+    const liste = await muzikBenzerSarkilar(rows[0].id, {
+      limit: Number.parseInt(req.query.limit, 10) || 20,
+      userId: req.user?.id || 0,
+      excludeIds: haric
+    });
+    res.json(liste);
+  } catch (error) {
+    console.error('[müzik-öneri] başarısız:', error.message);
+    res.json([]);
+  }
+});
+
+// --- Admin: müzik algoritması ---
+app.get('/api/admin/music-algorithm', adminMiddleware, async (req, res) => {
+  try {
+    const agirlik = await muzikAgirliklariOku();
+    const { rows: dagilim } = await query(
+      `SELECT t.mood, COUNT(*)::int AS adet FROM song_traits t
+       JOIN songs s ON s.id = t.song_id AND s.status='active'
+       GROUP BY t.mood ORDER BY COUNT(*) DESC`);
+    const { rows: turler } = await query(
+      `SELECT t.genre, COUNT(*)::int AS adet FROM song_traits t
+       JOIN songs s ON s.id = t.song_id AND s.status='active'
+       GROUP BY t.genre ORDER BY COUNT(*) DESC`);
+    const { rows: kapsam } = await query(
+      `SELECT (SELECT COUNT(*) FROM songs WHERE status='active')::int AS toplam,
+              (SELECT COUNT(*) FROM song_traits t JOIN songs s ON s.id=t.song_id AND s.status='active')::int AS islenmis,
+              (SELECT COUNT(*) FROM song_traits WHERE source='manual')::int AS elle`);
+    res.json({ weights: agirlik, moods: dagilim, genres: turler, coverage: kapsam[0] });
+  } catch (error) {
+    res.status(500).json({ error: 'Algoritma bilgisi okunamadı: ' + error.message });
+  }
+});
+
+app.put('/api/admin/music-algorithm', adminMiddleware, async (req, res) => {
+  const sayi = v => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n) : null;
+  };
+  const alanlar = ['mood', 'tur', 'duygu', 'sanatci', 'ortak'];
+  const degerler = {};
+  for (const ad of alanlar) {
+    const v = sayi(req.body[ad]);
+    if (v === null) return res.status(400).json({ error: `"${ad}" 0 ile 100 arasında olmalı.` });
+    degerler[ad] = v;
+  }
+  if (alanlar.reduce((t, ad) => t + degerler[ad], 0) === 0) {
+    return res.status(400).json({ error: 'Ağırlıkların toplamı sıfır olamaz.' });
+  }
+  try {
+    for (const ad of alanlar) {
+      await query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+        [`music_algo_${ad}`, String(degerler[ad])]);
+    }
+    await query("INSERT INTO settings (key,value) VALUES ('music_algo_enabled',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+      [req.body.enabled === false ? '0' : '1']);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Kaydedilemedi: ' + error.message });
+  }
+});
+
+// Tum katalogu yeniden tarar (elle duzenlenenlere dokunmaz).
+app.post('/api/admin/music-algorithm/scan', adminMiddleware, async (req, res) => {
+  try {
+    const zorla = req.body?.force === true;
+    const { rows: sarkilar } = await query(
+      "SELECT id, title, artist_name, genre, lyrics FROM songs WHERE status='active'");
+    let islenen = 0, atlanan = 0;
+    for (const sarki of sarkilar) {
+      const sonuc = await muzikOzellikYaz(sarki, { zorla });
+      if (sonuc) islenen++; else atlanan++;
+    }
+    res.json({ ok: true, islenen, atlanan, toplam: sarkilar.length });
+  } catch (error) {
+    res.status(500).json({ error: 'Tarama başarısız: ' + error.message });
+  }
+});
+
+// Tek şarkının özelliklerini görüntüle / elle değiştir
+app.get('/api/admin/music-algorithm/song', adminMiddleware, async (req, res) => {
+  const terim = String(req.query.q || '').trim();
+  if (!terim) return res.json([]);
+  try {
+    const { rows } = await query(
+      `SELECT s.id, s.title, s.artist_name, s.genre AS raw_genre,
+              t.mood, t.genre, t.energy, t.valence, t.confidence, t.source
+       FROM songs s LEFT JOIN song_traits t ON t.song_id = s.id
+       WHERE s.status='active'
+         AND (LOWER(s.title) LIKE LOWER($1) OR LOWER(s.artist_name) LIKE LOWER($1))
+       ORDER BY s.play_count DESC NULLS LAST LIMIT 30`,
+      [`%${terim}%`]);
+    res.json(rows);
+  } catch (error) {
+    res.json([]);
+  }
+});
+
+app.put('/api/admin/music-algorithm/song/:id', adminMiddleware, async (req, res) => {
+  const mood = String(req.body.mood || '').trim().slice(0, 30);
+  const genre = String(req.body.genre || '').trim().slice(0, 30);
+  const enerji = Math.min(1, Math.max(0, Number(req.body.energy)));
+  const valans = Math.min(1, Math.max(0, Number(req.body.valence)));
+  if (!mood || !genre || !Number.isFinite(enerji) || !Number.isFinite(valans)) {
+    return res.status(400).json({ error: 'Eksik ya da geçersiz değer.' });
+  }
+  try {
+    await query(
+      `INSERT INTO song_traits (song_id, mood, genre, energy, valence, confidence, source, updated_at)
+       VALUES ($1,$2,$3,$4,$5,1,'manual',NOW())
+       ON CONFLICT (song_id) DO UPDATE
+         SET mood=EXCLUDED.mood, genre=EXCLUDED.genre, energy=EXCLUDED.energy,
+             valence=EXCLUDED.valence, confidence=1, source='manual', updated_at=NOW()`,
+      [req.params.id, mood, genre, enerji, valans]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Kaydedilemedi: ' + error.message });
+  }
+});
 
 // --- Etiket uclari ---
 // --- Adminden akis karisimi ---

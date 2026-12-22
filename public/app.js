@@ -14360,23 +14360,51 @@ async function renderProfile(app, username) {
     return;
   }
 
-  // Engellenen profil: içerik gizli
+  // Engellenen profil: siradan bir gizli hesap gibi gorunur.
+  // Burada eskiden "Bu kullanici seni engelledi" yaziyor ve hesabin
+  // yayimladigi muzikler listeleniyordu. Ikisi de kaldirildi: engellenen
+  // kisi engellendigini anlamamali ve hicbir icerik gormemeli.
   if (data.blocked_profile) {
-    app.innerHTML = `<div class="container page">
-      <section class="card card-body" style="max-width:620px;margin:48px auto;text-align:center;padding:36px">
-        <i class="fas fa-user-slash" style="font-size:36px;color:var(--accent-red2)"></i>
-        <h2 style="margin:16px 0 8px">Bu kullanıcı seni engelledi</h2>
-        <p style="color:var(--text-muted)">Hesap gizli. Bu hesap seni engellediği için profil bilgileri ve paylaşımları gizlendi.</p>
-        ${data.fake_profile ? `<p style="color:var(--text-muted)">Hesap gizli · Biyografi: ...</p><div class="profile-stats">
-          <div class="profile-stat"><div class="profile-stat-num">${Number(data.followers_count || 0)}</div><div class="profile-stat-label">Takipçi</div></div>
-          <div class="profile-stat"><div class="profile-stat-num">${Number(data.following_count || 0)}</div><div class="profile-stat-label">Takip</div></div>
-          <div class="profile-stat"><div class="profile-stat-num">${Number(data.user?.posts_count || 0)}</div><div class="profile-stat-label">Paylaşım</div></div>
-        </div>${data.synthetic_level ? '<div aria-label="Seviye bilgisi" style="height:8px;background:var(--bg-card2);border-radius:8px;margin:14px auto;max-width:360px;overflow:hidden"><span style="display:block;width:42%;height:100%;background:var(--accent-red2)"></span></div>' : ''}
-        ${data.synthetic_badges?.length ? `<div class="profile-badges-row">${data.synthetic_badges.map(badge => `<span class="profile-badge">${escHtml(badge.name)}</span>`).join('')}</div>` : ''}` : ''}
-        ${data.music_tracks?.length ? `<div style="margin:20px auto 0;max-width:520px;text-align:left"><h3><i class="fas fa-music"></i> Yayımlanan müzikler</h3>${data.music_tracks.map(track => `<a href="/muzik/${encodeURIComponent(track.slug)}" data-link style="display:flex;align-items:center;gap:10px;padding:8px;border-bottom:1px solid var(--border);color:var(--text-primary)">${track.cover_url ? `<img src="${escHtml(track.cover_url)}" alt="" style="width:40px;height:40px;object-fit:cover;border-radius:6px">` : '<i class="fas fa-music"></i>'}<span><b>${escHtml(track.title)}</b><small style="display:block;color:var(--text-muted)">${escHtml(track.artist_name || '')}</small></span></a>`).join('')}</div>` : ''}
-        <button type="button" class="btn btn-outline" disabled><i class="fas fa-user-slash"></i> Engellenmiş profil</button>
+    const gizliKullanici = data.user || {};
+    const gizliAd = gizliKullanici.nickname || gizliKullanici.username || '';
+    const avatarVar = gizliKullanici.avatar && Number(gizliKullanici.avatar_removed) !== 1;
+    app.innerHTML = `<div class="container page profile-page">
+      <div class="profile-header">
+        <div class="profile-avatar-wrap">
+          ${avatarVar
+            ? `<img src="${escHtml(gizliKullanici.avatar)}" class="profile-avatar" alt="" />`
+            : '<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>'}
+        </div>
+        <div class="profile-info">
+          <div class="profile-username">
+            <span class="profile-name-identity">
+              <strong><i class="fas fa-lock profile-private-lock" title="Gizli hesap"></i> ${escHtml(gizliAd)}</strong>
+              <small>@${escHtml(gizliKullanici.username || '')}</small>
+            </span>
+          </div>
+          <div class="profile-stats">
+            <div class="profile-stat"><div class="profile-stat-num">${Number(data.followers_count || 0)}</div><div class="profile-stat-label">Takipçi</div></div>
+            <div class="profile-stat"><div class="profile-stat-num">${Number(data.following_count || 0)}</div><div class="profile-stat-label">Takip</div></div>
+            <div class="profile-stat"><div class="profile-stat-num">${Number(gizliKullanici.posts_count || 0)}</div><div class="profile-stat-label">Paylaşım</div></div>
+          </div>
+          <div class="profile-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="profile-private-follow"><i class="fas fa-user-plus"></i> Takip et</button>
+          </div>
+        </div>
+      </div>
+      <section class="card card-body profile-private-notice" style="text-align:center;margin-top:18px;padding:34px 20px">
+        <i class="fas fa-lock" style="font-size:30px;opacity:.6"></i>
+        <h3 style="margin:14px 0 6px">Bu hesap gizli</h3>
+        <p style="color:var(--text-muted);margin:0">Paylaşımlarını görmek için bu hesabı takip etmelisin.</p>
       </section>
     </div>`;
+    // Takip istegi gonderilmis gibi davranir; istek gercekte iletilmez.
+    document.getElementById('profile-private-follow')?.addEventListener('click', event => {
+      const dugme = event.currentTarget;
+      dugme.disabled = true;
+      dugme.innerHTML = '<i class="fas fa-clock"></i> İstek gönderildi';
+      toast('Takip isteği gönderildi');
+    });
     return;
   }
 
@@ -23896,15 +23924,25 @@ async function renderFriends(app) {
         const action = blockedByMe
           ? '<span class="search-blocked-pill" title="Bu kullanıcıyı engelledin"><i class="fas fa-user-slash" aria-hidden="true"></i> Engellendi</span>'
           : blockedMe
-            ? '<span class="search-blocked-pill is-muted" title="Bu kullanıcı seni engelledi"><i class="fas fa-ban" aria-hidden="true"></i> Erişim yok</span>'
+            // Engellenen kisi engellendigini anlamamali: satir siradan bir
+            // kullanici satiri gibi cizilir. Dugme istegi sunucuya tasimaz,
+            // yalnizca gonderilmis gibi gorunur.
+            ? `<button class="btn btn-primary btn-sm send-friend-btn" data-username="${escHtml(u.username)}" data-silent-request="1"><i class="fas fa-user-plus"></i> Arkadaş ekle</button>`
             : `<button class="btn ${requestPending || accepted ? 'btn-outline' : 'btn-primary'} btn-sm send-friend-btn" data-username="${escHtml(u.username)}" ${requestPending || accepted ? 'disabled' : ''}><i class="fas fa-user-plus"></i> ${accepted ? 'Arkadaşsınız' : requestPending ? 'İstek gönderildi' : 'Arkadaş ekle'}</button>`;
-        return `<div class="search-user-row${blockedByMe || blockedMe ? ' is-blocked' : ''}" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
+        return `<div class="search-user-row${blockedByMe ? ' is-blocked' : ''}" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
         ${hasUsableAvatar(u) ? `<img src="${escHtml(u.avatar)}" class="avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
         <a href="${profileRoute(u.username)}" data-link class="user-identity" style="flex:1;color:var(--text-primary);font-size:14px"><strong>${escHtml(u.nickname || u.username)}</strong><small>@${escHtml(u.username)}</small></a>
         ${action}
       </div>`; }).join('');
       $$('.send-friend-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
+          if (btn.dataset.silentRequest === '1') {
+            btn.innerHTML = '<i class="fas fa-clock"></i> İstek gönderildi';
+            btn.disabled = true;
+            btn.classList.remove('btn-primary');
+            btn.classList.add('btn-outline');
+            return;
+          }
           try {
         await api(`/friends/request/${encodeURIComponent(btn.dataset.username)}`, { method: 'POST' });
         btn.innerHTML = '<i class="fas fa-clock"></i> İstek gönderildi';

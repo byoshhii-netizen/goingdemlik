@@ -85,7 +85,6 @@ img[src*=".gif"] {
  * 4) INSTAGRAM TARZI REALS YORUM SHEET'İ
  * ------------------------------------------------------------------ */
 .ig-reels-comments-sheet,
-#reals-comments-sheet,
 .reals-comments-modal {
   position: fixed !important;
   left: 0; right: 0; bottom: 0;
@@ -197,7 +196,7 @@ img[src*=".gif"] {
   padding: 4px 6px; cursor: pointer;
 }
 @media (max-width: 420px) {
-  .ig-reels-comments-sheet, #reals-comments-sheet { max-height: 85vh; }
+  .ig-reels-comments-sheet { max-height: 85vh; }
 }
 
 /* ------------------------------------------------------------------
@@ -4207,32 +4206,6 @@ html.has-default-avatar .settings-dm-preview-avatar:not(:has(img)) > i {
 }
 
 /* ==================================================================
- * REALS YORUM PANELİ — geniş ekranda hizalama
- * Panel ekranın tamamına yayılıyordu: Reals videosu ortada dar bir
- * çerçevedeyken yorumlar sağa sola taşıp bozuk duruyordu. Artık geniş
- * ekranda video çerçevesiyle aynı genişlikte ve ortalanmış açılıyor.
- * ================================================================== */
-@media (min-width: 769px) {
-  .ig-reels-comments-sheet,
-  #reals-comments-sheet,
-  .reals-comments-modal {
-    left: 50% !important;
-    right: auto !important;
-    bottom: 22px !important;
-    width: min(430px, 92vw) !important;
-    max-height: 68vh !important;
-    min-height: 320px !important;
-    border-radius: 20px !important;
-    animation: igCommentsUpCenter .28s cubic-bezier(.2, .9, .3, 1.1) !important;
-    transform: translateX(-50%);
-  }
-}
-@keyframes igCommentsUpCenter {
-  from { transform: translate(-50%, 24px); opacity: 0; }
-  to   { transform: translate(-50%, 0); opacity: 1; }
-}
-
-/* ==================================================================
  * AVATAR BOZULMALARI
  * Profil görselleri bazı yerlerde ovale/yamuk görünüyordu: kutuya en-boy
  * oranı verilmediği için yükseklik içeriğe göre değişiyor, `object-fit`
@@ -5022,4 +4995,130 @@ img[class*="avatar"] {
   max-height: none !important;
   object-fit: contain !important;
   background: #080808;
+}
+
+/* ==================================================================
+ * REALS YORUM PANELİ — sayfa düzeni
+ * Panelin kabuğu (.ig-sheet / .ig-sheet-panel / .ig-sheet-backdrop)
+ * için hiçbir stil yazılmamıştı; kaplayıcı normal akışta sıradan bir
+ * div olarak kalıyor, panel de sayfanın ortasında rastgele bir yere
+ * düşüyordu. Yorum satırındaki kendi avatarımızın (.ig-comment-me)
+ * da hiç kuralı yoktu, bu yüzden esneyip yamuluyordu.
+ * ================================================================== */
+#reals-comments-sheet.ig-sheet,
+.ig-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+.ig-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, .55);
+  opacity: 0;
+  transition: opacity .22s ease;
+  pointer-events: auto;
+}
+.ig-sheet.is-open .ig-sheet-backdrop { opacity: 1; }
+
+.ig-sheet-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  height: min(72vh, 620px);
+  max-height: 86vh;
+  background: var(--bg-card, #16161c);
+  border: 1px solid rgba(255, 255, 255, .09);
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -18px 50px rgba(0, 0, 0, .55);
+  transform: translateY(100%);
+  transition: transform .26s cubic-bezier(.2, .9, .3, 1.05);
+  pointer-events: auto;
+  overflow: hidden;
+}
+.ig-sheet.is-open .ig-sheet-panel { transform: translateY(0); }
+
+.ig-sheet-grabber {
+  display: block;
+  width: 38px;
+  height: 4px;
+  margin: 8px auto 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .22);
+  flex: 0 0 auto;
+}
+.ig-comments-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  padding: 8px 48px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+  flex: 0 0 auto;
+}
+.ig-comments-header strong { font-size: 15px; }
+.ig-comments-close {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  background: rgba(255, 255, 255, .08);
+  color: var(--text-primary);
+}
+.ig-sheet-panel .ig-comments-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+.ig-comments-loading { display: grid; place-items: center; padding: 28px 0; }
+.ig-sheet-panel .ig-comment-form,
+.ig-sheet-panel .ig-comment-login {
+  flex: 0 0 auto;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Yorum satırındaki kendi avatarımız: her zaman kare ve kırpılmış. */
+.ig-comment-me {
+  width: 32px !important;
+  height: 32px !important;
+  flex: 0 0 32px !important;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  object-fit: cover !important;
+  object-position: center !important;
+  background: var(--bg-card2, #22222a);
+}
+.ig-comment-me.avatar-placeholder {
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+}
+
+/* Geniş ekranda panel alta yapışmak yerine ortada dursun. */
+@media (min-width: 900px) {
+  .ig-sheet { align-items: center; }
+  .ig-sheet-panel {
+    max-width: 440px;
+    height: min(76vh, 660px);
+    border-radius: 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, .09);
+    transform: translateY(18px) scale(.98);
+    opacity: 0;
+    transition: transform .24s ease, opacity .24s ease;
+  }
+  .ig-sheet.is-open .ig-sheet-panel { transform: translateY(0) scale(1); opacity: 1; }
 }

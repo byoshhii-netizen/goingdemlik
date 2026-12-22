@@ -2385,6 +2385,38 @@ async function initDb() {
     )`,
     "CREATE INDEX IF NOT EXISTS idx_group_member_roles_user ON group_member_roles(group_id, user_id)",
     // Okunmamis rozetleri icin son okunan mesaj
+    // === MUZIK ONERI MOTORU: SARKI OZELLIKLERI ===
+    `CREATE TABLE IF NOT EXISTS song_traits (
+      song_id BIGINT PRIMARY KEY,
+      mood TEXT NOT NULL DEFAULT 'nötr',
+      genre TEXT NOT NULL DEFAULT 'diğer',
+      energy REAL NOT NULL DEFAULT 0.5,
+      valence REAL NOT NULL DEFAULT 0.5,
+      confidence REAL NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'auto',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_song_traits_mood ON song_traits(mood)",
+    "CREATE INDEX IF NOT EXISTS idx_song_traits_genre ON song_traits(genre)",
+
+    // === PLAYLIST KUTUPHANESI DUZELTMESI ===
+    // Baskasinin listesi kutuphaneye eklenince sarkilari KOPYALANIYORDU:
+    // kaynak liste degisince kopya eskimis kaliyordu. Ustelik ayni liste
+    // defalarca eklenebiliyor, her biri ayri bir listeymis gibi duruyordu.
+    // Artik kayit bir referans; sarkilar her zaman kaynaktan okunuyor.
+    // 1) Ayni kaynaktan coklu kayitlarda en eskisi tutulur
+    `DELETE FROM playlists p USING playlists tut
+      WHERE p.source_playlist_id IS NOT NULL
+        AND tut.source_playlist_id = p.source_playlist_id
+        AND tut.user_id = p.user_id
+        AND tut.id < p.id`,
+    // 2) Kopyalarin donmus sarki satirlari artik okunmuyor, temizlenir
+    `DELETE FROM playlist_songs ps USING playlists p
+      WHERE ps.playlist_id = p.id AND p.source_playlist_id IS NOT NULL`,
+    // 3) Bundan sonra ayni liste ikinci kez kaydedilemez
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_playlists_kaynak_tek
+       ON playlists (user_id, source_playlist_id)
+       WHERE source_playlist_id IS NOT NULL`,
     `CREATE TABLE IF NOT EXISTS group_channel_reads (
       channel_id BIGINT NOT NULL,
       user_id BIGINT NOT NULL,
