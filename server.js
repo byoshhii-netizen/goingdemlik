@@ -15687,8 +15687,11 @@ app.get('/ismaildemircan', async (req, res) => {
   }
 });
 
-// Admin: kurucu sayfasini duzenle
-app.get('/api/admin/founder', adminMiddleware, async (req, res) => {
+// Admin: kurucu TANITIM SAYFASI (/ismaildemircan) icerigi.
+// DIKKAT: '/api/admin/founder' adresi zaten kurucu ROZETI icin kullaniliyor.
+// Ayni yolu kullaninca Express ilk rotayi calistirip "Kurucu kullanici adi
+// zorunludur" hatasi veriyordu; bu yuzden ayri bir yol kullanilir.
+app.get('/api/admin/founder-page', adminMiddleware, async (req, res) => {
   try {
     const veri = await kurucuVerisiOku();
     res.json(veri);
@@ -15697,7 +15700,7 @@ app.get('/api/admin/founder', adminMiddleware, async (req, res) => {
   }
 });
 
-app.put('/api/admin/founder', adminMiddleware, async (req, res) => {
+app.put('/api/admin/founder-page', adminMiddleware, async (req, res) => {
   const metin = (deger, uzunluk) => String(deger ?? '').slice(0, uzunluk);
   const guvenliBaglanti = url => {
     const s = String(url || '').trim();

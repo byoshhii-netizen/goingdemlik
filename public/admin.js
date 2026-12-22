@@ -4279,7 +4279,7 @@ function smartSearchRowHTML(item) {
 // Muzik oneri algoritmasi: agirliklar, kapsam, dagilim ve sarki bazli duzeltme.
 // KURUCU: /ismaildemircan sayfasinin butun icerigi buradan yonetilir.
 async function renderFounderPage(main) {
-  const veri = await adminApi('/founder');
+  const veri = await adminApi('/founder-page');
   const baglantilar = Array.isArray(veri.links) ? veri.links : [];
   const gercekler = Array.isArray(veri.facts) ? veri.facts : [];
 
@@ -4395,7 +4395,7 @@ async function renderFounderPage(main) {
     };
     durum.textContent = 'Kaydediliyor...';
     try {
-      await adminApi('/founder', { method: 'PUT', body: JSON.stringify(govde) });
+      await adminApi('/founder-page', { method: 'PUT', body: JSON.stringify(govde) });
       durum.textContent = 'Kaydedildi. Sayfa kaynağı güncellendi.';
       toast('Kurucu sayfası güncellendi', 'success');
     } catch (error) {

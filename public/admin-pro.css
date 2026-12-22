@@ -1496,6 +1496,18 @@ a.adm-kpi:hover { border-color: var(--border-strong); background: var(--bg3); tr
   background: var(--adm-bg, #14141a);
   border-top: 1px solid var(--adm-border, rgba(127,127,127,.18));
 }
+/* Kaydet dugmesi tema rengine bagli kalmasin: panel vurgusu beyaza yakin
+   oldugunda yazi da beyaz kalip dugme bos bir dikdortgen gibi gorunuyordu. */
+#kurucu-save {
+  background: #1f8f4e !important;
+  border: 1px solid #1f8f4e !important;
+  color: #ffffff !important;
+  text-shadow: none !important;
+  font-weight: 650;
+}
+#kurucu-save:hover { background: #24a259 !important; border-color: #24a259 !important; }
+#kurucu-save i, #kurucu-save span { color: #ffffff !important; }
+#kurucu-save:disabled { opacity: .6; }
 @media (max-width: 1000px) {
   .kurucu-grid { grid-template-columns: minmax(0, 1fr); }
   .kurucu-satir { grid-template-columns: minmax(0, 1fr) 34px; }
