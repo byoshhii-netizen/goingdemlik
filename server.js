@@ -7822,7 +7822,7 @@ app.put('/api/me/badges/:key', authMiddleware, async (req, res) => {
 });
 
 app.put('/api/profile', authMiddleware, upload.single('avatar'), async (req, res) => {
-  const { bio, links, name_color, name_color_mode, name_gradient, show_level_badge, show_level_progress, show_level_color, title, location, allow_mentions, tag_permission, badge_name, badge_icon, badge_color, badge_display, is_private, show_in_suggestions, dm_message_permission, avatar_removed } = req.body;
+  const { bio, links, name_color, name_color_mode, name_gradient, show_level_badge, show_level_progress, show_level_color, title, location, allow_mentions, tag_permission, badge_name, badge_icon, badge_color, badge_display, is_private, show_in_suggestions, dm_message_permission, avatar_removed, profile_background_hidden } = req.body;
   if (bio !== undefined && String(bio).length > 500) return res.status(400).json({ error: 'Biyografi en fazla 500 karakter olabilir.' });
   if (title !== undefined && String(title).length > 100) return res.status(400).json({ error: 'Ünvan en fazla 100 karakter olabilir.' });
   if (location !== undefined && String(location).length > 100) return res.status(400).json({ error: 'Konum en fazla 100 karakter olabilir.' });
@@ -7876,7 +7876,7 @@ app.put('/api/profile', authMiddleware, upload.single('avatar'), async (req, res
   const resolvedTagPermission = ['friends', 'everyone', 'nobody'].includes(tag_permission) ? tag_permission : (req.user.tag_permission || 'everyone');
   const resolvedDmPermission = ['everyone', 'friends', 'followers'].includes(dm_message_permission)
     ? dm_message_permission : (req.user.dm_message_permission || 'everyone');
-  await query('UPDATE users SET bio=$1,links=$2,name_color=$3,name_color_mode=$4,name_gradient=$5,show_level_badge=$6,show_level_progress=$7,show_level_color=$8,avatar=$9,avatar_removed=$10,title=$11,location=$12,allow_mentions=$13,tag_permission=$14,badge_name=$15,badge_icon=$16,badge_color=$17,badge_display=$18,is_private=$19,show_in_suggestions=$20,dm_message_permission=$21 WHERE id=$22',
+  await query('UPDATE users SET bio=$1,links=$2,name_color=$3,name_color_mode=$4,name_gradient=$5,show_level_badge=$6,show_level_progress=$7,show_level_color=$8,avatar=$9,avatar_removed=$10,title=$11,location=$12,allow_mentions=$13,tag_permission=$14,badge_name=$15,badge_icon=$16,badge_color=$17,badge_display=$18,is_private=$19,show_in_suggestions=$20,dm_message_permission=$21,profile_background_hidden=$22 WHERE id=$23',
     [bio??req.user.bio, newLinks,
      canSetCustomColor ? (name_color??req.user.name_color) : req.user.name_color,
      canSetCustomColor ? resolvedColorMode : (req.user.name_color_mode || 'solid'),
@@ -7894,6 +7894,7 @@ app.put('/api/profile', authMiddleware, upload.single('avatar'), async (req, res
     is_private!==undefined?(parseBool(is_private)?1:0):(req.user.is_private??0),
     show_in_suggestions!==undefined?(parseBool(show_in_suggestions)?1:0):(req.user.show_in_suggestions??1),
     resolvedDmPermission,
+    profile_background_hidden!==undefined?(parseBool(profile_background_hidden)?1:0):(req.user.profile_background_hidden??0),
     req.user.id]);
   if (show_level_badge !== undefined) {
     await query(`
@@ -13842,6 +13843,236 @@ function parseLrcToSegments(lrc) {
 // algoritmasini (ruh hali / tur / duygu / sanatci) tek bir siralamada birlestirir.
 // Boylece hem cok dinledikleri hem de zevkine uyan yeni sarkilar ayni listede gelir.
 // NOT: Bu rota '/api/songs/:slug' ten ONCE tanimlanmali, yoksa "for-me" slug sanilir.
+// ===========================================================================
+// HESAP UZERINDEN CALMA (cihaz senkronizasyonu)
+// Bir hesabin tek bir "calma durumu" vardir. Hangi cihaz caliyorsa o cihaz
+// durumu yazar; diger cihazlar ayni durumu gorur ve komut gonderebilir.
+// "standalone" (bu cihazda ayri dinle) acik olan cihaz bu dongunun disindadir:
+// ne durum yazar ne de komut alir.
+// ===========================================================================
+const CALMA_KOMUTLARI = ['play', 'pause', 'next', 'prev', 'seek', 'volume', 'song', 'shuffle', 'repeat', 'stop'];
+
+function calmaCihazAdiTemizle(ad) {
+  const t = String(ad || '').replace(/\s+/g, ' ').trim();
+  return t ? t.slice(0, 60) : 'Cihaz';
+}
+function calmaCihazTuru(tur) {
+  return ['mobile', 'desktop', 'tablet', 'web'].includes(String(tur)) ? String(tur) : 'web';
+}
+
+async function calmaCihazKaydet(userId, anahtar, ad, tur) {
+  const { rows } = await query(
+    `INSERT INTO playback_devices (user_id, device_key, name, kind, last_seen)
+     VALUES ($1,$2,$3,$4,NOW())
+     ON CONFLICT (user_id, device_key) DO UPDATE
+       SET name = EXCLUDED.name, kind = EXCLUDED.kind, last_seen = NOW()
+     RETURNING *`,
+    [userId, String(anahtar).slice(0, 80), calmaCihazAdiTemizle(ad), calmaCihazTuru(tur)]
+  );
+  return rows[0];
+}
+
+async function calmaDurumuOku(userId) {
+  const { rows } = await query(
+    `SELECT ps.song_id, ps.position_ms, ps.duration_ms, ps.is_playing, ps.volume,
+            ps.shuffle, ps.repeat_one, ps.queue, ps.queue_index, ps.updated_at,
+            ps.device_id,
+            s.title, s.artist_name, s.slug, s.cover_url, s.audio_url, s.source, s.youtube_id,
+            d.device_key AS active_key, d.name AS active_name, d.kind AS active_kind
+     FROM playback_state ps
+     LEFT JOIN songs s ON s.id = ps.song_id
+     LEFT JOIN playback_devices d ON d.id = ps.device_id
+     WHERE ps.user_id = $1`,
+    [userId]
+  );
+  return rows[0] || null;
+}
+
+async function calmaCihazlariOku(userId) {
+  const { rows } = await query(
+    `SELECT d.id, d.device_key, d.name, d.kind, d.standalone,
+            (d.id = (SELECT device_id FROM playback_state WHERE user_id = $1)) AS is_active,
+            EXTRACT(EPOCH FROM (NOW() - d.last_seen))::int AS idle_seconds
+     FROM playback_devices d
+     WHERE d.user_id = $1
+     ORDER BY d.last_seen DESC`,
+    [userId]
+  );
+  return rows;
+}
+
+async function calmaYayinla(userId, olay, veri) {
+  try { io.to(`user:${userId}`).emit(olay, veri); } catch (e) { /* soket yoksa sorun degil */ }
+}
+
+// Cihazi tanit / canli tut. Her cihaz acilista ve belirli araliklarla cagirir.
+app.post('/api/playback/hello', authMiddleware, async (req, res) => {
+  try {
+    const anahtar = String(req.body?.device_key || '').trim();
+    if (!anahtar) return res.status(400).json({ error: 'Cihaz anahtari gerekli' });
+    const cihaz = await calmaCihazKaydet(req.user.id, anahtar, req.body?.name, req.body?.kind);
+    const [durum, cihazlar] = await Promise.all([
+      calmaDurumuOku(req.user.id),
+      calmaCihazlariOku(req.user.id)
+    ]);
+    res.json({ device: cihaz, state: durum, devices: cihazlar });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/playback/state', authMiddleware, async (req, res) => {
+  try {
+    const [durum, cihazlar] = await Promise.all([
+      calmaDurumuOku(req.user.id),
+      calmaCihazlariOku(req.user.id)
+    ]);
+    res.json({ state: durum, devices: cihazlar });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Calan cihaz kendi durumunu bildirir.
+app.put('/api/playback/state', authMiddleware, async (req, res) => {
+  try {
+    const anahtar = String(req.body?.device_key || '').trim();
+    if (!anahtar) return res.status(400).json({ error: 'Cihaz anahtari gerekli' });
+    const { rows: cr } = await query(
+      'SELECT * FROM playback_devices WHERE user_id=$1 AND device_key=$2', [req.user.id, anahtar]);
+    const cihaz = cr[0];
+    if (!cihaz) return res.status(404).json({ error: 'Cihaz kayitli degil' });
+    // Bagimsiz dinleyen cihaz hesabin ortak durumunu DEGISTIRMEZ.
+    if (Number(cihaz.standalone) === 1) return res.json({ ok: true, standalone: true });
+
+    const sayi = (v, varsayilan = 0) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(0, Math.round(n)) : varsayilan;
+    };
+    const sarkiId = req.body?.song_id === null ? null : (Number(req.body?.song_id) || null);
+    const kuyruk = Array.isArray(req.body?.queue)
+      ? req.body.queue.map(x => Number(x)).filter(Number.isFinite).slice(0, 500)
+      : [];
+    await query(
+      `INSERT INTO playback_state (user_id, device_id, song_id, position_ms, duration_ms,
+                                   is_playing, volume, shuffle, repeat_one, queue, queue_index, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+         device_id = EXCLUDED.device_id, song_id = EXCLUDED.song_id,
+         position_ms = EXCLUDED.position_ms, duration_ms = EXCLUDED.duration_ms,
+         is_playing = EXCLUDED.is_playing, volume = EXCLUDED.volume,
+         shuffle = EXCLUDED.shuffle, repeat_one = EXCLUDED.repeat_one,
+         queue = EXCLUDED.queue, queue_index = EXCLUDED.queue_index, updated_at = NOW()`,
+      [req.user.id, cihaz.id, sarkiId, sayi(req.body?.position_ms), sayi(req.body?.duration_ms),
+       req.body?.is_playing ? 1 : 0,
+       Number.isFinite(Number(req.body?.volume)) ? Math.min(1, Math.max(0, Number(req.body.volume))) : 1,
+       req.body?.shuffle ? 1 : 0, req.body?.repeat_one ? 1 : 0,
+       JSON.stringify(kuyruk), sayi(req.body?.queue_index)]
+    );
+    const durum = await calmaDurumuOku(req.user.id);
+    // Durumu yazan cihaza geri gondermeye gerek yok; kendi bildirdigi sey.
+    calmaYayinla(req.user.id, 'playback:state', { state: durum, from: anahtar });
+    res.json({ ok: true, state: durum });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Baska bir cihazdan komut gonder (durdur, atla, konum, ses, sarki sec).
+app.post('/api/playback/command', authMiddleware, async (req, res) => {
+  try {
+    const komut = String(req.body?.command || '');
+    if (!CALMA_KOMUTLARI.includes(komut)) return res.status(400).json({ error: 'Geçersiz komut' });
+    const durum = await calmaDurumuOku(req.user.id);
+    if (!durum || !durum.device_id) return res.status(409).json({ error: 'Çalan bir cihaz yok' });
+
+    // Komutu veren cihaz bagimsiz modda ise ortak calmayi yonetmesin.
+    const gonderen = String(req.body?.device_key || '').trim();
+    if (gonderen) {
+      const { rows } = await query(
+        'SELECT standalone FROM playback_devices WHERE user_id=$1 AND device_key=$2', [req.user.id, gonderen]);
+      if (rows[0] && Number(rows[0].standalone) === 1) {
+        return res.status(409).json({ error: 'Bu cihaz ayrı dinleme modunda' });
+      }
+    }
+
+    // Iyimser guncelleme: arayuz beklemesin, calan cihaz da ayni komutu uygular.
+    if (komut === 'play' || komut === 'pause') {
+      await query('UPDATE playback_state SET is_playing=$1, updated_at=NOW() WHERE user_id=$2',
+        [komut === 'play' ? 1 : 0, req.user.id]);
+    } else if (komut === 'seek') {
+      const ms = Math.max(0, Math.round(Number(req.body?.position_ms) || 0));
+      await query('UPDATE playback_state SET position_ms=$1, updated_at=NOW() WHERE user_id=$2', [ms, req.user.id]);
+    } else if (komut === 'volume') {
+      const v = Math.min(1, Math.max(0, Number(req.body?.volume)));
+      if (Number.isFinite(v)) await query('UPDATE playback_state SET volume=$1, updated_at=NOW() WHERE user_id=$2', [v, req.user.id]);
+    } else if (komut === 'shuffle' || komut === 'repeat') {
+      const alan = komut === 'shuffle' ? 'shuffle' : 'repeat_one';
+      await query(`UPDATE playback_state SET ${alan}=$1, updated_at=NOW() WHERE user_id=$2`,
+        [req.body?.value ? 1 : 0, req.user.id]);
+    }
+
+    calmaYayinla(req.user.id, 'playback:command', {
+      command: komut,
+      position_ms: Number(req.body?.position_ms) || 0,
+      volume: Number(req.body?.volume),
+      value: req.body?.value,
+      song_id: Number(req.body?.song_id) || null,
+      slug: req.body?.slug ? String(req.body.slug) : null,
+      target_key: durum.active_key || null,
+      from: gonderen || null
+    });
+    res.json({ ok: true, state: await calmaDurumuOku(req.user.id) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Calmayi baska bir cihaza devret.
+app.post('/api/playback/transfer', authMiddleware, async (req, res) => {
+  try {
+    const hedef = String(req.body?.device_key || '').trim();
+    if (!hedef) return res.status(400).json({ error: 'Hedef cihaz gerekli' });
+    const { rows } = await query(
+      'SELECT * FROM playback_devices WHERE user_id=$1 AND device_key=$2', [req.user.id, hedef]);
+    if (!rows[0]) return res.status(404).json({ error: 'Cihaz bulunamadı' });
+    if (Number(rows[0].standalone) === 1) {
+      return res.status(409).json({ error: 'Bu cihaz ayrı dinleme modunda; önce kapat.' });
+    }
+    // Durum satiri yoksa bos bir tane ac ki devir calissin.
+    await query(
+      `INSERT INTO playback_state (user_id, device_id) VALUES ($1,$2)
+       ON CONFLICT (user_id) DO UPDATE SET device_id=EXCLUDED.device_id, updated_at=NOW()`,
+      [req.user.id, rows[0].id]);
+    const durum = await calmaDurumuOku(req.user.id);
+    calmaYayinla(req.user.id, 'playback:transfer', { state: durum, target_key: hedef });
+    res.json({ ok: true, state: durum, devices: await calmaCihazlariOku(req.user.id) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// "Bu cihazda ayri dinle" anahtari.
+app.put('/api/playback/standalone', authMiddleware, async (req, res) => {
+  try {
+    const anahtar = String(req.body?.device_key || '').trim();
+    if (!anahtar) return res.status(400).json({ error: 'Cihaz anahtari gerekli' });
+    const acik = req.body?.standalone ? 1 : 0;
+    const { rows } = await query(
+      'UPDATE playback_devices SET standalone=$1 WHERE user_id=$2 AND device_key=$3 RETURNING *',
+      [acik, req.user.id, anahtar]);
+    if (!rows[0]) return res.status(404).json({ error: 'Cihaz bulunamadı' });
+    // Bagimsiz moda gecen cihaz aktifse hesabin calmasini birakir.
+    if (acik) {
+      await query('UPDATE playback_state SET device_id=NULL, is_playing=0, updated_at=NOW() WHERE user_id=$1 AND device_id=$2',
+        [req.user.id, rows[0].id]);
+    }
+    const durum = await calmaDurumuOku(req.user.id);
+    calmaYayinla(req.user.id, 'playback:devices', { devices: await calmaCihazlariOku(req.user.id), state: durum });
+    res.json({ ok: true, device: rows[0], state: durum });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/playback/device', authMiddleware, async (req, res) => {
+  try {
+    const anahtar = String(req.body?.device_key || req.query?.device_key || '').trim();
+    if (!anahtar) return res.status(400).json({ error: 'Cihaz anahtari gerekli' });
+    await query('DELETE FROM playback_devices WHERE user_id=$1 AND device_key=$2', [req.user.id, anahtar]);
+    calmaYayinla(req.user.id, 'playback:devices', { devices: await calmaCihazlariOku(req.user.id) });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/songs/for-me', authMiddleware, async (req, res) => {
   try {
     const istenen = Number.parseInt(req.query.limit, 10);

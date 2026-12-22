@@ -2192,6 +2192,36 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    // === Hesap uzerinden calma: cihazlar ve ortak durum (Spotify Connect benzeri) ===
+    `CREATE TABLE IF NOT EXISTS playback_devices (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL,
+      device_key TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT 'Cihaz',
+      kind TEXT NOT NULL DEFAULT 'web',
+      standalone SMALLINT NOT NULL DEFAULT 0,
+      last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_pbdev_tek ON playback_devices(user_id, device_key)",
+    "CREATE INDEX IF NOT EXISTS idx_pbdev_gorulme ON playback_devices(user_id, last_seen DESC)",
+    `CREATE TABLE IF NOT EXISTS playback_state (
+      user_id BIGINT PRIMARY KEY,
+      device_id BIGINT,
+      song_id BIGINT,
+      position_ms INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      is_playing SMALLINT NOT NULL DEFAULT 0,
+      volume REAL NOT NULL DEFAULT 1,
+      shuffle SMALLINT NOT NULL DEFAULT 0,
+      repeat_one SMALLINT NOT NULL DEFAULT 0,
+      queue JSONB NOT NULL DEFAULT '[]'::jsonb,
+      queue_index INTEGER NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    // 30 gundur gorulmeyen cihazlari temizle
+    "DELETE FROM playback_devices WHERE last_seen < NOW() - INTERVAL '30 days'",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_background_hidden SMALLINT NOT NULL DEFAULT 0",
     // Yetkili yetkileri (Admin Yonetimi ekrani bunlari yazar)
     "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_manage_music_filter INTEGER DEFAULT 0",
     "ALTER TABLE admin_permissions ADD COLUMN IF NOT EXISTS can_run_security_scan INTEGER DEFAULT 0",

@@ -5395,3 +5395,143 @@ img[class*="avatar"] {
 }
 /* İleri/geri tuşları tam beyaz kalsın, yan tuşlarla karışmasın */
 #gp-now .gpn-controls button.gpn-skip { color: #fff; }
+
+/* ===================================================================
+   Profil arka planı (banner) ayarı — telefonda taşma
+   Ölçüm (375px): etiketin içindeki "Görsel seç" 85px isteyip 37px,
+   dosya adı 123px isteyip 14px alıyordu. Enjekte edilen ikinci tuş
+   app.js'te kaldırıldı; burası satırın geri kalanını güvenceye alıyor.
+   =================================================================== */
+.profile-background-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.profile-background-actions > .btn { min-width: 0; }
+.profile-background-picker { max-width: 100%; }
+@media (max-width: 460px) {
+  .profile-background-actions > .btn {
+    flex: 1 1 100%;
+    justify-content: center;
+    white-space: nowrap;
+  }
+}
+/* Dosya adı hiçbir yerde satırı patlatmasın */
+.designed-file-picker-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ===================================================================
+   Müzik listesi sıra işareti
+   "En iyiler" nesnel bir sıralama olduğu için numara gösterir.
+   "Bana göre" ve "Tümü" sıralama değil, seçki; orada numara yanıltıcı
+   oluyordu, yerine sessiz bir nokta var.
+   =================================================================== */
+.music-num.is-dot {
+  color: var(--text-muted, rgba(255, 255, 255, .38));
+  font-size: 15px;
+  line-height: 1;
+  text-align: center;
+  user-select: none;
+}
+.music-num.is-rank { font-variant-numeric: tabular-nums; }
+
+/* Bannerı gizle onay kutusu */
+.profile-background-hide {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 12px 0 4px;
+  flex-wrap: wrap;
+  line-height: 1.45;
+}
+.profile-background-hide input { margin-top: 3px; flex: 0 0 auto; }
+.profile-background-hide small {
+  flex: 1 1 100%;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  padding-left: 25px;
+}
+
+/* ===================================================================
+   Hesap üzerinden çalma — cihaz şeridi ve cihaz seçici
+   =================================================================== */
+.calma-cihaz-cubugu {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--music-player-height, 74px) + 8px);
+  z-index: 3400;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(94vw, 460px);
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(18, 20, 26, .96);
+  backdrop-filter: blur(10px);
+  color: var(--text-primary, #fff);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+.calma-cihaz-cubugu span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.calma-cihaz-cubugu.is-uzak { border-color: rgba(var(--accent-rgb), .5); color: var(--accent-red2); }
+.calma-cihaz-cubugu.is-bagimsiz { border-color: rgba(255, 255, 255, .22); }
+.calma-cihaz-ok { font-size: 11px; opacity: .55; flex: 0 0 auto; }
+
+.calma-cihaz-aciklama { color: var(--text-muted); font-size: 13px; margin: 0 0 14px; line-height: 1.5; }
+.calma-cihaz-liste { display: flex; flex-direction: column; gap: 8px; }
+.calma-cihaz-satir {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(255, 255, 255, .03);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.calma-cihaz-satir:hover:not(:disabled) { background: rgba(255, 255, 255, .07); }
+.calma-cihaz-satir:disabled { opacity: .5; cursor: not-allowed; }
+.calma-cihaz-satir.is-aktif { border-color: rgba(var(--accent-rgb), .55); background: rgba(var(--accent-rgb), .1); }
+.calma-cihaz-simge { flex: 0 0 auto; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 9px; background: rgba(255, 255, 255, .07); }
+.calma-cihaz-satir.is-aktif .calma-cihaz-simge { color: var(--accent-red2); }
+.calma-cihaz-metin { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.calma-cihaz-metin strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calma-cihaz-metin strong small { font-weight: 500; color: var(--text-muted); }
+.calma-cihaz-metin > small { font-size: 12px; color: var(--text-muted); }
+.calma-cihaz-dalga { display: flex; align-items: flex-end; gap: 2px; height: 14px; flex: 0 0 auto; }
+.calma-cihaz-dalga i { width: 3px; border-radius: 2px; background: var(--accent-red2); animation: calmaDalga .9s ease-in-out infinite; }
+.calma-cihaz-dalga i:nth-child(1) { height: 6px; animation-delay: 0s; }
+.calma-cihaz-dalga i:nth-child(2) { height: 13px; animation-delay: .18s; }
+.calma-cihaz-dalga i:nth-child(3) { height: 9px; animation-delay: .36s; }
+@keyframes calmaDalga { 0%, 100% { transform: scaleY(.45); } 50% { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .calma-cihaz-dalga i { animation: none; } }
+
+.calma-cihaz-bagimsiz {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  margin-top: 18px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, .16);
+  cursor: pointer;
+}
+.calma-cihaz-bagimsiz input { margin-top: 3px; flex: 0 0 auto; }
+.calma-cihaz-bagimsiz span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.calma-cihaz-bagimsiz small { color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
+@media (max-width: 560px) {
+  .calma-cihaz-cubugu { bottom: calc(var(--music-player-height, 74px) + 60px); font-size: 12.5px; padding: 7px 12px; }
+}

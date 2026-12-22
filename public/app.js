@@ -376,9 +376,15 @@ function applyDefaultAvatarSize(value) {
   document.documentElement.style.setProperty('--default-avatar-size', `${size}%`);
 }
 
-function applyProfilePageBackground(root, imageUrl) {
+// Ikinci arguman artik kullanicinin kendisi de olabilir; boylece "bannerı gizle"
+// tercihi hem profilin sahibinde hem ziyaretcilerde gecerli olur.
+function applyProfilePageBackground(root, kaynak) {
   const page = root.querySelector('.profile-page');
-  if (!page || !imageUrl) return;
+  if (!page) return;
+  const kullanici = (kaynak && typeof kaynak === 'object') ? kaynak : null;
+  if (kullanici && Number(kullanici.profile_background_hidden) === 1) return;
+  const imageUrl = kullanici ? kullanici.profile_background_url : kaynak;
+  if (!imageUrl) return;
   let backgroundUrl = String(imageUrl);
   try {
     const url = new URL(backgroundUrl, location.origin);
@@ -451,7 +457,7 @@ function enhanceFilePickerInputs(root = document) {
   if (root.querySelectorAll) inputs.push(...root.querySelectorAll('input[type="file"]'));
   inputs.forEach(input => {
     if (input.dataset.designedPicker === 'true' || input.hidden || input.closest(
-      '.profile-avatar-file-picker,.profile-avatar-gallery-add,.social-compose-pick,.newspaper-upload-file'
+      '.profile-avatar-file-picker,.profile-avatar-gallery-add,.social-compose-pick,.newspaper-upload-file,.profile-background-picker'
     )) return;
     const accept = String(input.accept || '').toLowerCase();
     const isImage = accept.includes('image');
@@ -4280,6 +4286,8 @@ let presenceHeartbeatRequest = null;
 let sendPresenceHeartbeat = null;
 
 function syncRealtimeSocket() {
+  if (!currentUser || !currentToken) { try { CigCigCalma.durdur(); } catch { /* yoksay */ } }
+  else { try { if (!CigCigCalma.hazir) CigCigCalma.baslat(); } catch { /* yoksay */ } }
   if (!currentUser || !currentToken || typeof window.io !== 'function') {
     realtimeSocket?.disconnect();
     realtimeSocket = null;
@@ -4291,6 +4299,28 @@ function syncRealtimeSocket() {
   realtimeSocketToken = currentToken;
   realtimeSocket = window.io({ auth: { token: currentToken } });
   window.CigCigCall?.attachSocket(realtimeSocket);
+  // Hesap uzerinden calma: durum ve komutlar tum cihazlara anlik yayilir.
+  realtimeSocket.on('playback:state', veri => {
+    if (!veri?.state) return;
+    if (veri.from && veri.from === CigCigCalma.anahtar) return;
+    CigCigCalma.durum = veri.state;
+    CigCigCalma.arayuzuTazele();
+  });
+  realtimeSocket.on('playback:command', veri => CigCigCalma.komutUygula(veri || {}));
+  realtimeSocket.on('playback:transfer', veri => {
+    if (!veri) return;
+    CigCigCalma.durum = veri.state || CigCigCalma.durum;
+    // Calma baska cihaza gectiyse buradaki sesi sustur.
+    if (veri.target_key && veri.target_key !== CigCigCalma.anahtar && !CigCigCalma.bagimsiz) {
+      window.currentAudio?.pause();
+    }
+    CigCigCalma.arayuzuTazele();
+  });
+  realtimeSocket.on('playback:devices', veri => {
+    if (veri?.devices) CigCigCalma.cihazlar = veri.devices;
+    if (veri?.state !== undefined) CigCigCalma.durum = veri.state;
+    CigCigCalma.arayuzuTazele();
+  });
   realtimeSocket.on('dm:message', handleRealtimeDirectMessage);
   realtimeSocket.on('dm:incoming', handleRealtimeIncomingMessage);
   realtimeSocket.on('notification:new', notification => {
@@ -14633,7 +14663,7 @@ async function renderProfile(app, username) {
       <p style="color:var(--text-secondary);margin-top:16px"><i class="fas fa-lock"></i> Bu hesap gizli.</p>
       ${!blockedRelationship && currentUser ? `<button id="profile-follow-btn" class="${followState.following ? 'profile-follow-status profile-follow-status-button' : `btn ${followState.pending ? 'btn-outline' : 'btn-primary'} btn-sm`}" style="margin-top:12px">${followState.following ? '<i class="fas fa-check" aria-hidden="true"></i> Takip edildi' : (followState.pending ? 'İstek gönderildi' : 'Takip et')}</button>` : ''}</div></div></div>`;
     app.querySelector('[data-profile-badges]')?.addEventListener('click', () => showProfileBadges(data.badges || []));
-    applyProfilePageBackground(app, user.profile_background_url);
+    applyProfilePageBackground(app, user);
     bindProfileAvatarViewer(app, user);
     bindFollowButton();
     return;
@@ -14819,7 +14849,7 @@ async function renderProfile(app, username) {
   const firstTab = profileTabOrder.find(tab => app.querySelector('#tab-' + tab));
   profileTabOrder.forEach(tab => app.querySelector('#tab-' + tab)?.classList.toggle('hidden', tab !== firstTab));
 
-  applyProfilePageBackground(app, user.profile_background_url);
+  applyProfilePageBackground(app, user);
   bindProfileAvatarViewer(app, user, data.avatar_photos || [], isOwn);
   app.querySelector('[data-profile-badges]')?.addEventListener('click', () => showProfileBadges(badges, isOwn));
   app.querySelectorAll('[data-profile-links]').forEach(button => button.addEventListener('click', () => showProfileLinks(links)));
@@ -16799,6 +16829,7 @@ async function renderSettingsSection(section) {
               <label class="btn btn-outline profile-background-picker" for="profile-background-file"><i class="fas fa-images"></i> Cihazdan görsel seç<input type="file" id="profile-background-file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif" /></label>
               <button type="button" class="btn btn-ghost" id="profile-background-remove" ${currentUser.profile_background_url ? '' : 'disabled'}><i class="fas fa-trash"></i> Kaldır</button>
             </div>
+            <label class="checkbox-label profile-background-hide"><input type="checkbox" id="s-hide-banner" ${Number(currentUser.profile_background_hidden) === 1 ? 'checked' : ''} /> Bannerı gizle <small>Açıkken profilinde arka plan görseli görünmez; görselin silinmez.</small></label>
             <div class="settings-autosave-status" id="profile-background-status" aria-live="polite">Yatay ve dikey ekrana uyumlu şekilde kırpılır. En fazla 5 MB.</div>
           </section>` : ''}
           <div id="appearance-save-status" class="settings-autosave-status" aria-live="polite">Değişiklikler otomatik kaydedilir.</div>
@@ -16893,6 +16924,7 @@ async function renderSettingsSection(section) {
     };
     bindAppearanceToggle('#s-show-color', 'show_level_color', 'İsim rengi görünürlüğü kaydedildi.');
     bindAppearanceToggle('#s-show-progress', 'show_level_progress', 'Seviye ilerleme tercihi kaydedildi.');
+    bindAppearanceToggle('#s-hide-banner', 'profile_background_hidden', 'Banner görünürlüğü kaydedildi.');
     const backgroundInput = $('#profile-background-file');
     const backgroundPreview = $('#profile-background-preview');
     const backgroundStatus = $('#profile-background-status');
@@ -24459,7 +24491,9 @@ async function renderMusicList(app) {
         </div>
         ${songs.map((s, i) => `
           <div class="music-row" data-slug="${escHtml(s.slug||'')}" data-id="${s.id||''}" data-idx="${i}">
-            <div class="music-num">${i+1}</div>
+            ${(() => { const sm = getMusicSortMode(); return sm === 'best'
+              ? `<div class="music-num is-rank">${i + 1}</div>`
+              : `<div class="music-num is-dot" aria-hidden="true">&bull;</div>`; })()}
             <div class="music-info">
               <div class="music-cover-wrap">
                 ${s.cover_url ? `<img src="${escHtml(s.cover_url)}" class="music-cover" />` : `<div class="music-cover music-cover-ph"><i class="fas fa-music"></i></div>`}
@@ -26198,6 +26232,331 @@ function createMediaProgress(audio) {
   };
 }
 
+// ===========================================================================
+// HESAP UZERINDEN CALMA - istemci tarafi
+// Her tarayici kendine sabit bir "cihaz anahtari" uretir. Hesapta tek bir
+// calma durumu vardir: hangi cihaz caliyorsa onu yazar, digerleri gorur ve
+// komut gonderir. "Bu cihazda ayri dinle" acikken cihaz bu dongunun disinda
+// kalir; ne durum yazar ne komut alir.
+// ===========================================================================
+const CALMA_CIHAZ_ANAHTARI = 'cigcig_calma_cihaz';
+const CALMA_BAGIMSIZ_ANAHTARI = 'cigcig_calma_bagimsiz';
+
+const CigCigCalma = {
+  anahtar: '',
+  cihazAdi: '',
+  cihazTuru: 'web',
+  durum: null,
+  cihazlar: [],
+  bagimsiz: false,
+  sonBildirim: 0,
+  kalpAtisi: null,
+  bildirimZamanlayici: null,
+  hazir: false,
+
+  cihazAnahtariAl() {
+    if (this.anahtar) return this.anahtar;
+    let a = '';
+    try { a = localStorage.getItem(CALMA_CIHAZ_ANAHTARI) || ''; } catch { /* yoksay */ }
+    if (!a) {
+      a = 'c-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      try { localStorage.setItem(CALMA_CIHAZ_ANAHTARI, a); } catch { /* yoksay */ }
+    }
+    this.anahtar = a;
+    return a;
+  },
+
+  // Cihaz adini tarayici/isletim sisteminden tahmin et.
+  cihazBilgisi() {
+    const ua = navigator.userAgent || '';
+    const dokunmatik = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+    const tablet = /iPad|Tablet/i.test(ua);
+    let os = 'Bilinmeyen cihaz';
+    if (/Windows/i.test(ua)) os = 'Windows bilgisayar';
+    else if (/Macintosh|Mac OS/i.test(ua)) os = 'Mac';
+    else if (/Android/i.test(ua)) os = 'Android telefon';
+    else if (/iPhone/i.test(ua)) os = 'iPhone';
+    else if (/iPad/i.test(ua)) os = 'iPad';
+    else if (/Linux/i.test(ua)) os = 'Linux bilgisayar';
+    let tarayici = '';
+    if (/Edg\//i.test(ua)) tarayici = 'Edge';
+    else if (/OPR\//i.test(ua)) tarayici = 'Opera';
+    else if (/Chrome\//i.test(ua)) tarayici = 'Chrome';
+    else if (/Firefox\//i.test(ua)) tarayici = 'Firefox';
+    else if (/Safari\//i.test(ua)) tarayici = 'Safari';
+    return {
+      ad: tarayici ? `${os} - ${tarayici}` : os,
+      tur: tablet ? 'tablet' : dokunmatik ? 'mobile' : /Windows|Mac|Linux/i.test(ua) ? 'desktop' : 'web'
+    };
+  },
+
+  bagimsizOku() {
+    try { return localStorage.getItem(CALMA_BAGIMSIZ_ANAHTARI) === '1'; } catch { return false; }
+  },
+
+  // Bu cihaz su an hesabin calan cihazi mi?
+  buCihazAktifMi() {
+    if (this.bagimsiz) return false;
+    return !!(this.durum && this.durum.active_key && this.durum.active_key === this.anahtar);
+  },
+
+  // Baska bir cihaz caliyor mu? (uzaktan kumanda modu)
+  uzaktanMi() {
+    if (this.bagimsiz) return false;
+    const d = this.durum;
+    return !!(d && d.active_key && d.active_key !== this.anahtar);
+  },
+
+  aktifCihazAdi() {
+    return this.durum?.active_name || 'Başka cihaz';
+  },
+
+  async baslat() {
+    if (!currentUser || !currentToken) return;
+    const bilgi = this.cihazBilgisi();
+    this.cihazAdi = bilgi.ad;
+    this.cihazTuru = bilgi.tur;
+    this.bagimsiz = this.bagimsizOku();
+    this.cihazAnahtariAl();
+    try {
+      const sonuc = await api('/playback/hello', {
+        method: 'POST',
+        body: JSON.stringify({ device_key: this.anahtar, name: this.cihazAdi, kind: this.cihazTuru })
+      });
+      this.durum = sonuc.state || null;
+      this.cihazlar = sonuc.devices || [];
+      if (sonuc.device) this.bagimsiz = Number(sonuc.device.standalone) === 1;
+      this.hazir = true;
+      this.arayuzuTazele();
+    } catch (e) { /* calma senkronu olmadan da site calisir */ }
+    clearInterval(this.kalpAtisi);
+    this.kalpAtisi = setInterval(() => this.kalpAt(), 45000);
+  },
+
+  durdur() {
+    clearInterval(this.kalpAtisi);
+    this.kalpAtisi = null;
+    this.hazir = false;
+    this.durum = null;
+    this.cihazlar = [];
+  },
+
+  async kalpAt() {
+    if (!currentUser || !currentToken) return;
+    try {
+      const sonuc = await api('/playback/hello', {
+        method: 'POST',
+        body: JSON.stringify({ device_key: this.anahtar, name: this.cihazAdi, kind: this.cihazTuru })
+      });
+      this.durum = sonuc.state || null;
+      this.cihazlar = sonuc.devices || [];
+      this.arayuzuTazele();
+    } catch { /* yoksay */ }
+  },
+
+  // Bu cihaz caliyorsa durumunu sunucuya bildirir.
+  bildir({ hemen = false } = {}) {
+    if (!this.hazir || this.bagimsiz || !currentUser) return;
+    const audio = window.currentAudio;
+    if (!audio) return;
+    const sarki = audio.musicResume?.song;
+    const simdi = Date.now();
+    if (!hemen && simdi - this.sonBildirim < 5000) {
+      clearTimeout(this.bildirimZamanlayici);
+      this.bildirimZamanlayici = setTimeout(() => this.bildir({ hemen: true }), 5000);
+      return;
+    }
+    this.sonBildirim = simdi;
+    const govde = {
+      device_key: this.anahtar,
+      song_id: sarki?.id || null,
+      position_ms: Math.round((audio.currentTime || 0) * 1000),
+      duration_ms: Math.round((audio.duration || 0) * 1000) || 0,
+      is_playing: !audio.paused,
+      volume: typeof audio.volume === 'number' ? audio.volume : 1,
+      shuffle: typeof playerAutoShuffle !== 'undefined' ? !!playerAutoShuffle : false,
+      repeat_one: typeof playerRepeatOne !== 'undefined' ? !!playerRepeatOne : false,
+      queue: Array.isArray(currentQueue) ? currentQueue.map(t => Number(t?.id)).filter(Number.isFinite) : [],
+      queue_index: typeof currentQueueIndex === 'number' ? currentQueueIndex : 0
+    };
+    api('/playback/state', { method: 'PUT', body: JSON.stringify(govde) })
+      .then(sonuc => { if (sonuc?.state) { this.durum = sonuc.state; this.arayuzuTazele(); } })
+      .catch(() => { /* yoksay */ });
+  },
+
+  // Baska cihaza komut gonder.
+  async komut(komut, ek = {}) {
+    if (!this.hazir) return false;
+    try {
+      const sonuc = await api('/playback/command', {
+        method: 'POST',
+        body: JSON.stringify({ device_key: this.anahtar, command: komut, ...ek })
+      });
+      if (sonuc?.state) { this.durum = sonuc.state; this.arayuzuTazele(); }
+      return true;
+    } catch (e) {
+      toast(e.message || 'Komut gönderilemedi.', 'error');
+      return false;
+    }
+  },
+
+  // Gelen komutu bu cihazda uygula (bu cihaz calan cihazsa).
+  komutUygula(veri) {
+    if (this.bagimsiz) return;
+    if (veri?.target_key && veri.target_key !== this.anahtar) return;
+    if (veri?.from && veri.from === this.anahtar) return;
+    const audio = window.currentAudio;
+    if (!audio) return;
+    switch (veri.command) {
+      case 'play': audio.play().catch(() => {}); break;
+      case 'pause': audio.pause(); break;
+      case 'stop': audio.pause(); try { audio.currentTime = 0; } catch { /* yoksay */ } break;
+      case 'next': document.getElementById('gp-next')?.click(); break;
+      case 'prev': document.getElementById('gp-prev')?.click(); break;
+      case 'seek':
+        if (Number.isFinite(Number(veri.position_ms))) {
+          try { audio.currentTime = Number(veri.position_ms) / 1000; } catch { /* yoksay */ }
+        }
+        break;
+      case 'volume':
+        if (Number.isFinite(Number(veri.volume))) audio.volume = Math.min(1, Math.max(0, Number(veri.volume)));
+        break;
+      case 'shuffle': document.getElementById('gp-auto-shuffle')?.click(); break;
+      case 'repeat': document.getElementById('gp-repeat')?.click(); break;
+      default: break;
+    }
+    setTimeout(() => this.bildir({ hemen: true }), 150);
+  },
+
+  async devret(hedefAnahtar) {
+    try {
+      const sonuc = await api('/playback/transfer', {
+        method: 'POST', body: JSON.stringify({ device_key: hedefAnahtar })
+      });
+      this.durum = sonuc.state || null;
+      this.cihazlar = sonuc.devices || this.cihazlar;
+      this.arayuzuTazele();
+      if (hedefAnahtar === this.anahtar) {
+        toast('Çalma bu cihaza alındı');
+        // Durumdaki sarkiyi burada ac
+        const d = this.durum;
+        if (d?.slug && d.audio_url) {
+          openMiniPlayer(d.audio_url, d.slug, {
+            id: d.song_id, slug: d.slug, title: d.title, artist_name: d.artist_name,
+            cover_url: d.cover_url, audio_url: d.audio_url, source: d.source, youtube_id: d.youtube_id
+          }, null, undefined, { restore: true });
+          const bekle = setInterval(() => {
+            const a = window.currentAudio;
+            if (!a) return;
+            clearInterval(bekle);
+            try { a.currentTime = (d.position_ms || 0) / 1000; } catch { /* yoksay */ }
+            if (d.is_playing) a.play().catch(() => {});
+          }, 300);
+          setTimeout(() => clearInterval(bekle), 6000);
+        }
+      } else {
+        toast(`Çalma ${sonuc.state?.active_name || 'diğer cihaza'} aktarıldı`);
+      }
+      return true;
+    } catch (e) {
+      toast(e.message || 'Cihaz değiştirilemedi.', 'error');
+      return false;
+    }
+  },
+
+  async bagimsizAyarla(acik) {
+    try {
+      await api('/playback/standalone', {
+        method: 'PUT', body: JSON.stringify({ device_key: this.anahtar, standalone: !!acik })
+      });
+      this.bagimsiz = !!acik;
+      try { localStorage.setItem(CALMA_BAGIMSIZ_ANAHTARI, acik ? '1' : '0'); } catch { /* yoksay */ }
+      toast(acik ? 'Bu cihazda ayrı dinliyorsun' : 'Bu cihaz hesap çalmasına bağlandı');
+      await this.kalpAt();
+      return true;
+    } catch (e) {
+      toast(e.message || 'Ayar değiştirilemedi.', 'error');
+      return false;
+    }
+  },
+
+  arayuzuTazele() {
+    try { calmaCihazCubuguCiz(); } catch { /* yoksay */ }
+  }
+};
+window.CigCigCalma = CigCigCalma;
+
+// Oynaticinin ustunde "X uzerinde caliyor" seridi + cihaz secici.
+function calmaCihazCubuguCiz() {
+  const oynatici = document.getElementById('global-music-player');
+  const C = CigCigCalma;
+  let cubuk = document.getElementById('calma-cihaz-cubugu');
+  const gerekli = !!(currentUser && C.hazir && (C.uzaktanMi() || C.bagimsiz || (C.cihazlar || []).length > 1));
+  if (!gerekli) { cubuk?.remove(); return; }
+  if (!cubuk) {
+    cubuk = document.createElement('div');
+    cubuk.id = 'calma-cihaz-cubugu';
+    cubuk.className = 'calma-cihaz-cubugu';
+    cubuk.addEventListener('click', () => calmaCihazPaneliAc());
+    (oynatici?.parentNode || document.body).insertBefore(cubuk, oynatici || null);
+  }
+  const uzak = C.uzaktanMi();
+  const simge = uzak
+    ? (C.durum?.active_kind === 'mobile' ? 'fa-mobile-screen' : C.durum?.active_kind === 'tablet' ? 'fa-tablet-screen-button' : 'fa-display')
+    : 'fa-tower-broadcast';
+  const yazi = C.bagimsiz
+    ? 'Bu cihazda ayrı dinliyorsun'
+    : uzak ? `${escHtml(C.aktifCihazAdi())} üzerinde çalıyor` : 'Cihazlar';
+  cubuk.className = `calma-cihaz-cubugu${uzak ? ' is-uzak' : ''}${C.bagimsiz ? ' is-bagimsiz' : ''}`;
+  cubuk.innerHTML = `<i class="fas ${simge}" aria-hidden="true"></i><span>${yazi}</span><i class="fas fa-chevron-right calma-cihaz-ok" aria-hidden="true"></i>`;
+}
+
+function calmaCihazPaneliAc() {
+  const C = CigCigCalma;
+  const cihazlar = C.cihazlar || [];
+  const satir = c => {
+    const aktif = !!c.is_active;
+    const bu = c.device_key === C.anahtar;
+    const simge = c.kind === 'mobile' ? 'fa-mobile-screen' : c.kind === 'tablet' ? 'fa-tablet-screen-button' : c.kind === 'desktop' ? 'fa-display' : 'fa-globe';
+    const durum = Number(c.standalone) === 1 ? 'Ayrı dinliyor'
+      : aktif ? 'Şu an çalıyor'
+      : Number(c.idle_seconds) > 120 ? 'Çevrimdışı' : 'Hazır';
+    return `<button type="button" class="calma-cihaz-satir${aktif ? ' is-aktif' : ''}" data-cihaz="${escHtml(c.device_key)}" ${Number(c.standalone) === 1 ? 'disabled' : ''}>
+      <span class="calma-cihaz-simge"><i class="fas ${simge}"></i></span>
+      <span class="calma-cihaz-metin">
+        <strong>${escHtml(c.name)}${bu ? ' <small>(bu cihaz)</small>' : ''}</strong>
+        <small>${durum}</small>
+      </span>
+      ${aktif ? '<span class="calma-cihaz-dalga"><i></i><i></i><i></i></span>' : ''}
+    </button>`;
+  };
+  showModal('Cihazlar', `
+    <div class="calma-cihaz-panel">
+      <p class="calma-cihaz-aciklama">Müziğin hesabın üzerinden çalar. Aşağıdan hangi cihazda çalacağını seçebilirsin.</p>
+      <div class="calma-cihaz-liste">${cihazlar.length ? cihazlar.map(satir).join('') : '<p class="text-muted">Kayıtlı cihaz yok.</p>'}</div>
+      <label class="calma-cihaz-bagimsiz">
+        <input type="checkbox" id="calma-bagimsiz" ${C.bagimsiz ? 'checked' : ''} />
+        <span><strong>Bu cihazda ayrı dinle</strong><small>Açıkken bu cihaz hesabın ortak çalmasından ayrılır; diğer cihazlar onu kontrol edemez.</small></span>
+      </label>
+    </div>`);
+  document.querySelectorAll('.calma-cihaz-satir').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const hedef = btn.dataset.cihaz;
+      if (!hedef) return;
+      btn.disabled = true;
+      await C.devret(hedef);
+      hideModal();
+    });
+  });
+  document.getElementById('calma-bagimsiz')?.addEventListener('change', async event => {
+    const kutu = event.currentTarget;
+    kutu.disabled = true;
+    await C.bagimsizAyarla(kutu.checked);
+    kutu.disabled = false;
+    hideModal();
+  });
+}
+
 function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   // Reklam calarken baska muzik acilamaz. Eskiden reklam devam ederken
   // baska bir sarkiya basilabiliyor ve reklam atlatilmis oluyordu.
@@ -26411,6 +26770,15 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     const duration = miniProgress.duration();
     if (requestedStart > 0 && duration > 0 && requestedStart < duration) audio.currentTime = requestedStart;
   });
+  // Hesap uzerinden calma: bu cihaz calarken durumu sunucuya bildir.
+  // Bildirim icerde hizlandirilir (5 saniyede birden sik gonderilmez).
+  const calmaBildir = (hemen) => { try { CigCigCalma.bildir({ hemen: !!hemen }); } catch { /* yoksay */ } };
+  audio.addEventListener('play', () => { if (currentAudio === audio) calmaBildir(true); });
+  audio.addEventListener('pause', () => { if (currentAudio === audio) calmaBildir(true); });
+  audio.addEventListener('seeked', () => { if (currentAudio === audio) calmaBildir(true); });
+  audio.addEventListener('loadedmetadata', () => { if (currentAudio === audio) calmaBildir(true); });
+  audio.addEventListener('volumechange', () => { if (currentAudio === audio) calmaBildir(false); });
+
   audio.addEventListener('timeupdate', () => {
     // Bu ses artik aktif degilse ortak cubuga yazma: eski ve yeni parca ayni
     // cubugu guncelleyince cubuk ileri geri zipliyordu.
@@ -26421,6 +26789,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     const cur = document.getElementById('gp-cur'); if(cur) cur.textContent = fmtTime(audio.currentTime);
     syncMiniDuration();
     if (lyricsPanel?.classList.contains('open')) updateLyricsHighlight(document.getElementById('gp-lyrics-content'), audio.currentTime);
+    calmaBildir(false);
   });
 
   // Şarkı bitince: repeat one, sıradaki çal veya dur
@@ -26470,6 +26839,12 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   });
 
   document.getElementById('gp-play').addEventListener('click', () => {
+    // Baska bir cihaz caliyorsa bu oynatici uzaktan kumandaya doner.
+    if (CigCigCalma.uzaktanMi()) {
+      const caliyor = Number(CigCigCalma.durum?.is_playing) === 1;
+      CigCigCalma.komut(caliyor ? 'pause' : 'play');
+      return;
+    }
     if (listeningRoom) {
       if (!listeningRoom.isOwner) return toast('Ortak dinleyişi yalnızca sahibi duraklatabilir.', 'error');
       const playButton = document.getElementById('gp-play');
@@ -26493,6 +26868,11 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   });
   const globalSeek = document.getElementById('gp-seek');
   globalSeek.addEventListener('input', e => {
+    if (CigCigCalma.uzaktanMi()) {
+      const sure = Number(CigCigCalma.durum?.duration_ms) || 0;
+      if (sure > 0) CigCigCalma.komut('seek', { position_ms: Math.round((parseFloat(e.target.value) / 100) * sure) });
+      return;
+    }
     if (listeningRoom) {
       listeningSeekDragging = !!listeningRoom.isOwner;
       return;
@@ -26533,6 +26913,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       if (listeningRoom.isOwner) api(`/listening-rooms/${listeningRoom.public_id}/control`, { method: 'POST', body: JSON.stringify({ action: 'skip' }) }).then(refreshListeningRoom).catch(error => toast(error.message, 'error'));
       return;
     }
+    if (CigCigCalma.uzaktanMi()) { CigCigCalma.komut('prev'); return; }
     const prev = sonrakiCalmaIndeksi(-1);
     if (prev !== null) playQueueTrack(prev);
     else toast('Listenin başındasın.');
@@ -26542,6 +26923,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       if (listeningRoom.isOwner) api(`/listening-rooms/${listeningRoom.public_id}/control`, { method: 'POST', body: JSON.stringify({ action: 'skip' }) }).then(refreshListeningRoom).catch(error => toast(error.message, 'error'));
       return;
     }
+    if (CigCigCalma.uzaktanMi()) { CigCigCalma.komut('next'); return; }
     const next = sonrakiCalmaIndeksi(1);
     if (next !== null) { playQueueTrack(next); return; }
     // Kuyruk bittiyse kapsam kurallarina gore devam et.
