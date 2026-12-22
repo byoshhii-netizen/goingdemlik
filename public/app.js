@@ -5238,7 +5238,7 @@ async function renderHome(app) {
       allForums = await api('/forums?limit=10');
       const el = $('#home-forums');
       if (!allForums.length) el.innerHTML = '<div class="empty-state"><i class="fas fa-comments"></i><p>Henüz konu yok.</p></div>';
-      else el.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px">${allForums.map(f => forumCardHTML(f)).join('')}</div>`;
+      else el.innerHTML = `<div class="forum-list">${allForums.map(f => forumCardHTML(f)).join('')}</div>`;
     } catch {}
     let forumSearchTimer;
     let forumSearchRequest = 0;
@@ -5250,7 +5250,7 @@ async function renderHome(app) {
       if (!el) return;
       if (!query) {
         el.innerHTML = allForums.length
-          ? `<div style="display:flex;flex-direction:column;gap:12px">${allForums.map(f => forumCardHTML(f)).join('')}</div>`
+          ? `<div class="forum-list">${allForums.map(f => forumCardHTML(f)).join('')}</div>`
           : '<div class="empty-state"><i class="fas fa-comments"></i><p>Henüz konu yok.</p></div>';
         return;
       }
@@ -5260,7 +5260,7 @@ async function renderHome(app) {
           const results = await api('/forums?q=' + encodeURIComponent(query) + '&limit=50');
           if (requestId !== forumSearchRequest || !document.getElementById('home-forums')) return;
           el.innerHTML = results.length
-            ? `<div style="display:flex;flex-direction:column;gap:12px">${results.map(f => forumCardHTML(f)).join('')}</div>`
+            ? `<div class="forum-list">${results.map(f => forumCardHTML(f)).join('')}</div>`
             : '<div class="empty-state"><i class="fas fa-comments"></i><p>Konu bulunamadı.</p></div>';
         } catch (error) {
           if (requestId === forumSearchRequest) {
