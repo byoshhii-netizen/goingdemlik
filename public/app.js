@@ -14125,11 +14125,23 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
   const noteColor = /^#[0-9a-f]{6}$/i.test(note.background_color || '') ? note.background_color : '#242731';
   const isOwnNote = Boolean(currentUser && String(currentUser.username).toLocaleLowerCase('tr-TR') === String(username).toLocaleLowerCase('tr-TR'));
   const audioUrl = note.remastered_audio_url || note.audio_url;
-  const song = note.song_id ? `<div class="profile-note-song">
-    <span class="profile-note-song-art">${note.cover_url ? `<img src="${escHtml(note.cover_url)}" alt="" />` : '<i class="fas fa-music"></i>'}</span>
-    <span class="profile-note-song-info"><strong>${escHtml(note.song_title || 'Paylaşılan müzik')}</strong><small>${escHtml(note.song_artist || 'CigCig Müzik')}</small></span>
-  </div><div class="profile-note-audio-progress" aria-hidden="true"><span id="profile-note-audio-progress"></span></div>` : '';
+  const song = note.song_id ? `<div class="profile-note-player">
+    <div class="profile-note-song">
+      <span class="profile-note-song-art">
+        ${note.cover_url ? `<img src="${escHtml(note.cover_url)}" alt="" />` : '<i class="fas fa-music"></i>'}
+        <span class="profile-note-eq" id="profile-note-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      </span>
+      <span class="profile-note-song-info">
+        <strong>${escHtml(note.song_title || 'Paylaşılan müzik')}</strong>
+        <small>${escHtml(note.song_artist || 'CigCig Müzik')}</small>
+      </span>
+      <button type="button" class="profile-note-play" id="profile-note-play" aria-label="Duraklat"><i class="fas fa-pause"></i></button>
+    </div>
+    <div class="profile-note-audio-progress" aria-hidden="true"><span id="profile-note-audio-progress"></span></div>
+    <div class="profile-note-times"><span id="profile-note-elapsed">0:00</span><span id="profile-note-total">0:30</span></div>
+  </div>` : '';
   showModal('', `<div class="profile-note-viewer" style="--dm-note-color:${noteColor}">
+    <span class="profile-note-glow" aria-hidden="true"></span>
     <div class="profile-note-viewer-profile"><span class="profile-note-viewer-avatar${hasUsableAvatar(profileUser) ? '' : ' avatar-placeholder'}">${avatar}</span><span><strong>${escHtml(displayName)}</strong><small>@${escHtml(username)}</small></span></div>
     <p class="profile-note-viewer-content">${escHtml(note.content || '')}</p>
     ${Number(note.close_friends_only) === 1 || note.close_friends_only === true ? '<span class="profile-note-close-badge"><i class="fas fa-star" aria-hidden="true"></i> Yakın arkadaşlara özel</span>' : ''}
@@ -14139,7 +14151,7 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
       ? (Number(note.like_count) > 0 ? '<div class="profile-note-likers-list" id="profile-note-likers-list" hidden></div>' : '')
       : `<div class="profile-note-actions"><button type="button" class="profile-note-like-button${note.liked_by_me ? ' is-liked' : ''}" id="profile-note-like" aria-label="${note.liked_by_me ? 'Beğeniyi kaldır' : 'Notu beğen'}" aria-pressed="${note.liked_by_me ? 'true' : 'false'}"><i class="${note.liked_by_me ? 'fas' : 'far'} fa-heart"></i></button></div>`}
     <div class="profile-note-audio-status" id="profile-note-audio-status" aria-live="polite"></div>
-    ${isOwnNote ? '<button type="button" class="btn btn-outline profile-note-delete" id="profile-note-delete"><i class="fas fa-trash"></i> Notu sil</button>' : ''}
+    ${isOwnNote ? '<button type="button" class="profile-note-delete" id="profile-note-delete"><i class="fas fa-trash"></i> Notu sil</button>' : ''}
   </div>`, 'profile-note-viewer-modal');
   document.getElementById('modal')?.style.setProperty('--dm-note-color', noteColor);
   document.getElementById('profile-note-like')?.addEventListener('click', async event => {
@@ -14230,10 +14242,37 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
         .catch(() => { status.textContent = 'Müzik otomatik başlatılamadı.'; });
     };
     audio.addEventListener('loadedmetadata', playSegment, { once: true });
+    // Sure etiketi, ekolayzir ve cal/duraklat dugmesi
+    const gecen = document.getElementById('profile-note-elapsed');
+    const toplam = document.getElementById('profile-note-total');
+    const eq = document.getElementById('profile-note-eq');
+    const calDugmesi = document.getElementById('profile-note-play');
+    const sureYaz = saniye => {
+      const t = Math.max(0, Math.floor(Number(saniye) || 0));
+      return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+    };
+    const durumuYansit = () => {
+      const caliyor = !audio.paused && !audio.ended;
+      eq?.classList.toggle('is-playing', caliyor);
+      if (calDugmesi) {
+        calDugmesi.innerHTML = `<i class="fas fa-${caliyor ? 'pause' : 'play'}"></i>`;
+        calDugmesi.setAttribute('aria-label', caliyor ? 'Duraklat' : 'Çal');
+      }
+    };
+    audio.addEventListener('play', durumuYansit);
+    audio.addEventListener('pause', durumuYansit);
+    calDugmesi?.addEventListener('click', () => {
+      if (audio.paused) audio.play().catch(() => { status.textContent = 'Müzik başlatılamadı.'; });
+      else audio.pause();
+      durumuYansit();
+    });
     audio.addEventListener('timeupdate', () => {
       if (audio.currentTime >= segmentEnd - 0.12) audio.currentTime = segmentStart;
-      if (progress && segmentEnd > segmentStart) {
-        progress.style.width = `${Math.max(0, Math.min(100, ((audio.currentTime - segmentStart) / (segmentEnd - segmentStart)) * 100))}%`;
+      if (segmentEnd > segmentStart) {
+        const oran = Math.max(0, Math.min(1, (audio.currentTime - segmentStart) / (segmentEnd - segmentStart)));
+        if (progress) progress.style.width = `${oran * 100}%`;
+        if (gecen) gecen.textContent = sureYaz(audio.currentTime - segmentStart);
+        if (toplam) toplam.textContent = sureYaz(segmentEnd - segmentStart);
       }
     });
     audio.addEventListener('ended', () => {

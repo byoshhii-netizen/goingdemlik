@@ -4740,3 +4740,205 @@ img[class*="avatar"] {
   .pl-browse-grid, .pl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pl-lib-title { font-size: 15px; }
 }
+
+/* ==================================================================
+ * NOT GÖRÜNTÜLEYİCİ — zengin tasarım
+ * Önceki hali düz bir kutuydu: ortalanmış avatar, düz metin, basit
+ * şarkı satırı ve kocaman çerçeveli "Notu sil" düğmesi. Artık not
+ * rengiyle beslenen bir ortam ışığı, halkalı avatar, alıntı düzeninde
+ * metin ve çalan müziği gösteren bir çalar kartı var.
+ * ================================================================== */
+.profile-note-viewer {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  gap: 18px !important;
+  padding: 26px 20px 20px !important;
+  border-radius: 22px !important;
+  border-color: color-mix(in srgb, var(--dm-note-color, #242731) 45%, transparent) !important;
+}
+/* Not renginden beslenen yumuşak ışık */
+.profile-note-glow {
+  position: absolute;
+  inset: -40% -20% auto -20%;
+  height: 72%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 70% at 30% 0%, color-mix(in srgb, var(--dm-note-color, #242731) 85%, transparent), transparent 70%),
+    radial-gradient(55% 65% at 85% 10%, color-mix(in srgb, var(--dm-note-color, #242731) 55%, transparent), transparent 72%);
+  filter: blur(22px);
+  opacity: .85;
+}
+
+/* Avatar: halka + hafif gölge */
+.profile-note-viewer-profile { gap: 11px !important; }
+.profile-note-viewer-avatar {
+  position: relative;
+  width: 74px !important;
+  height: 74px !important;
+  aspect-ratio: 1 / 1;
+  flex: 0 0 74px;
+  border-radius: 50%;
+  padding: 3px;
+  background: linear-gradient(140deg,
+    color-mix(in srgb, var(--dm-note-color, #242731) 92%, #fff 8%),
+    color-mix(in srgb, var(--dm-note-color, #242731) 40%, transparent));
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--dm-note-color, #242731) 45%, transparent);
+}
+.profile-note-viewer-avatar img,
+.profile-note-viewer-avatar > i {
+  border-radius: 50%;
+  background: var(--bg-card, #16161c);
+}
+.profile-note-viewer-profile strong { font-size: 16.5px; letter-spacing: .1px; }
+.profile-note-viewer-profile small { font-size: 12.5px; opacity: .75; }
+
+/* Not metni: alıntı düzeni */
+.profile-note-viewer-content {
+  position: relative;
+  font-size: 19px !important;
+  line-height: 1.5 !important;
+  font-weight: 500;
+  text-align: center;
+  padding: 4px 10px 0 !important;
+}
+/* Tırnak işareti denendi, yazı tipinde kirli bir leke gibi göründüğü
+   için kaldırıldı; metnin kendisi zaten ortalı ve yeterince belirgin. */
+.profile-note-shared-at {
+  text-align: center;
+  font-size: 11.5px;
+  opacity: .6;
+  letter-spacing: .2px;
+}
+
+/* Çalar kartı */
+.profile-note-player {
+  display: grid;
+  gap: 8px;
+  padding: 11px;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, .26);
+  border: 1px solid color-mix(in srgb, var(--dm-note-color, #242731) 32%, transparent);
+  backdrop-filter: blur(6px);
+}
+.profile-note-player .profile-note-song {
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: none !important;
+  gap: 12px !important;
+}
+.profile-note-song-art {
+  position: relative;
+  flex: 0 0 54px !important;
+  width: 54px !important;
+  height: 54px !important;
+  border-radius: 12px !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4);
+}
+.profile-note-song-info strong { font-size: 14.5px; }
+.profile-note-song-info small { font-size: 12px !important; }
+
+/* Kapağın üstünde çalarken oynayan ekolayzır */
+.profile-note-eq {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  padding-bottom: 9px;
+  border-radius: inherit;
+  background: rgba(0, 0, 0, .45);
+}
+.profile-note-eq.is-playing { display: flex; }
+.profile-note-eq i {
+  width: 3px;
+  height: 7px;
+  border-radius: 2px;
+  background: #fff;
+  animation: notEq .9s ease-in-out infinite;
+}
+.profile-note-eq i:nth-child(2) { animation-delay: .18s; }
+.profile-note-eq i:nth-child(3) { animation-delay: .36s; }
+.profile-note-eq i:nth-child(4) { animation-delay: .54s; }
+@keyframes notEq {
+  0%, 100% { height: 6px; opacity: .75; }
+  50%      { height: 19px; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .profile-note-eq i { animation: none; height: 12px; }
+}
+
+.profile-note-play {
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  color: #fff;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--dm-note-color, #242731) 70%, #fff 12%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .35);
+}
+.profile-note-play:hover { filter: brightness(1.12); }
+
+.profile-note-player .profile-note-audio-progress {
+  height: 4px !important;
+  border-radius: 4px !important;
+  background: rgba(255, 255, 255, .14) !important;
+}
+.profile-note-player .profile-note-audio-progress > span {
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--dm-note-color, #242731) 40%, #fff),
+    #fff) !important;
+  border-radius: 4px;
+}
+.profile-note-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: .62;
+}
+
+/* Sil: sessiz bir eylem, kocaman çerçeveli düğme değil */
+.profile-note-delete {
+  justify-self: center;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--accent-red2, #ff5151) 80%, #fff);
+  opacity: .72;
+}
+.profile-note-delete:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent-red2, #ff5151) 16%, transparent);
+}
+.profile-note-delete i { margin-right: 5px; }
+
+/* Beğeni düğmesi biraz daha belirgin */
+.profile-note-actions { justify-content: center; }
+.profile-note-like-button {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  font-size: 18px;
+  background: rgba(255, 255, 255, .07);
+  border: 1px solid color-mix(in srgb, var(--dm-note-color, #242731) 40%, transparent);
+  transition: transform .14s ease;
+}
+.profile-note-like-button:active { transform: scale(.92); }
+
+@media (max-width: 480px) {
+  .profile-note-viewer { padding: 22px 16px 16px !important; gap: 15px !important; }
+  .profile-note-viewer-content { font-size: 17.5px !important; }
+  .profile-note-viewer-avatar { width: 66px !important; height: 66px !important; flex-basis: 66px; }
+  .profile-note-song-art { flex: 0 0 48px !important; width: 48px !important; height: 48px !important; }
+}
