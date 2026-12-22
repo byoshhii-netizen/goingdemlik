@@ -2261,7 +2261,137 @@ async function initDb() {
     "ALTER TABLE videos ADD COLUMN IF NOT EXISTS visibility TEXT DEFAULT 'public'",
     "ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_suspended INTEGER DEFAULT 0",
     "ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP",
-    "ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_reason TEXT DEFAULT ''"
+    "ALTER TABLE videos ADD COLUMN IF NOT EXISTS suspended_reason TEXT DEFAULT ''",
+    // === ETIKET (#) VE ONERI MOTORU ===
+    // Her icerik turu icin etiketler tek tabloda tutulur; boylece reals,
+    // video, foto, konu, kitap ve sarki ayni sistemi paylasir.
+    `CREATE TABLE IF NOT EXISTS content_hashtags (
+      id BIGSERIAL PRIMARY KEY,
+      content_type TEXT NOT NULL,
+      content_id BIGINT NOT NULL,
+      tag TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_content_hashtags_uniq ON content_hashtags(content_type, content_id, tag)",
+    "CREATE INDEX IF NOT EXISTS idx_content_hashtags_tag ON content_hashtags(tag)",
+    "CREATE INDEX IF NOT EXISTS idx_content_hashtags_content ON content_hashtags(content_type, content_id)",
+    `CREATE TABLE IF NOT EXISTS hashtag_stats (
+      tag TEXT PRIMARY KEY,
+      usage_count BIGINT NOT NULL DEFAULT 0,
+      view_count BIGINT NOT NULL DEFAULT 0,
+      last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      is_blocked SMALLINT NOT NULL DEFAULT 0
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_hashtag_stats_pop ON hashtag_stats(is_blocked, usage_count DESC)",
+    // Kullanicinin hangi etikete ne kadar ilgi gosterdigi (ogrenilen profil).
+    `CREATE TABLE IF NOT EXISTS user_tag_affinity (
+      user_id INTEGER NOT NULL,
+      tag TEXT NOT NULL,
+      score REAL NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_id, tag)
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_user_tag_affinity_user ON user_tag_affinity(user_id, score DESC)",
+    // Icerik-icerik benzerligi icin etkilesim izi: "bunu izleyen sunu da izledi".
+    `CREATE TABLE IF NOT EXISTS content_engagements (
+      id BIGSERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      content_type TEXT NOT NULL,
+      content_id BIGINT NOT NULL,
+      weight REAL NOT NULL DEFAULT 1,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_content_eng_uniq ON content_engagements(user_id, content_type, content_id)",
+    "CREATE INDEX IF NOT EXISTS idx_content_eng_item ON content_engagements(content_type, content_id)",
+    "CREATE INDEX IF NOT EXISTS idx_content_eng_user ON content_engagements(user_id, content_type)",
+    // Gecmis iceriklerdeki #'leri tabloya bir kez aktar. Turkce kucultme icin
+    // translate sart: PostgreSQL'in lower('ISPARTA') ciktisi 'isparta' olur,
+    // Turkce'de 'ısparta' olmali; istemci tarafi da boyle uretiyor.
+    `INSERT INTO content_hashtags (content_type, content_id, tag, source)
+     SELECT 'photo', p.id, lower(translate(m.matches[1], 'İI', 'iı')), 'backfill'
+     FROM photos p
+     CROSS JOIN LATERAL regexp_matches(COALESCE(p.caption,'') || ' ' || COALESCE(p.location,''), '#([[:alnum:]_]{2,80})', 'g') AS m(matches)
+     ON CONFLICT (content_type, content_id, tag) DO NOTHING`,
+    `INSERT INTO content_hashtags (content_type, content_id, tag, source)
+     SELECT CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END, v.id,
+            lower(translate(m.matches[1], 'İI', 'iı')), 'backfill'
+     FROM videos v
+     CROSS JOIN LATERAL regexp_matches(COALESCE(v.title,'') || ' ' || COALESCE(v.description,''), '#([[:alnum:]_]{2,80})', 'g') AS m(matches)
+     ON CONFLICT (content_type, content_id, tag) DO NOTHING`,
+    `INSERT INTO hashtag_stats (tag, usage_count, last_used_at)
+     SELECT tag, COUNT(*), MAX(created_at) FROM content_hashtags GROUP BY tag
+     ON CONFLICT (tag) DO UPDATE SET usage_count = GREATEST(hashtag_stats.usage_count, EXCLUDED.usage_count)`,
+
+    // === GRUPLAR: DISCORD DUZENI ===
+    // Kanal mesajlari DM mesajlariyla ayni ozelliklere kavusuyor:
+    // yanit, coklu gorsel, gif, sarki, sabitleme, silme, tepki.
+    "ALTER TABLE group_channel_messages ADD COLUMN IF NOT EXISTS reply_to_id BIGINT",
+    "ALTER TABLE group_channel_messages ADD COLUMN IF NOT EXISTS image_urls JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE group_channel_messages ADD COLUMN IF NOT EXISTS shared_gif_url TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE group_channel_messages ADD COLUMN IF NOT EXISTS shared_song_id BIGINT",
+    "ALTER TABLE group_channel_messages ADD COLUMN IF NOT EXISTS is_pinned SMALLINT NOT NULL DEFAULT 0",
+    "ALTER TABLE group_channel_messages ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMP",
+    "ALTER TABLE group_channel_messages ADD COLUMN IF NOT EXISTS deleted_for_all SMALLINT NOT NULL DEFAULT 0",
+    "CREATE INDEX IF NOT EXISTS idx_gcm_channel_time ON group_channel_messages(channel_id, created_at, id)",
+    `CREATE TABLE IF NOT EXISTS group_channel_message_deletions (
+      message_id BIGINT NOT NULL REFERENCES group_channel_messages(id) ON DELETE CASCADE,
+      user_id BIGINT NOT NULL,
+      deleted_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (message_id, user_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS group_channel_message_reactions (
+      id BIGSERIAL PRIMARY KEY,
+      message_id BIGINT NOT NULL REFERENCES group_channel_messages(id) ON DELETE CASCADE,
+      user_id BIGINT NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      UNIQUE (message_id, user_id, emoji)
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_gcm_react_msg ON group_channel_message_reactions(message_id)",
+    // Kanal kategorileri (Discord'daki gibi baslik altinda gruplanan kanallar)
+    `CREATE TABLE IF NOT EXISTS group_channel_categories (
+      id BIGSERIAL PRIMARY KEY,
+      group_id BIGINT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      UNIQUE (group_id, name)
+    )`,
+    "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS category_id BIGINT",
+    "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS channel_kind TEXT NOT NULL DEFAULT 'text'",
+    "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS slow_mode_seconds INTEGER NOT NULL DEFAULT 0",
+    // Roller: renk, sira, uye listesinde one cikarma ve yetkiler
+    `CREATE TABLE IF NOT EXISTS group_roles (
+      id BIGSERIAL PRIMARY KEY,
+      group_id BIGINT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT '#99aab5',
+      position INTEGER NOT NULL DEFAULT 0,
+      is_hoisted SMALLINT NOT NULL DEFAULT 0,
+      is_default SMALLINT NOT NULL DEFAULT 0,
+      permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      UNIQUE (group_id, name)
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_group_roles_group ON group_roles(group_id, position DESC)",
+    `CREATE TABLE IF NOT EXISTS group_member_roles (
+      group_id BIGINT NOT NULL,
+      user_id BIGINT NOT NULL,
+      role_id BIGINT NOT NULL REFERENCES group_roles(id) ON DELETE CASCADE,
+      assigned_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (group_id, user_id, role_id)
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_group_member_roles_user ON group_member_roles(group_id, user_id)",
+    // Okunmamis rozetleri icin son okunan mesaj
+    `CREATE TABLE IF NOT EXISTS group_channel_reads (
+      channel_id BIGINT NOT NULL,
+      user_id BIGINT NOT NULL,
+      last_read_message_id BIGINT NOT NULL DEFAULT 0,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (channel_id, user_id)
+    )`
   ];
 
   let resilientFailed = 0;

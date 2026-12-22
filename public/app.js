@@ -1192,43 +1192,133 @@ function openAvatarCrop(file, onApply) {
   }, 'image/jpeg', 0.92));
 }
 
+// Instagram tarzi kadraj ekrani: en-boy secimi, yuksek cozunurluklu cikti,
+// cerceveden tasmayan surukleme ve tekerlek/parmak ile yakinlastirma.
+const MEDYA_ORANLARI = [
+  { id: 'original', etiket: 'Orijinal', oran: null },
+  { id: 'kare', etiket: '1:1', oran: 1 },
+  { id: 'dikey', etiket: '4:5', oran: 4 / 5 },
+  { id: 'yatay', etiket: '16:9', oran: 16 / 9 }
+];
+// Cikti uzun kenari. Eskiden onizleme tuvali (420 px) dogrudan
+// kaydediliyordu; her fotograf 420 piksele dusuyordu.
+const MEDYA_CIKIS_UZUN_KENAR = 1440;
+
 function openMediaEditor(file, { title = 'Medyayı düzenle', aspect = 1, initialFilter = 'none', onApply, onCancel } = {}) {
   if (!file || !file.type.startsWith('image/')) return;
   const url = URL.createObjectURL(file);
-  const canvasWidth = aspect === 9 / 16 ? 360 : 420;
-  const canvasHeight = aspect === 9 / 16 ? 640 : 420;
+
+  // Cagiran taraf bir oran verdiyse onu sec, yoksa kareden basla.
+  const baslangicOran = MEDYA_ORANLARI.find(o => o.oran && Math.abs(o.oran - aspect) < 0.01) || MEDYA_ORANLARI[1];
+  let seciliOran = baslangicOran;
+  const oranSabit = aspect === 9 / 16;   // hikaye/reals kadraji degismesin
+
   showModal(title, `<div class="media-editor">
-    <div class="media-editor-stage"><canvas id="media-editor-canvas" width="${canvasWidth}" height="${canvasHeight}"></canvas><div class="media-editor-guide"></div></div>
+    <div class="media-editor-stage"><canvas id="media-editor-canvas"></canvas><div class="media-editor-guide"></div></div>
+    ${oranSabit ? '' : `<div class="media-editor-ratios" id="media-editor-ratios" role="group" aria-label="En boy oranı">
+      ${MEDYA_ORANLARI.map(o => `<button type="button" data-ratio="${o.id}" class="${o.id === seciliOran.id ? 'is-selected' : ''}" aria-pressed="${o.id === seciliOran.id}">${o.etiket}</button>`).join('')}
+    </div>`}
     <div class="media-editor-toolbar">
-      <label><span>Yakınlaştır</span><input id="media-editor-zoom" type="range" min="1" max="3" step="0.01" value="1" /></label>
+      <label><span>Yakınlaştır</span><input id="media-editor-zoom" type="range" min="1" max="4" step="0.01" value="1" /></label>
       <div class="media-editor-filter-field"><span>Filtre önizlemesi</span><div class="media-filter-choices" id="media-editor-filters" role="group" aria-label="Fotoğraf filtresi">${mediaFilterChoicesMarkup(url, initialFilter)}</div></div>
       <div class="media-editor-actions-inline"><button type="button" class="btn btn-ghost btn-sm" id="media-editor-rotate"><i class="fas fa-rotate-right"></i> Döndür</button><button type="button" class="btn btn-ghost btn-sm" id="media-editor-reset"><i class="fas fa-undo"></i> Sıfırla</button></div>
     </div>
-    <p class="media-editor-hint"><i class="fas fa-hand-pointer"></i> Görseli sürükleyerek kadrajı ayarla</p>
+    <p class="media-editor-hint"><i class="fas fa-hand-pointer"></i> Sürükleyerek kadrajı ayarla, tekerlek veya iki parmakla yakınlaştır</p>
     <div class="media-editor-actions"><button class="btn btn-outline" id="media-editor-cancel">Vazgeç</button><button class="btn btn-primary" id="media-editor-apply"><i class="fas fa-check"></i> Uygula</button></div>
   </div>`);
+
   const canvas = $('#media-editor-canvas');
-  const context = canvas.getContext('2d');
   const image = new Image();
-  let scale = 1, offsetX = 0, offsetY = 0, rotation = 0, filter = initialFilter, dragging = false, startX = 0, startY = 0;
-  const draw = () => {
-    if (!image.naturalWidth) return;
-    const base = Math.max(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
-    const width = image.naturalWidth * base * scale;
-    const height = image.naturalHeight * base * scale;
-    const radians = rotation * Math.PI / 180;
-    context.save();
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.fillStyle = '#080808';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.filter = mediaFilterCss(filter);
-    context.translate(canvas.width / 2 + offsetX, canvas.height / 2 + offsetY);
-    context.rotate(radians);
-    context.drawImage(image, -width / 2, -height / 2, width, height);
-    context.restore();
+  let scale = 1, offsetX = 0, offsetY = 0, rotation = 0, filter = initialFilter;
+  let dragging = false, startX = 0, startY = 0;
+
+  const gecerliOran = () => {
+    if (oranSabit) return 9 / 16;
+    if (seciliOran.oran) return seciliOran.oran;
+    if (!image.naturalWidth) return 1;
+    // "Orijinal": donduruldugunde en-boy da doner.
+    const ham = image.naturalWidth / image.naturalHeight;
+    return (rotation === 90 || rotation === 270) ? 1 / ham : ham;
   };
-  image.onload = draw;
+
+  // Onizleme tuvalini sahneye sigacak sekilde boyutlandir.
+  const tuvaliBoyutlandir = () => {
+    const oran = gecerliOran();
+    const enBuyukGenislik = Math.min(canvas.parentElement?.clientWidth || 420, 460);
+    const enBuyukYukseklik = Math.min(window.innerHeight * 0.52, 520);
+    let genislik = enBuyukGenislik;
+    let yukseklik = genislik / oran;
+    if (yukseklik > enBuyukYukseklik) {
+      yukseklik = enBuyukYukseklik;
+      genislik = yukseklik * oran;
+    }
+    canvas.width = Math.max(1, Math.round(genislik));
+    canvas.height = Math.max(1, Math.round(yukseklik));
+    canvas.style.width = canvas.width + 'px';
+    canvas.style.height = canvas.height + 'px';
+  };
+
+  // Goruntu cerceveyi her zaman doldursun: siyah bosluk kalmasin.
+  const kaydirmayiSinirla = () => {
+    if (!image.naturalWidth) return;
+    const taban = Math.max(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+    let genislik = image.naturalWidth * taban * scale;
+    let yukseklik = image.naturalHeight * taban * scale;
+    if (rotation === 90 || rotation === 270) [genislik, yukseklik] = [yukseklik, genislik];
+    const sinirX = Math.max(0, (genislik - canvas.width) / 2);
+    const sinirY = Math.max(0, (yukseklik - canvas.height) / 2);
+    offsetX = Math.max(-sinirX, Math.min(sinirX, offsetX));
+    offsetY = Math.max(-sinirY, Math.min(sinirY, offsetY));
+  };
+
+  // Hem onizlemeyi hem de yuksek cozunurluklu ciktiyi ayni mantikla cizer.
+  const tuvaleCiz = (hedef, carpan) => {
+    const ctx = hedef.getContext('2d');
+    if (!ctx || !image.naturalWidth) return;
+    const taban = Math.max(hedef.width / image.naturalWidth, hedef.height / image.naturalHeight);
+    const genislik = image.naturalWidth * taban * scale;
+    const yukseklik = image.naturalHeight * taban * scale;
+    ctx.save();
+    ctx.clearRect(0, 0, hedef.width, hedef.height);
+    ctx.fillStyle = '#080808';
+    ctx.fillRect(0, 0, hedef.width, hedef.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.filter = mediaFilterCss(filter);
+    ctx.translate(hedef.width / 2 + offsetX * carpan, hedef.height / 2 + offsetY * carpan);
+    ctx.rotate(rotation * Math.PI / 180);
+    ctx.drawImage(image, -genislik / 2, -yukseklik / 2, genislik, yukseklik);
+    ctx.restore();
+  };
+
+  const draw = () => {
+    kaydirmayiSinirla();
+    tuvaleCiz(canvas, 1);
+  };
+
+  const yenidenKur = () => {
+    tuvaliBoyutlandir();
+    draw();
+  };
+
+  image.onload = yenidenKur;
   image.src = url;
+  window.addEventListener('resize', yenidenKur);
+
+  $('#media-editor-ratios')?.addEventListener('click', event => {
+    const dugme = event.target.closest('[data-ratio]');
+    if (!dugme) return;
+    seciliOran = MEDYA_ORANLARI.find(o => o.id === dugme.dataset.ratio) || seciliOran;
+    $('#media-editor-ratios').querySelectorAll('[data-ratio]').forEach(el => {
+      const secili = el === dugme;
+      el.classList.toggle('is-selected', secili);
+      el.setAttribute('aria-pressed', String(secili));
+    });
+    // Oran degisince kadraj ortaya alinsin, yoksa gorsel kayik kaliyor.
+    offsetX = 0; offsetY = 0;
+    yenidenKur();
+  });
+
   $('#media-editor-zoom').addEventListener('input', e => { scale = Number(e.target.value); draw(); });
   $('#media-editor-filters').addEventListener('click', event => {
     const option = event.target.closest('[data-media-filter]');
@@ -1241,33 +1331,102 @@ function openMediaEditor(file, { title = 'Medyayı düzenle', aspect = 1, initia
     });
     draw();
   });
-  $('#media-editor-rotate').addEventListener('click', () => { rotation = (rotation + 90) % 360; draw(); });
+  $('#media-editor-rotate').addEventListener('click', () => {
+    rotation = (rotation + 90) % 360;
+    offsetX = 0; offsetY = 0;
+    yenidenKur();
+  });
   $('#media-editor-reset').addEventListener('click', () => {
-    scale = 1;
-    offsetX = 0;
-    offsetY = 0;
-    rotation = 0;
-    filter = 'none';
+    scale = 1; offsetX = 0; offsetY = 0; rotation = 0; filter = 'none';
     $('#media-editor-zoom').value = '1';
     $('#media-editor-filters').querySelectorAll('[data-media-filter]').forEach(button => {
       const selected = button.dataset.mediaFilter === 'none';
       button.classList.toggle('is-selected', selected);
       button.setAttribute('aria-pressed', String(selected));
     });
+    yenidenKur();
+  });
+
+  canvas.addEventListener('pointerdown', e => {
+    dragging = true;
+    startX = e.clientX - offsetX;
+    startY = e.clientY - offsetY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    offsetX = e.clientX - startX;
+    offsetY = e.clientY - startY;
     draw();
   });
-  canvas.addEventListener('pointerdown', e => { dragging = true; startX = e.clientX - offsetX; startY = e.clientY - offsetY; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener('pointermove', e => { if (!dragging) return; offsetX = e.clientX - startX; offsetY = e.clientY - startY; draw(); });
   canvas.addEventListener('pointerup', () => { dragging = false; });
   canvas.addEventListener('pointercancel', () => { dragging = false; });
-  const cleanup = () => { URL.revokeObjectURL(url); hideModal(); };
-  $('#media-editor-cancel').addEventListener('click', () => { cleanup(); onCancel?.(); });
-  $('#media-editor-apply').addEventListener('click', () => canvas.toBlob(blob => {
-    if (!blob) return toast('Görsel düzenlenemedi.', 'error');
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    scale = Math.max(1, Math.min(4, scale + (e.deltaY < 0 ? 0.08 : -0.08)));
+    $('#media-editor-zoom').value = String(scale);
+    draw();
+  }, { passive: false });
+
+  // Iki parmakla yakinlastirma
+  let parmakMesafesi = 0;
+  canvas.addEventListener('touchstart', e => {
+    if (e.touches.length === 2) {
+      parmakMesafesi = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+    }
+  }, { passive: true });
+  canvas.addEventListener('touchmove', e => {
+    if (e.touches.length !== 2 || !parmakMesafesi) return;
+    e.preventDefault();
+    const yeni = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
+    scale = Math.max(1, Math.min(4, scale * (yeni / parmakMesafesi)));
+    parmakMesafesi = yeni;
+    $('#media-editor-zoom').value = String(scale);
+    draw();
+  }, { passive: false });
+
+  const cleanup = () => {
+    window.removeEventListener('resize', yenidenKur);
     URL.revokeObjectURL(url);
     hideModal();
-    onApply?.(new File([blob], file.name.replace(/\.[^.]+$/, '') + '-duzenlenmis.jpg', { type: 'image/jpeg' }), filter);
-  }, 'image/jpeg', 0.92));
+  };
+  $('#media-editor-cancel').addEventListener('click', () => { cleanup(); onCancel?.(); });
+  $('#media-editor-apply').addEventListener('click', () => {
+    // Cikti onizlemeden degil, yuksek cozunurluklu ayri bir tuvalden alinir.
+    const oran = gecerliOran();
+    let cikisGenislik = MEDYA_CIKIS_UZUN_KENAR;
+    let cikisYukseklik = Math.round(cikisGenislik / oran);
+    if (cikisYukseklik > MEDYA_CIKIS_UZUN_KENAR) {
+      cikisYukseklik = MEDYA_CIKIS_UZUN_KENAR;
+      cikisGenislik = Math.round(cikisYukseklik * oran);
+    }
+    // Kaynak gorsel daha kucukse buyutme: bosuna dosya sismesin.
+    const kaynakUzunKenar = Math.max(image.naturalWidth, image.naturalHeight);
+    if (kaynakUzunKenar && kaynakUzunKenar < Math.max(cikisGenislik, cikisYukseklik)) {
+      const kucultme = kaynakUzunKenar / Math.max(cikisGenislik, cikisYukseklik);
+      cikisGenislik = Math.max(1, Math.round(cikisGenislik * kucultme));
+      cikisYukseklik = Math.max(1, Math.round(cikisYukseklik * kucultme));
+    }
+    const cikis = document.createElement('canvas');
+    cikis.width = cikisGenislik;
+    cikis.height = cikisYukseklik;
+    kaydirmayiSinirla();
+    tuvaleCiz(cikis, cikisGenislik / canvas.width);
+    cikis.toBlob(blob => {
+      if (!blob) return toast('Görsel düzenlenemedi.', 'error');
+      window.removeEventListener('resize', yenidenKur);
+      URL.revokeObjectURL(url);
+      hideModal();
+      onApply?.(new File([blob], file.name.replace(/\.[^.]+$/, '') + '-duzenlenmis.jpg', { type: 'image/jpeg' }), filter);
+      cikis.width = cikis.height = 0;
+    }, 'image/jpeg', 0.92);
+  });
 }
 
 $('#modal-close').addEventListener('click', hideModal);
@@ -10766,6 +10925,10 @@ async function renderGroupDetail(app, slug) {
     let pendingGroupImages = [];
     let groupMessageSending = false;
     const groupImagePreview = $('#group-img-preview-wrap');
+    // Discord duzeni: kanal varsa klasik sohbetin yerine uc panelli duzen gelir.
+    grupDiscordDuzeniKur(group, { isOwner, isMod, isMember, canSend }).catch(error => {
+      console.error('[grup] Discord düzeni kurulamadı:', error);
+    });
     const groupInputWrap = $('#group-chat-input-wrap');
     const renderGroupImagePreview = () => {
       if (!groupImagePreview) return;
@@ -11436,6 +11599,431 @@ async function renderGroupDetail(app, slug) {
 // kişiden gelen mesajlarda (devam) avatar/ad gizlenir. İşlevsel kancalar
 // (data-message-id, .msg-menu-trigger, .chat-msg-select, .group-message-image-open,
 // .edit-msg, data-reactions, data-user-id) grup olay işleyicileri için korunur.
+
+/* ==================================================================
+ * GRUPLAR — DISCORD DUZENI
+ * Sol: kategori + kanal rayi (okunmamis rozetleriyle)
+ * Orta: secili kanalin mesajlari
+ * Sag: rollere gore gruplanmis uye listesi
+ * Telefonda raylar cekmece olarak acilir.
+ * ================================================================== */
+const GRUP_TEPKILER = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+let grupAktifKanal = null;
+let grupKanalVerisi = { channels: [], categories: [], unread: {}, members: [], ownerId: null };
+
+function grupKanalSlug() {
+  const parcalar = location.pathname.split('/').filter(Boolean);
+  return parcalar[1] ? encodeURIComponent(decodeURIComponent(parcalar[1])) : '';
+}
+
+function grupUyeAvatar(uye) {
+  if (Number(uye.avatar_removed) === 1 || !uye.avatar) return '/cigcig.png';
+  return uye.avatar;
+}
+
+function grupKanalRayiHTML(yonetebilir) {
+  const { channels, categories, unread } = grupKanalVerisi;
+  const kategorisiz = channels.filter(k => !k.category_id);
+  const kanalSatiri = kanal => {
+    const okunmamis = Number(unread[kanal.id]) || 0;
+    const aktif = String(grupAktifKanal) === String(kanal.id);
+    return `<button type="button" class="dg-channel${aktif ? ' is-active' : ''}${okunmamis ? ' has-unread' : ''}"
+              data-channel="${escHtml(String(kanal.id))}" title="${escHtml(kanal.description || kanal.name)}">
+        <i class="${escHtml(kanal.icon || 'fas fa-hashtag')}"></i>
+        <span class="dg-channel-name">${escHtml(kanal.name)}</span>
+        ${okunmamis ? `<span class="dg-unread">${okunmamis > 99 ? '99+' : okunmamis}</span>` : ''}
+      </button>`;
+  };
+  const kategoriBloklari = categories.map(kategori => {
+    const altKanallar = channels.filter(k => String(k.category_id) === String(kategori.id));
+    return `<div class="dg-category" data-category="${escHtml(String(kategori.id))}">
+        <button type="button" class="dg-category-head" aria-expanded="true">
+          <i class="fas fa-chevron-down"></i><span>${escHtml(kategori.name)}</span>
+          ${yonetebilir ? `<i class="fas fa-trash dg-category-del" data-category="${escHtml(String(kategori.id))}" title="Kategoriyi sil"></i>` : ''}
+        </button>
+        <div class="dg-category-body">${altKanallar.map(kanalSatiri).join('') || '<p class="dg-empty-note">Bu kategoride kanal yok.</p>'}</div>
+      </div>`;
+  }).join('');
+
+  return `<aside class="dg-rail dg-rail-channels" id="dg-channels">
+      <header class="dg-rail-head">
+        <strong>Kanallar</strong>
+        ${yonetebilir ? `<span class="dg-rail-tools">
+          <button type="button" id="dg-add-channel" title="Kanal ekle" aria-label="Kanal ekle"><i class="fas fa-plus"></i></button>
+          <button type="button" id="dg-add-category" title="Kategori ekle" aria-label="Kategori ekle"><i class="fas fa-folder-plus"></i></button>
+        </span>` : ''}
+      </header>
+      <div class="dg-rail-body">
+        ${kategorisiz.length ? `<div class="dg-category"><div class="dg-category-body">${kategorisiz.map(kanalSatiri).join('')}</div></div>` : ''}
+        ${kategoriBloklari}
+        ${!channels.length ? '<p class="dg-empty-note">Henüz kanal yok.</p>' : ''}
+      </div>
+    </aside>`;
+}
+
+function grupUyeRayiHTML() {
+  const { members, ownerId } = grupKanalVerisi;
+  const gruplar = new Map();
+  for (const uye of members) {
+    const anahtar = Number(uye.hoisted) === 1 ? uye.role_name : 'Üyeler';
+    if (!gruplar.has(anahtar)) gruplar.set(anahtar, []);
+    gruplar.get(anahtar).push(uye);
+  }
+  const bloklar = [...gruplar.entries()].map(([baslik, liste]) => `
+      <div class="dg-member-group">
+        <h4>${escHtml(baslik)} — ${liste.length}</h4>
+        ${liste.map(uye => `
+          <a class="dg-member" href="/profil/${encodeURIComponent(uye.username || '')}" data-nav="1">
+            <img src="${escHtml(grupUyeAvatar(uye))}" alt="" class="dg-member-avatar" />
+            <span class="dg-member-name" style="color:${escHtml(uye.role_color || '#99aab5')}">${escHtml(uye.nickname || uye.username || '')}</span>
+            ${String(uye.user_id) === String(ownerId) ? '<i class="fas fa-crown dg-member-crown" title="Grup sahibi"></i>' : ''}
+          </a>`).join('')}
+      </div>`).join('');
+  return `<aside class="dg-rail dg-rail-members" id="dg-members">
+      <header class="dg-rail-head"><strong>Üyeler — ${members.length}</strong></header>
+      <div class="dg-rail-body">${bloklar || '<p class="dg-empty-note">Üye bulunamadı.</p>'}</div>
+    </aside>`;
+}
+
+function grupMesajHTML(mesaj, yetkili) {
+  const benim = currentUser && String(mesaj.user_id) === String(currentUser.id);
+  const ad = mesaj.nickname || mesaj.username || 'kullanıcı';
+  const avatar = Number(mesaj.avatar_removed) === 1 || !mesaj.avatar ? '/cigcig.png' : mesaj.avatar;
+  if (Number(mesaj.deleted_for_all) === 1) {
+    return `<div class="dg-msg dg-msg-removed" data-msg="${escHtml(String(mesaj.id))}">
+        <i class="fas fa-ban"></i> <em>Bu mesaj silindi</em>
+      </div>`;
+  }
+  const gorseller = Array.isArray(mesaj.image_urls) ? mesaj.image_urls : [];
+  const tepkiler = Array.isArray(mesaj.reactions) ? mesaj.reactions : [];
+  return `<div class="dg-msg${benim ? ' is-mine' : ''}" data-msg="${escHtml(String(mesaj.id))}">
+      <img class="dg-msg-avatar" src="${escHtml(avatar)}" alt="" />
+      <div class="dg-msg-body">
+        ${mesaj.reply_id ? `<div class="dg-msg-reply"><i class="fas fa-reply"></i> <b>${escHtml(mesaj.reply_username || '')}</b> ${escHtml(String(mesaj.reply_content || '').slice(0, 90))}</div>` : ''}
+        <div class="dg-msg-head">
+          <b class="dg-msg-author">${escHtml(ad)}</b>
+          <time>${formatDate(mesaj.created_at)}</time>
+          ${mesaj.edited_at ? '<span class="dg-msg-edited">(düzenlendi)</span>' : ''}
+          ${Number(mesaj.is_pinned) === 1 ? '<i class="fas fa-thumbtack dg-msg-pin" title="Sabitlenmiş"></i>' : ''}
+        </div>
+        ${mesaj.content ? `<div class="dg-msg-text">${hashtagTextHTML(mesaj.content)}</div>` : ''}
+        ${mesaj.image_url && !gorseller.length ? `<img class="dg-msg-image" src="${escHtml(mesaj.image_url)}" alt="" loading="lazy" />` : ''}
+        ${gorseller.length ? `<div class="dg-msg-gallery">${gorseller.map(url => `<img src="${escHtml(url)}" alt="" loading="lazy" />`).join('')}</div>` : ''}
+        ${mesaj.shared_gif_url ? `<img class="dg-msg-image" src="${escHtml(mesaj.shared_gif_url)}" alt="GIF" loading="lazy" />` : ''}
+        ${tepkiler.length ? `<div class="dg-msg-reactions">${tepkiler.map(tepki => `
+          <button type="button" class="dg-reaction${tepki.mine ? ' is-mine' : ''}" data-emoji="${escHtml(tepki.emoji)}">${escHtml(tepki.emoji)} ${tepki.count}</button>`).join('')}</div>` : ''}
+      </div>
+      <div class="dg-msg-tools">
+        <button type="button" data-act="react" title="Tepki ver" aria-label="Tepki ver"><i class="fas fa-face-smile"></i></button>
+        <button type="button" data-act="reply" title="Yanıtla" aria-label="Yanıtla"><i class="fas fa-reply"></i></button>
+        ${benim ? '<button type="button" data-act="edit" title="Düzenle" aria-label="Düzenle"><i class="fas fa-pen"></i></button>' : ''}
+        ${yetkili ? '<button type="button" data-act="pin" title="Sabitle" aria-label="Sabitle"><i class="fas fa-thumbtack"></i></button>' : ''}
+        <button type="button" data-act="delete" title="Sil" aria-label="Sil"><i class="fas fa-trash"></i></button>
+      </div>
+    </div>`;
+}
+
+async function grupKanalVerisiYukle(slug) {
+  const istekler = await Promise.allSettled([
+    api(`/group/${slug}/channels`),
+    api(`/group/${slug}/categories`),
+    api(`/group/${slug}/unread`),
+    api(`/group/${slug}/members/detailed`)
+  ]);
+  const al = (sonuc, varsayilan) => sonuc.status === 'fulfilled' ? sonuc.value : varsayilan;
+  const uyeler = al(istekler[3], { members: [], owner_id: null });
+  grupKanalVerisi = {
+    channels: al(istekler[0], []) || [],
+    categories: al(istekler[1], []) || [],
+    unread: al(istekler[2], {}) || {},
+    members: uyeler.members || [],
+    ownerId: uyeler.owner_id ?? null
+  };
+  if (!grupAktifKanal && grupKanalVerisi.channels.length) {
+    const varsayilan = grupKanalVerisi.channels.find(k => Number(k.is_default) === 1) || grupKanalVerisi.channels[0];
+    grupAktifKanal = varsayilan.id;
+  }
+}
+
+async function grupKanalMesajlariYukle(slug, yetkili) {
+  const kutu = document.getElementById('dg-messages');
+  if (!kutu || !grupAktifKanal) return;
+  kutu.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+  try {
+    const mesajlar = await api(`/group/${slug}/channel/${grupAktifKanal}/messages/v2?limit=60`);
+    kutu.innerHTML = mesajlar.length
+      ? mesajlar.map(mesaj => grupMesajHTML(mesaj, yetkili)).join('')
+      : '<p class="dg-empty-note dg-empty-channel">Bu kanalda henüz mesaj yok. İlk yazan sen ol.</p>';
+    kutu.scrollTop = kutu.scrollHeight;
+    api(`/group/${slug}/channel/${grupAktifKanal}/read`, { method: 'POST', body: '{}' })
+      .then(() => {
+        grupKanalVerisi.unread[grupAktifKanal] = 0;
+        const rozet = document.querySelector(`.dg-channel[data-channel="${grupAktifKanal}"] .dg-unread`);
+        rozet?.remove();
+        document.querySelector(`.dg-channel[data-channel="${grupAktifKanal}"]`)?.classList.remove('has-unread');
+      })
+      .catch(() => { /* okundu bilgisi kritik degil */ });
+  } catch (error) {
+    kutu.innerHTML = `<p class="dg-empty-note">Mesajlar yüklenemedi: ${escHtml(error.message || 'bilinmeyen hata')}</p>`;
+  }
+}
+
+// Discord duzenini grup sayfasina kurar ve olaylari baglar.
+async function grupDiscordDuzeniKur(group, roller) {
+  const slug = encodeURIComponent(group.slug);
+  const yonetebilir = !!(roller.isOwner || roller.isMod);
+  const duzen = document.querySelector('.group-detail-layout');
+  if (!duzen) return;
+
+  await grupKanalVerisiYukle(slug);
+  if (!grupKanalVerisi.channels.length) return;   // kanal yoksa klasik sohbet kalsin
+
+  duzen.classList.add('dg-layout');
+  duzen.innerHTML = `
+    ${grupKanalRayiHTML(yonetebilir)}
+    <section class="dg-center">
+      <header class="dg-center-head">
+        <button type="button" class="dg-rail-toggle" id="dg-open-channels" aria-label="Kanalları aç"><i class="fas fa-bars"></i></button>
+        <span class="dg-center-title" id="dg-channel-title"></span>
+        <button type="button" class="dg-rail-toggle" id="dg-open-members" aria-label="Üyeleri aç"><i class="fas fa-user-group"></i></button>
+      </header>
+      <div class="dg-messages" id="dg-messages"></div>
+      <div class="dg-reply-bar" id="dg-reply-bar" hidden>
+        <span id="dg-reply-text"></span>
+        <button type="button" id="dg-reply-cancel" aria-label="Yanıtı iptal et">✕</button>
+      </div>
+      <form class="dg-composer" id="dg-composer" ${roller.canSend ? '' : 'hidden'}>
+        <textarea id="dg-input" rows="1" placeholder="Mesaj yaz..." maxlength="4000"></textarea>
+        <button type="submit" class="dg-send" aria-label="Gönder"><i class="fas fa-paper-plane"></i></button>
+      </form>
+      ${roller.canSend ? '' : '<p class="dg-empty-note">Bu kanala yazma yetkin yok.</p>'}
+    </section>
+    ${grupUyeRayiHTML()}`;
+
+  const basligiYaz = () => {
+    const kanal = grupKanalVerisi.channels.find(k => String(k.id) === String(grupAktifKanal));
+    const baslik = document.getElementById('dg-channel-title');
+    if (baslik && kanal) {
+      baslik.innerHTML = `<i class="${escHtml(kanal.icon || 'fas fa-hashtag')}"></i> ${escHtml(kanal.name)}` +
+        (kanal.description ? `<small>${escHtml(kanal.description)}</small>` : '');
+    }
+  };
+  basligiYaz();
+  await grupKanalMesajlariYukle(slug, yonetebilir);
+
+  let yanitlanan = null;
+  const yanitGoster = (id, metin, yazar) => {
+    yanitlanan = id;
+    const bar = document.getElementById('dg-reply-bar');
+    document.getElementById('dg-reply-text').textContent = `${yazar}: ${String(metin).slice(0, 80)}`;
+    bar.hidden = false;
+    document.getElementById('dg-input')?.focus();
+  };
+  const yanitKapat = () => {
+    yanitlanan = null;
+    document.getElementById('dg-reply-bar').hidden = true;
+  };
+  document.getElementById('dg-reply-cancel')?.addEventListener('click', yanitKapat);
+
+  // Kanal degistirme
+  duzen.querySelector('#dg-channels')?.addEventListener('click', async event => {
+    const kategoriSil = event.target.closest('.dg-category-del');
+    if (kategoriSil) {
+      event.stopPropagation();
+      if (!await CigCigDialogs.confirm('Kategori silinsin mi? Kanallar silinmez, kategorisiz kalır.')) return;
+      try {
+        await api(`/group/${slug}/categories/${kategoriSil.dataset.category}`, { method: 'DELETE' });
+        grupAktifKanal = null;
+        grupDiscordDuzeniKur(group, roller);
+      } catch (error) { toast(error.message || 'Kategori silinemedi', 'error'); }
+      return;
+    }
+    const baslik = event.target.closest('.dg-category-head');
+    if (baslik) {
+      const govde = baslik.parentElement.querySelector('.dg-category-body');
+      const acik = baslik.getAttribute('aria-expanded') !== 'false';
+      baslik.setAttribute('aria-expanded', acik ? 'false' : 'true');
+      if (govde) govde.hidden = acik;
+      return;
+    }
+    const dugme = event.target.closest('.dg-channel');
+    if (!dugme) return;
+    grupAktifKanal = dugme.dataset.channel;
+    duzen.querySelectorAll('.dg-channel').forEach(el => el.classList.toggle('is-active', el === dugme));
+    basligiYaz();
+    duzen.classList.remove('dg-show-channels');
+    await grupKanalMesajlariYukle(slug, yonetebilir);
+  });
+
+  // Mesaj islemleri
+  document.getElementById('dg-messages')?.addEventListener('click', async event => {
+    const tepkiDugmesi = event.target.closest('.dg-reaction');
+    if (tepkiDugmesi) {
+      const id = tepkiDugmesi.closest('.dg-msg')?.dataset.msg;
+      try {
+        await api(`/group/${slug}/channel/${grupAktifKanal}/messages/${id}/reaction`,
+          { method: 'POST', body: JSON.stringify({ emoji: tepkiDugmesi.dataset.emoji }) });
+        await grupKanalMesajlariYukle(slug, yonetebilir);
+      } catch (error) { toast(error.message || 'Tepki verilemedi', 'error'); }
+      return;
+    }
+    const arac = event.target.closest('.dg-msg-tools button');
+    if (!arac) return;
+    const kutu = arac.closest('.dg-msg');
+    const id = kutu?.dataset.msg;
+    if (!id) return;
+    const islem = arac.dataset.act;
+
+    if (islem === 'reply') {
+      yanitGoster(id, kutu.querySelector('.dg-msg-text')?.textContent || 'medya',
+        kutu.querySelector('.dg-msg-author')?.textContent || '');
+      return;
+    }
+    if (islem === 'react') {
+      // Satir ici emoji secici: ayri bir pencere acmadan.
+      const mevcut = kutu.querySelector('.dg-emoji-picker');
+      document.querySelectorAll('.dg-emoji-picker').forEach(el => el.remove());
+      if (mevcut) return;
+      const secici = document.createElement('div');
+      secici.className = 'dg-emoji-picker';
+      secici.innerHTML = GRUP_TEPKILER
+        .map(emoji => `<button type="button" data-pick="${escHtml(emoji)}">${escHtml(emoji)}</button>`)
+        .join('');
+      kutu.appendChild(secici);
+      secici.addEventListener('click', async secimOlayi => {
+        const secilen = secimOlayi.target.closest('[data-pick]');
+        if (!secilen) return;
+        secici.remove();
+        try {
+          await api(`/group/${slug}/channel/${grupAktifKanal}/messages/${id}/reaction`,
+            { method: 'POST', body: JSON.stringify({ emoji: secilen.dataset.pick }) });
+          await grupKanalMesajlariYukle(slug, yonetebilir);
+        } catch (error) { toast(error.message || 'Tepki verilemedi', 'error'); }
+      });
+      return;
+    }
+    if (islem === 'edit') {
+      const eski = kutu.querySelector('.dg-msg-text')?.textContent || '';
+      const yeni = await CigCigDialogs.prompt('Mesajı düzenle', eski);
+      if (yeni === null || !String(yeni).trim()) return;
+      try {
+        await api(`/group/${slug}/channel/${grupAktifKanal}/messages/${id}`,
+          { method: 'PUT', body: JSON.stringify({ content: String(yeni).trim() }) });
+        await grupKanalMesajlariYukle(slug, yonetebilir);
+      } catch (error) { toast(error.message || 'Düzenlenemedi', 'error'); }
+      return;
+    }
+    if (islem === 'pin') {
+      try {
+        const sabit = kutu.querySelector('.dg-msg-pin');
+        await api(`/group/${slug}/channel/${grupAktifKanal}/messages/${id}/pin`,
+          { method: 'POST', body: JSON.stringify({ pinned: !sabit }) });
+        await grupKanalMesajlariYukle(slug, yonetebilir);
+      } catch (error) { toast(error.message || 'Sabitlenemedi', 'error'); }
+      return;
+    }
+    if (islem === 'delete') {
+      const benim = kutu.classList.contains('is-mine');
+      // DM'deki mantigin aynisi: kendi mesajinda iki secenek, baskasinda tek.
+      const herkesten = (benim || yonetebilir)
+        ? await CigCigDialogs.confirm('Herkesten silinsin mi? İptal edersen sadece senden silinir.')
+        : false;
+      try {
+        await api(`/group/${slug}/channel/${grupAktifKanal}/messages/${id}?scope=${herkesten ? 'all' : 'me'}`,
+          { method: 'DELETE' });
+        await grupKanalMesajlariYukle(slug, yonetebilir);
+      } catch (error) { toast(error.message || 'Silinemedi', 'error'); }
+    }
+  });
+
+  // Mesaj gonderme
+  document.getElementById('dg-composer')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const alan = document.getElementById('dg-input');
+    const metin = alan.value.trim();
+    if (!metin) return;
+    alan.value = '';
+    alan.style.height = 'auto';
+    try {
+      await api(`/group/${slug}/channel/${grupAktifKanal}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content: metin, reply_to_id: yanitlanan || null })
+      });
+      yanitKapat();
+      await grupKanalMesajlariYukle(slug, yonetebilir);
+    } catch (error) {
+      alan.value = metin;   // kaybolmasin
+      toast(error.message || 'Mesaj gönderilemedi', 'error');
+    }
+  });
+  const alan = document.getElementById('dg-input');
+  alan?.addEventListener('input', () => {
+    alan.style.height = 'auto';
+    alan.style.height = Math.min(alan.scrollHeight, 160) + 'px';
+  });
+  alan?.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      document.getElementById('dg-composer')?.requestSubmit();
+    }
+  });
+
+  // Kanal ve kategori olusturma
+  document.getElementById('dg-add-channel')?.addEventListener('click', async () => {
+    const ad = await CigCigDialogs.prompt('Kanal adı');
+    if (!ad || !String(ad).trim()) return;
+    try {
+      await api(`/group/${slug}/channels`, { method: 'POST', body: JSON.stringify({ name: String(ad).trim() }) });
+      grupAktifKanal = null;
+      grupDiscordDuzeniKur(group, roller);
+    } catch (error) { toast(error.message || 'Kanal oluşturulamadı', 'error'); }
+  });
+  document.getElementById('dg-add-category')?.addEventListener('click', async () => {
+    const ad = await CigCigDialogs.prompt('Kategori adı');
+    if (!ad || !String(ad).trim()) return;
+    try {
+      await api(`/group/${slug}/categories`, { method: 'POST', body: JSON.stringify({ name: String(ad).trim() }) });
+      grupDiscordDuzeniKur(group, roller);
+    } catch (error) { toast(error.message || 'Kategori oluşturulamadı', 'error'); }
+  });
+
+  // Telefon cekmeceleri
+  document.getElementById('dg-open-channels')?.addEventListener('click', () => {
+    duzen.classList.toggle('dg-show-channels');
+    duzen.classList.remove('dg-show-members');
+  });
+  document.getElementById('dg-open-members')?.addEventListener('click', () => {
+    duzen.classList.toggle('dg-show-members');
+    duzen.classList.remove('dg-show-channels');
+  });
+  duzen.addEventListener('click', event => {
+    if (event.target === duzen) duzen.classList.remove('dg-show-channels', 'dg-show-members');
+  });
+
+  // Canli mesaj
+  if (window.socket) {
+    window.socket.off?.('group-channel:message');
+    window.socket.on?.('group-channel:message', veri => {
+      if (String(veri.channelId) === String(grupAktifKanal)) {
+        grupKanalMesajlariYukle(slug, yonetebilir);
+      } else {
+        grupKanalVerisi.unread[veri.channelId] = (Number(grupKanalVerisi.unread[veri.channelId]) || 0) + 1;
+        const dugme = document.querySelector(`.dg-channel[data-channel="${veri.channelId}"]`);
+        if (dugme) {
+          dugme.classList.add('has-unread');
+          let rozet = dugme.querySelector('.dg-unread');
+          if (!rozet) {
+            rozet = document.createElement('span');
+            rozet.className = 'dg-unread';
+            dugme.appendChild(rozet);
+          }
+          rozet.textContent = grupKanalVerisi.unread[veri.channelId] > 99 ? '99+' : grupKanalVerisi.unread[veri.channelId];
+        }
+      }
+    });
+  }
+}
+
 function chatMsgHTML(m, canModerate = false, canReply = false, previousMessage = null) {
   const isOwn = currentUser && String(currentUser.id) === String(m.user_id);
   if (m.deleted_for_me) return `<div class="dm-msg-wrap deleted-for-me" data-message-id="${m.id}" data-id="${m.id}"><div class="dm-msg-content"><div class="dm-msg-bubble" style="font-style:italic;opacity:.6"><i class="fas fa-eye-slash"></i> Sadece sizden silindi</div></div></div>`;
@@ -11703,7 +12291,7 @@ async function discardVideoUploadJob(job) {
 function isPermanentVideoUploadError(error) {
   const status = Number(error?.status) || 0;
   const data = error?.data || {};
-  if (data.nsfw_blocked || data.code === 'REALS_MAINTENANCE' || data.code === 'FIREWALL_BLOCKED') return true;
+  if (data.nsfw_blocked || data.code === 'REALS_MAINTENANCE' || data.code === 'REALS_DISABLED' || data.code === 'FIREWALL_BLOCKED') return true;
   if (error?.permanent) return true;
   if (!status) return false;                       // ağ hatası → geçici
   if ([404, 408, 409, 423, 425, 429].includes(status)) return false;
@@ -11845,6 +12433,11 @@ async function runVideoUploadJob(job, attempt = 0) {
     if (signal.aborted || job.cancelled) return;
     console.error(`[video-upload] ${stage} aşamasında hata:`, error);
     reportVideoUploadFailure(job, stage, error);
+    const hataKutusu = document.getElementById('video-error');
+    if (hataKutusu) {
+      hataKutusu.textContent = `${stage} aşamasında hata: ${error?.message || 'bilinmeyen hata'}`;
+      hataKutusu.style.display = 'block';
+    }
     if (isPermanentVideoUploadError(error)) {
       // Aynı dosyayla tekrar denemek işe yaramaz: işi sil ki sonraki
       // yüklemeleri sonsuza kadar kilitlemesin.
@@ -12318,13 +12911,27 @@ async function showNewVideoModal(existing = null, forceReals = false) {
       $('#video-error').textContent = 'Reals videoları en fazla 3 dakika olabilir.';
       return;
     }
+    // Reals bakimda/kapaliysa dosyayi bosuna yukleme: sunucu zaten yayin
+    // adiminda reddediyor ve kullanici dakikalarca bekledikten sonra
+    // "olmadi" gormus oluyordu.
+    if (isReals && !existing) {
+      try {
+        const yoklama = await fetch('/api/reals?limit=1', { credentials: 'include' });
+        if (yoklama.status === 503) {
+          const bilgi = await yoklama.json().catch(() => ({}));
+          $('#video-error').textContent = bilgi.error || 'Reals şu anda kapalı, video paylaşılamaz.';
+          return;
+        }
+      } catch (error) { /* ag hatasi: yuklemeyi engelleme */ }
+    }
 
     const submitBtn = $('#video-submit');
     const uploadFields = {
       title, description, location: $('#video-location')?.value.trim() || existing?.location || '', sound_name: $('#video-sound')?.value.trim() || existing?.sound_name || '',
       allow_comments: $('#video-comments').checked, show_likes: $('#video-likes').checked, is_reals: isReals,
       song_id: $('#video-song')?.value || existing?.song_id || null, song_start_seconds: $('#video-song-start')?.value || existing?.song_start_seconds || 0,
-      media_filter: $('#video-filter')?.value || existing?.media_filter || 'none', duration_seconds: durationSeconds
+      media_filter: $('#video-filter')?.value || existing?.media_filter || 'none', duration_seconds: durationSeconds,
+      visibility: $('#video-visibility')?.value || existing?.visibility || 'public'
     };
     if (videoFile) {
       submitBtn.disabled = true;

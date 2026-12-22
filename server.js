@@ -6307,6 +6307,49 @@ app.post('/api/groups', authMiddleware, async (req, res) => {
     await query('UPDATE groups SET slug=$1 WHERE id=$2', [realSlug, id]);
     await query('INSERT INTO group_members (group_id,user_id,role) VALUES ($1,$2,$3)', [id, req.user.id, 'owner']);
     await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by) VALUES ($1, 'kanal', 'fas fa-hashtag', 1, 1, $2) ON CONFLICT (group_id, name) DO NOTHING`, [id, req.user.id]);
+    // Varsayilan roller: kurucu renkli ve uye listesinde one cikar.
+    try {
+      const { rows: kurucuRol } = await query(
+        `INSERT INTO group_roles (group_id, name, color, position, is_hoisted, permissions)
+         VALUES ($1, 'Kurucu', '#ff4757', 100, 1, $2::jsonb)
+         ON CONFLICT (group_id, name) DO NOTHING RETURNING id`,
+        [id, JSON.stringify({ manage_channels: true, manage_roles: true, manage_members: true,
+          kick_members: true, ban_members: true, delete_messages: true, pin_messages: true,
+          mention_everyone: true, attach_files: true, add_reactions: true })]
+      );
+      await query(
+        `INSERT INTO group_roles (group_id, name, color, position, is_hoisted, permissions)
+         VALUES ($1, 'Moderatör', '#2ed573', 50, 1, $2::jsonb)
+         ON CONFLICT (group_id, name) DO NOTHING`,
+        [id, JSON.stringify({ delete_messages: true, pin_messages: true, kick_members: true,
+          attach_files: true, add_reactions: true })]
+      );
+      await query(
+        `INSERT INTO group_roles (group_id, name, color, position, is_hoisted, is_default, permissions)
+         VALUES ($1, 'Üye', '#99aab5', 0, 0, 1, $2::jsonb)
+         ON CONFLICT (group_id, name) DO NOTHING`,
+        [id, JSON.stringify({ attach_files: true, add_reactions: true })]
+      );
+      // DIKKAT: ON CONFLICT DO NOTHING ... RETURNING, satir zaten varsa BOS
+      // doner. O yuzden rol varsa kimligini ayrica okumak gerekiyor; yoksa
+      // kurucu kendi rolunu alamadan kaliyordu.
+      let kurucuRolId = kurucuRol[0]?.id ?? null;
+      if (!kurucuRolId) {
+        const { rows: mevcut } = await query(
+          "SELECT id FROM group_roles WHERE group_id=$1 AND name='Kurucu' LIMIT 1", [id]
+        );
+        kurucuRolId = mevcut[0]?.id ?? null;
+      }
+      if (kurucuRolId) {
+        await query(
+          `INSERT INTO group_member_roles (group_id, user_id, role_id) VALUES ($1,$2,$3)
+           ON CONFLICT (group_id, user_id, role_id) DO NOTHING`,
+          [id, req.user.id, kurucuRolId]
+        );
+      }
+    } catch (error) {
+      console.error('[grup] varsayilan roller olusturulamadi:', error.message);
+    }
     if (groupVisibility !== 'public') {
       await query('INSERT INTO group_invites (group_id,invite_code,created_by) VALUES ($1,$2,$3)', [id, randomUUID().substring(0, 8).toUpperCase(), req.user.id]);
     }
@@ -8776,6 +8819,8 @@ app.post('/api/photos', authMiddleware, uploadLimiter, upload.fields([{ name: 'i
       req.user.id, url, JSON.stringify(imageUrls), files[0].cloudinary_public_id || '', (b.title || '').trim(), (b.caption || '').trim(), (b.location || '').trim(), b.song_id || null,
       songStart, parseFormBoolean(b.show_likes, true) ? 1 : 0, parseFormBoolean(b.allow_comments, true) ? 1 : 0, parseFormBoolean(b.allow_shares, true) ? 1 : 0, parseFormBoolean(b.close_friends_only, false) ? 1 : 0
     ]);
+    // Fotografin etiketleri: baslik, aciklama ve konumdan.
+    await syncContentHashtags('photo', rows[0].id, [b.title, b.caption, b.location]);
     const notifyNewPhoto = parseFormBoolean(b.close_friends_only, false)
       ? notifyCloseFriendsOfContent
       : notifyFollowersOfContent;
@@ -9430,6 +9475,7 @@ app.post('/api/photos/:id/like', authMiddleware, async (req, res) => {
       return res.json({ liked: false, like_count: counts[0].like_count });
     }
     await query('INSERT INTO photo_likes (photo_id,user_id) VALUES ($1,$2) ON CONFLICT (photo_id,user_id) DO NOTHING', [photoId, userId]);
+    await recordTagEngagement(userId, 'photo', photoId, 2.5);
     const { rows: owner } = await query('SELECT user_id FROM photos WHERE id=$1', [photoId]);
     if (owner[0] && owner[0].user_id !== userId) {
       await query('INSERT INTO notifications (user_id,type,actor_username,actor_avatar,title,body,link) VALUES ($1,$2,$3,$4,$5,$6,$7)', [owner[0].user_id, 'photo_like', req.user.username, req.user.avatar || '', 'Fotoğrafın beğenildi', `@${req.user.username} fotoğrafını beğendi.`, '/foto/' + photoId]).catch(() => {});
@@ -19734,39 +19780,37 @@ app.get('/api/hashtags', optionalAuth, async (req, res) => {
     return res.status(400).json({ error: 'Hashtag araması geçersiz.' });
   }
   const userId = req.user?.id || 0;
+  // Artik her sorguda metin taranmiyor; etiketler content_hashtags
+  // tablosundan okunuyor. Hem indeksli hem de Turkce kucultme istemciyle ayni.
   const { rows } = await query(`
-    WITH visible_content AS (
-      SELECT 'photo'::text AS content_type, p.id, p.caption AS content
-      FROM photos p
-      JOIN users u ON u.id=p.user_id AND COALESCE(u.is_deleted,0)=0
-      WHERE (COALESCE(u.is_private,0)=0 OR p.user_id=$3
-        OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=$3 AND f.following_id=p.user_id AND f.status='accepted')
-        OR EXISTS (SELECT 1 FROM friendships fr WHERE ((fr.requester_id=$3 AND fr.addressee_id=p.user_id) OR (fr.requester_id=p.user_id AND fr.addressee_id=$3)) AND fr.status='accepted'))
-        AND ${closeFriendsVisibilitySql('p', '$3')}
-        AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type='photo' AND cs.content_id=p.id)
-        AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type='photo' AND a.content_id=p.id::text)
-        AND ($1='' OR p.caption ~* ('#' || $1 || '[[:alnum:]_]*'))
-      UNION ALL
-      SELECT CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END AS content_type, v.id, v.description AS content
-      FROM videos v
-      JOIN users u ON u.id=v.user_id AND COALESCE(u.is_deleted,0)=0
-      WHERE (COALESCE(u.is_private,0)=0 OR v.user_id=$3
-        OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=$3 AND f.following_id=v.user_id AND f.status='accepted'))
-        AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type=CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END AND cs.content_id=v.id)
-        AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type=CASE WHEN v.is_reals=1 THEN 'reals' ELSE 'video' END AND a.content_id=v.id::text)
-        AND ($1='' OR v.description ~* ('#' || $1 || '[[:alnum:]_]*'))
-    ),
-    extracted_tags AS (
-      SELECT content_type, id, LOWER(matches[1]) AS tag
-      FROM visible_content
-      CROSS JOIN LATERAL regexp_matches(COALESCE(content,''), '#([[:alnum:]_]+)', 'g') AS extracted(matches)
-    )
-    SELECT tag, COUNT(*)::int AS usage_count,
-      COUNT(DISTINCT content_type || ':' || id::text)::int AS post_count
-    FROM extracted_tags
-    WHERE LEFT(tag, LENGTH($1))=$1
-    GROUP BY tag
-    ORDER BY (tag=$2) DESC, COUNT(*) DESC, tag ASC
+    SELECT ch.tag,
+           COUNT(*)::int AS usage_count,
+           COUNT(DISTINCT ch.content_type || ':' || ch.content_id::text)::int AS post_count
+    FROM content_hashtags ch
+    LEFT JOIN hashtag_stats hs ON hs.tag = ch.tag
+    WHERE COALESCE(hs.is_blocked, 0) = 0
+      AND ($1 = '' OR LEFT(ch.tag, LENGTH($1)) = $1)
+      AND (
+        (ch.content_type = 'photo' AND EXISTS (
+            SELECT 1 FROM photos p JOIN users u ON u.id = p.user_id AND COALESCE(u.is_deleted,0)=0
+            WHERE p.id = ch.content_id
+              AND (COALESCE(u.is_private,0)=0 OR p.user_id=$3
+                   OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=$3 AND f.following_id=p.user_id AND f.status='accepted'))
+              AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type='photo' AND cs.content_id=p.id)
+              AND NOT EXISTS (SELECT 1 FROM user_content_archive a WHERE a.content_type='photo' AND a.content_id=p.id::text)
+        ))
+        OR (ch.content_type IN ('video','reals') AND EXISTS (
+            SELECT 1 FROM videos v JOIN users u ON u.id = v.user_id AND COALESCE(u.is_deleted,0)=0
+            WHERE v.id = ch.content_id
+              AND COALESCE(v.is_suspended,0)=0
+              AND (COALESCE(v.visibility,'public')='public' OR v.user_id=$3)
+              AND (COALESCE(u.is_private,0)=0 OR v.user_id=$3
+                   OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=$3 AND f.following_id=v.user_id AND f.status='accepted'))
+              AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type = ch.content_type AND cs.content_id=v.id)
+        ))
+      )
+    GROUP BY ch.tag
+    ORDER BY (ch.tag = $2) DESC, COUNT(*) DESC, ch.tag ASC
     LIMIT 9
   `, [search, search, userId]);
   res.json(rows);
@@ -19918,6 +19962,353 @@ app.patch('/api/studio/videos/:slug', authMiddleware, async (req, res) => {
   }
 });
 
+/* ==================================================================
+ * ETIKET (#) VE ONERI MOTORU
+ * Sitedeki her icerik turu ayni etiket havuzunu kullanir. Akis iki
+ * sinyalin karisimiyla kurulur:
+ *   1) Etiket ilgisi  — kullanicinin gecmiste ilgilendigi etiketler
+ *   2) Icerik benzerligi — "bunu izleyeni izleyenler sunu da izledi"
+ * Ucuncu bir pay da tazelik/kesfet icin ayrilir. Oranlar adminden
+ * degistirilebilir.
+ * ================================================================== */
+const HASHTAG_MIX_DEFAULTS = { etiket: 45, benzerlik: 35, tazelik: 20 };
+const HASHTAG_STOPWORDS = new Set([
+  've', 'ile', 'için', 'ama', 'veya', 'bir', 'bu', 'şu', 'o', 'çok', 'daha',
+  'gibi', 'kadar', 'sonra', 'önce', 'her', 'hiç', 'ben', 'sen', 'biz', 'siz',
+  'onlar', 'değil', 'olan', 'olarak', 'diye', 'ki', 'da', 'de', 'mi', 'mı',
+  'the', 'and', 'for', 'with', 'you', 'this', 'that'
+]);
+
+function normalizeTag(raw) {
+  return String(raw || '')
+    .replace(/^#+/, '')
+    .normalize('NFC')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[^\p{L}\p{N}_]/gu, '')
+    .slice(0, 80);
+}
+
+function extractHashtags(text) {
+  const bulunan = String(text || '').match(/#[\p{L}\p{N}_]{1,80}/gu) || [];
+  const temiz = bulunan.map(normalizeTag).filter(tag => tag.length >= 2);
+  return [...new Set(temiz)].slice(0, 30);
+}
+
+// Acik # yoksa icerigin kendi metninden anahtar kelime cikarilir; boylece
+// kullanici etiket yazmasa bile icerik benzerligi kurulabiliyor.
+function deriveKeywordTags(text, limit = 6) {
+  const kelimeler = String(text || '')
+    .toLocaleLowerCase('tr-TR')
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter(kelime => kelime.length >= 4 && kelime.length <= 24 && !HASHTAG_STOPWORDS.has(kelime));
+  const sayac = new Map();
+  for (const kelime of kelimeler) sayac.set(kelime, (sayac.get(kelime) || 0) + 1);
+  return [...sayac.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(entry => normalizeTag(entry[0]))
+    .filter(tag => tag.length >= 3);
+}
+
+async function loadHashtagMix() {
+  try {
+    const { rows } = await query("SELECT key,value FROM settings WHERE key = ANY($1::text[])",
+      [['hashtag_mix_etiket', 'hashtag_mix_benzerlik', 'hashtag_mix_tazelik', 'hashtag_auto_keywords']]);
+    const s = Object.fromEntries(rows.map(r => [r.key, r.value]));
+    const sayi = (deger, varsayilan) => {
+      const n = Number(deger);
+      return Number.isFinite(n) && n >= 0 && n <= 100 ? n : varsayilan;
+    };
+    const mix = {
+      etiket: sayi(s.hashtag_mix_etiket, HASHTAG_MIX_DEFAULTS.etiket),
+      benzerlik: sayi(s.hashtag_mix_benzerlik, HASHTAG_MIX_DEFAULTS.benzerlik),
+      tazelik: sayi(s.hashtag_mix_tazelik, HASHTAG_MIX_DEFAULTS.tazelik),
+      autoKeywords: s.hashtag_auto_keywords !== '0'
+    };
+    const toplam = mix.etiket + mix.benzerlik + mix.tazelik;
+    // Oranlar 100'u tutmasa da calissin: normalize et.
+    if (toplam > 0) {
+      mix.etiket = mix.etiket / toplam;
+      mix.benzerlik = mix.benzerlik / toplam;
+      mix.tazelik = mix.tazelik / toplam;
+    } else {
+      mix.etiket = 0.45; mix.benzerlik = 0.35; mix.tazelik = 0.20;
+    }
+    return mix;
+  } catch (error) {
+    console.error('[etiket] karisim okunamadi:', error.message);
+    return { etiket: 0.45, benzerlik: 0.35, tazelik: 0.20, autoKeywords: true };
+  }
+}
+
+// Bir icerigin etiketlerini bastan yazar ve sayaclari gunceller.
+async function syncContentHashtags(contentType, contentId, texts, options = {}) {
+  const id = Number(contentId);
+  if (!contentType || !Number.isFinite(id) || id <= 0) return [];
+  const metin = (Array.isArray(texts) ? texts : [texts]).filter(Boolean).join(' \n ');
+  let etiketler = extractHashtags(metin);
+  let kaynak = 'manual';
+  if (!etiketler.length && options.allowKeywords !== false) {
+    const mix = await loadHashtagMix();
+    if (mix.autoKeywords) {
+      etiketler = deriveKeywordTags(metin);
+      kaynak = 'auto';
+    }
+  }
+  try {
+    await query('DELETE FROM content_hashtags WHERE content_type=$1 AND content_id=$2', [contentType, id]);
+    if (etiketler.length) {
+      await query(
+        `INSERT INTO content_hashtags (content_type, content_id, tag, source)
+         SELECT $1, $2, t, $4 FROM UNNEST($3::text[]) AS t
+         ON CONFLICT (content_type, content_id, tag) DO NOTHING`,
+        [contentType, id, etiketler, kaynak]
+      );
+      await query(
+        `INSERT INTO hashtag_stats (tag, usage_count, last_used_at)
+         SELECT t, 1, NOW() FROM UNNEST($1::text[]) AS t
+         ON CONFLICT (tag) DO UPDATE
+           SET usage_count = hashtag_stats.usage_count + 1, last_used_at = NOW()`,
+        [etiketler]
+      );
+    }
+  } catch (error) {
+    console.error('[etiket] yazilamadi:', error.message);
+  }
+  return etiketler;
+}
+
+// Kullanici bir icerikle etkilesince hem iz birakilir hem de o icerigin
+// etiketlerine ilgi puani eklenir.
+async function recordTagEngagement(userId, contentType, contentId, weight = 1) {
+  const uid = Number(userId);
+  const id = Number(contentId);
+  if (!Number.isFinite(uid) || uid <= 0 || !Number.isFinite(id) || id <= 0) return;
+  const agirlik = Math.max(0.1, Math.min(10, Number(weight) || 1));
+  try {
+    await query(
+      `INSERT INTO content_engagements (user_id, content_type, content_id, weight)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (user_id, content_type, content_id)
+       DO UPDATE SET weight = LEAST(10, content_engagements.weight + EXCLUDED.weight), created_at = NOW()`,
+      [uid, contentType, id, agirlik]
+    );
+    await query(
+      `INSERT INTO user_tag_affinity (user_id, tag, score)
+       SELECT $1, ch.tag, $4 FROM content_hashtags ch
+       WHERE ch.content_type=$2 AND ch.content_id=$3
+       ON CONFLICT (user_id, tag)
+       DO UPDATE SET score = LEAST(500, user_tag_affinity.score + EXCLUDED.score), updated_at = NOW()`,
+      [uid, contentType, id, agirlik]
+    );
+    await query(
+      `UPDATE hashtag_stats SET view_count = view_count + 1
+       WHERE tag IN (SELECT tag FROM content_hashtags WHERE content_type=$1 AND content_id=$2)`,
+      [contentType, id]
+    );
+  } catch (error) {
+    console.error('[etiket] etkilesim yazilamadi:', error.message);
+  }
+}
+
+// Onerilen icerik kimliklerini skoruyla birlikte dondurur.
+async function recommendContentIds(userId, contentType, options = {}) {
+  const uid = Number(userId) || 0;
+  const limit = Math.min(Math.max(Number(options.limit) || 30, 1), 100);
+  const offset = Math.min(Math.max(Number(options.offset) || 0, 0), 5000);
+  const mix = await loadHashtagMix();
+  const tablo = options.table || 'videos';
+  const kosul = options.where || "v.is_reals = 1 AND COALESCE(v.is_suspended,0) = 0 AND COALESCE(v.visibility,'public') = 'public'";
+  const sql = `
+    WITH ilgi AS (
+      SELECT tag, score FROM user_tag_affinity
+      WHERE user_id = $1 AND score > 0
+      ORDER BY score DESC LIMIT 40
+    ),
+    gorulen AS (
+      SELECT content_id FROM content_engagements
+      WHERE user_id = $1 AND content_type = $2
+    ),
+    aday AS (
+      SELECT v.id, v.views, v.created_at
+      FROM ${tablo} v
+      WHERE ${kosul}
+        AND NOT EXISTS (SELECT 1 FROM gorulen g WHERE g.content_id = v.id)
+      ORDER BY v.created_at DESC
+      LIMIT 500
+    ),
+    etiket AS (
+      SELECT ch.content_id, SUM(i.score)::real AS puan
+      FROM content_hashtags ch
+      JOIN ilgi i ON i.tag = ch.tag
+      WHERE ch.content_type = $2
+      GROUP BY ch.content_id
+    ),
+    benzer AS (
+      SELECT e_other.content_id, COUNT(*)::real AS ortak
+      FROM content_engagements e_mine
+      JOIN content_engagements e_peer
+        ON e_peer.content_type = e_mine.content_type
+       AND e_peer.content_id   = e_mine.content_id
+       AND e_peer.user_id     <> $1
+      JOIN content_engagements e_other
+        ON e_other.user_id      = e_peer.user_id
+       AND e_other.content_type = e_mine.content_type
+       AND e_other.content_id  <> e_mine.content_id
+      WHERE e_mine.user_id = $1 AND e_mine.content_type = $2
+      GROUP BY e_other.content_id
+    ),
+    ham AS (
+      SELECT a.id,
+             COALESCE(e.puan, 0)  AS etiket_ham,
+             COALESCE(b.ortak, 0) AS benzer_ham,
+             (COALESCE(a.views,0) * 0.05
+              + GREATEST(0, 72 - EXTRACT(EPOCH FROM (NOW() - a.created_at)) / 3600.0)) AS taze_ham
+      FROM aday a
+      LEFT JOIN etiket e ON e.content_id = a.id
+      LEFT JOIN benzer b ON b.content_id = a.id
+    )
+    SELECT id,
+      (
+         COALESCE($3::real * (etiket_ham / NULLIF(MAX(etiket_ham) OVER (), 0)), 0)
+       + COALESCE($4::real * (benzer_ham / NULLIF(MAX(benzer_ham) OVER (), 0)), 0)
+       + COALESCE($5::real * (taze_ham  / NULLIF(MAX(taze_ham)  OVER (), 0)), 0)
+      ) AS skor
+    FROM ham
+    ORDER BY skor DESC NULLS LAST, id DESC
+    LIMIT $6 OFFSET $7`;
+  try {
+    const { rows } = await query(sql, [uid, contentType, mix.etiket, mix.benzerlik, mix.tazelik, limit, offset]);
+    return rows.map(row => ({ id: Number(row.id), score: Number(row.skor) || 0 }));
+  } catch (error) {
+    console.error('[öneri] hesaplanamadi:', error.message);
+    return [];
+  }
+}
+
+// --- Etiket uclari ---
+// --- Adminden akis karisimi ---
+app.get('/api/admin/hashtag-settings', adminMiddleware, async (req, res) => {
+  try {
+    const { rows } = await query("SELECT key,value FROM settings WHERE key = ANY($1::text[])",
+      [['hashtag_mix_etiket', 'hashtag_mix_benzerlik', 'hashtag_mix_tazelik', 'hashtag_auto_keywords']]);
+    const s = Object.fromEntries(rows.map(r => [r.key, r.value]));
+    const { rows: populer } = await query(
+      `SELECT tag, usage_count, view_count, is_blocked FROM hashtag_stats
+       ORDER BY usage_count DESC LIMIT 100`);
+    res.json({
+      mix: {
+        etiket: Number(s.hashtag_mix_etiket ?? HASHTAG_MIX_DEFAULTS.etiket),
+        benzerlik: Number(s.hashtag_mix_benzerlik ?? HASHTAG_MIX_DEFAULTS.benzerlik),
+        tazelik: Number(s.hashtag_mix_tazelik ?? HASHTAG_MIX_DEFAULTS.tazelik),
+        autoKeywords: s.hashtag_auto_keywords !== '0'
+      },
+      tags: populer
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Etiket ayarları okunamadı: ' + error.message });
+  }
+});
+
+app.put('/api/admin/hashtag-settings', adminMiddleware, async (req, res) => {
+  const sayi = deger => {
+    const n = Number(deger);
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n) : null;
+  };
+  const etiket = sayi(req.body.etiket);
+  const benzerlik = sayi(req.body.benzerlik);
+  const tazelik = sayi(req.body.tazelik);
+  if (etiket === null || benzerlik === null || tazelik === null) {
+    return res.status(400).json({ error: 'Oranlar 0 ile 100 arasında olmalı.' });
+  }
+  if (etiket + benzerlik + tazelik === 0) {
+    return res.status(400).json({ error: 'Oranların toplamı sıfır olamaz.' });
+  }
+  try {
+    const kayitlar = [
+      ['hashtag_mix_etiket', String(etiket)],
+      ['hashtag_mix_benzerlik', String(benzerlik)],
+      ['hashtag_mix_tazelik', String(tazelik)],
+      ['hashtag_auto_keywords', req.body.autoKeywords === false ? '0' : '1']
+    ];
+    for (const [key, value] of kayitlar) {
+      await query(
+        "INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+        [key, value]
+      );
+    }
+    res.json({ ok: true, toplam: etiket + benzerlik + tazelik });
+  } catch (error) {
+    res.status(500).json({ error: 'Kaydedilemedi: ' + error.message });
+  }
+});
+
+app.post('/api/admin/hashtag-block', adminMiddleware, async (req, res) => {
+  const tag = normalizeTag(req.body.tag);
+  if (!tag) return res.status(400).json({ error: 'Etiket geçersiz.' });
+  const engelle = req.body.blocked !== false;
+  try {
+    await query(
+      `INSERT INTO hashtag_stats (tag, is_blocked) VALUES ($1,$2)
+       ON CONFLICT (tag) DO UPDATE SET is_blocked = EXCLUDED.is_blocked`,
+      [tag, engelle ? 1 : 0]
+    );
+    res.json({ ok: true, tag, blocked: engelle });
+  } catch (error) {
+    res.status(500).json({ error: 'Kaydedilemedi: ' + error.message });
+  }
+});
+
+app.get('/api/hashtags/trending', async (req, res) => {
+  const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 50);
+  try {
+    const { rows } = await query(
+      `SELECT tag, usage_count, view_count, last_used_at
+       FROM hashtag_stats
+       WHERE is_blocked = 0 AND last_used_at > NOW() - INTERVAL '30 days'
+       ORDER BY usage_count DESC, view_count DESC
+       LIMIT $1`, [limit]);
+    res.json(rows);
+  } catch (error) {
+    res.json([]);
+  }
+});
+
+app.get('/api/hashtags/suggest', async (req, res) => {
+  const terim = normalizeTag(req.query.q || '');
+  if (terim.length < 1) return res.json([]);
+  try {
+    const { rows } = await query(
+      `SELECT tag, usage_count FROM hashtag_stats
+       WHERE is_blocked = 0 AND tag LIKE $1 || '%'
+       ORDER BY usage_count DESC LIMIT 10`, [terim]);
+    res.json(rows);
+  } catch (error) {
+    res.json([]);
+  }
+});
+
+app.get('/api/hashtag/:tag', optionalAuth, async (req, res) => {
+  const tag = normalizeTag(req.params.tag);
+  if (!tag) return res.status(400).json({ error: 'Etiket geçersiz.' });
+  const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 40, 1), 100);
+  try {
+    const { rows: engelli } = await query('SELECT is_blocked FROM hashtag_stats WHERE tag=$1', [tag]);
+    if (engelli.length && Number(engelli[0].is_blocked) === 1) {
+      return res.status(403).json({ error: 'Bu etiket kapatılmış.' });
+    }
+    const { rows } = await query(
+      `SELECT content_type, content_id, created_at
+       FROM content_hashtags WHERE tag=$1
+       ORDER BY created_at DESC LIMIT $2`, [tag, limit]);
+    const { rows: istatistik } = await query(
+      'SELECT usage_count, view_count FROM hashtag_stats WHERE tag=$1', [tag]);
+    res.json({ tag, items: rows, stats: istatistik[0] || { usage_count: rows.length, view_count: 0 } });
+  } catch (error) {
+    res.status(500).json({ error: 'Etiket okunamadı.' });
+  }
+});
+
 app.get('/api/videos', optionalAuth, async (req, res) => {
   const search = String(req.query.q || '').trim();
   const params = [req.user?.id || 0];
@@ -19956,7 +20347,7 @@ app.get('/api/videos', optionalAuth, async (req, res) => {
         (EXTRACT(EPOCH FROM (NOW() - v.created_at)) / -86400.0)) DESC`;
   // Listede yalnizca herkese acik videolar; "baglanti ile" olanlar sadece
   // sahibine gorunur, baskasina link uzerinden acilir ama listelerde cikmaz.
-  const visibilityClause = " AND (v.user_id=$1 OR COALESCE(v.visibility,'public')='public')";
+  const visibilityClause = " AND (v.user_id=$1 OR (COALESCE(v.visibility,'public')='public' AND COALESCE(v.is_suspended,0)=0))";
   const { rows } = await query(`${videoSelect}${searchClause} AND v.is_reals=0${visibilityClause} ${order} LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
   res.json(rows);
 });
@@ -20070,11 +20461,34 @@ app.get('/api/reals', optionalAuth, async (req, res) => {
   if (requestedHashtag && !/^[\p{L}\p{N}_]{1,80}$/u.test(requestedHashtag)) {
     return res.status(400).json({ error: 'Hashtag geçersiz.' });
   }
-  const hashtagFilter = requestedHashtag ? (params.push(`#${requestedHashtag}([^[:alnum:]_]|$)`), ` AND v.description ~* $${params.length}`) : '';
+  // Etiket suzgeci artik metinde regex aramak yerine content_hashtags
+  // tablosundan okunuyor: hem dogru hem indeksli.
+  const hashtagFilter = requestedHashtag
+    ? (params.push(requestedHashtag), ` AND EXISTS (SELECT 1 FROM content_hashtags ch WHERE ch.content_type='reals' AND ch.content_id=v.id AND ch.tag=$${params.length})`)
+    : '';
   const requestedLimit = Number.parseInt(req.query.limit, 10);
   const limit = Number.isInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 100;
   const requestedOffset = Number.parseInt(req.query.offset, 10);
   const offset = Number.isInteger(requestedOffset) ? Math.min(Math.max(requestedOffset, 0), 1000000) : 0;
+
+  // ONERI AKISI: giris yapmis kullanicida, etiket suzgeci yokken ve
+  // "en yeni" istenmemisse akis kisisellestirilir. Oneri bos donerse
+  // (yeni site, hata vb.) asagidaki klasik siralamaya dusulur.
+  const akisTuru = String(req.query.sort || req.query.feed || '');
+  if (req.user?.id && !requestedHashtag && akisTuru !== 'latest' && akisTuru !== 'yeni') {
+    const onerilen = await recommendContentIds(req.user.id, 'reals', { limit, offset });
+    if (onerilen.length) {
+      const idler = onerilen.map(item => item.id);
+      const { rows: onerilenSatirlar } = await query(
+        `${videoSelect} AND v.is_reals=1 AND v.id = ANY($2::bigint[])
+         AND (COALESCE(u.is_private,0)=0 OR v.user_id=$1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=v.user_id AND f.status='accepted'))
+         ORDER BY array_position($2::bigint[], v.id::bigint)`,
+        [req.user.id, idler]
+      );
+      if (onerilenSatirlar.length) return res.json(onerilenSatirlar);
+    }
+  }
+
   params.push(limit, offset);
   const { rows } = await query(`${videoSelect} AND v.is_reals=1 AND (COALESCE(u.is_private,0)=0 OR v.user_id=$1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=v.user_id AND f.status='accepted'))${hashtagFilter} ORDER BY v.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
   res.json(rows);
@@ -20136,11 +20550,16 @@ app.post('/api/videos', authMiddleware, async (req, res) => {
   const provisionalSlug = makeVideoSlug(title, randomUUID());
   const safeSongId = song_id ? Number(song_id) : null;
   const safeStart = Math.max(0, parseInt(song_start_seconds, 10) || 0);
-  const { rows } = await query(`INSERT INTO videos (user_id,title,description,video_url,thumbnail_url,location,sound_name,song_id,song_start_seconds,media_filter,allow_comments,show_likes,is_reals,slug,duration_seconds)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`, [req.user.id, title.trim(), description || '', video_url, banner_image || '', location || '', sound_name || '', safeSongId, safeStart, normalizeMediaFilter(media_filter), allow_comments === false ? 0 : 1, show_likes === false ? 0 : 1, is_reals ? 1 : 0, provisionalSlug, durationSeconds]);
+  const istenenGorunurluk = String(req.body.visibility || 'public');
+  const safeVisibility = ['public', 'unlisted', 'private'].includes(istenenGorunurluk) ? istenenGorunurluk : 'public';
+  const { rows } = await query(`INSERT INTO videos (user_id,title,description,video_url,thumbnail_url,location,sound_name,song_id,song_start_seconds,media_filter,allow_comments,show_likes,is_reals,slug,duration_seconds,visibility)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`, [req.user.id, title.trim(), description || '', video_url, banner_image || '', location || '', sound_name || '', safeSongId, safeStart, normalizeMediaFilter(media_filter), allow_comments === false ? 0 : 1, show_likes === false ? 0 : 1, is_reals ? 1 : 0, provisionalSlug, durationSeconds, safeVisibility]);
   const slug = makeVideoSlug(title, rows[0].id);
   await query('UPDATE videos SET slug=$1 WHERE id=$2', [slug, rows[0].id]);
-  res.json({ slug, id: rows[0].id });
+  // Etiketleri cikar: once metindeki #'ler, yoksa icerikten anahtar kelime.
+  const etiketler = await syncContentHashtags(is_reals ? 'reals' : 'video', rows[0].id,
+    [title, description, location, sound_name]);
+  res.json({ slug, id: rows[0].id, hashtags: etiketler });
 });
 
 app.put('/api/video/:slug', authMiddleware, async (req, res) => {
@@ -20160,6 +20579,12 @@ app.put('/api/video/:slug', authMiddleware, async (req, res) => {
   if (!isReals && songId && durationSeconds > 180) return res.status(400).json({ error: '3 dakikayı aşan videolara müzik eklenemez.' });
   await query(`UPDATE videos SET title=$1,description=$2,video_url=$3,thumbnail_url=$4,location=$5,sound_name=$6,song_id=$7,song_start_seconds=$8,media_filter=$9,allow_comments=$10,show_likes=$11,is_reals=$12,duration_seconds=$13 WHERE id=$14`,
     [b.title?.trim() || rows[0].title, b.description ?? rows[0].description, b.video_url || rows[0].video_url, b.banner_image ?? rows[0].thumbnail_url, b.location ?? rows[0].location, b.sound_name ?? rows[0].sound_name, songId, Math.max(0, parseInt(b.song_start_seconds, 10) || 0), normalizeMediaFilter(b.media_filter ?? rows[0].media_filter), b.allow_comments === undefined ? rows[0].allow_comments : (b.allow_comments ? 1 : 0), b.show_likes === undefined ? rows[0].show_likes : (b.show_likes ? 1 : 0), isReals ? 1 : 0, durationSeconds, rows[0].id]);
+  await syncContentHashtags(isReals ? 'reals' : 'video', rows[0].id, [
+    b.title?.trim() || rows[0].title,
+    b.description ?? rows[0].description,
+    b.location ?? rows[0].location,
+    b.sound_name ?? rows[0].sound_name
+  ]);
   res.json({ ok: true });
 });
 
@@ -20170,6 +20595,8 @@ app.post('/api/video/:id/view', optionalAuth, async (req, res) => {
   if (!rows.length) return res.status(404).json({ error: 'Video bulunamadı' });
   await query('UPDATE videos SET views=COALESCE(views,0)+1 WHERE id=$1', [rows[0].id]);
   await recordContentView(rows[0].is_reals ? 'reals' : 'video', rows[0].id, req);
+  // Izlenme zayif bir ilgi sinyalidir; begeni daha guclu puanlanir.
+  if (req.user?.id) await recordTagEngagement(req.user.id, rows[0].is_reals ? 'reals' : 'video', rows[0].id, 0.6);
   res.json({ ok: true });
 });
 
@@ -20179,7 +20606,11 @@ app.post('/api/video/:id/like', authMiddleware, async (req, res) => {
   const videoId = video[0].id;
   const { rows: existing } = await query('SELECT id FROM video_likes WHERE video_id=$1 AND user_id=$2', [videoId, req.user.id]);
   if (existing.length) await query('DELETE FROM video_likes WHERE id=$1', [existing[0].id]);
-  else await query('INSERT INTO video_likes (video_id,user_id) VALUES ($1,$2)', [videoId, req.user.id]);
+  else {
+    await query('INSERT INTO video_likes (video_id,user_id) VALUES ($1,$2)', [videoId, req.user.id]);
+    const { rows: tur } = await query('SELECT is_reals FROM videos WHERE id=$1', [videoId]);
+    await recordTagEngagement(req.user.id, tur[0]?.is_reals ? 'reals' : 'video', videoId, 2.5);
+  }
   const { rows } = await query('SELECT COUNT(*)::int AS count FROM video_likes WHERE video_id=$1', [videoId]);
   res.json({ liked: !existing.length, like_count: rows[0].count });
 });
@@ -20509,7 +20940,7 @@ initDb().then(() => {
           LEFT JOIN group_channel_messages gcm ON gc.id = gcm.channel_id
           WHERE gc.group_id = $1
           GROUP BY gc.id, u.id
-          ORDER BY gc.is_default DESC, gc.created_at ASC
+          ORDER BY gc.category_id NULLS FIRST, gc.position ASC, gc.is_default DESC, gc.created_at ASC
         `, [groupRows[0].id]);
         const { rows: memberRows } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [groupRows[0].id, req.user.id]);
         const { rows: approvalRows } = await query('SELECT status FROM group_approval_requests WHERE group_id=$1 AND user_id=$2', [groupRows[0].id, req.user.id]);
@@ -20649,7 +21080,7 @@ initDb().then(() => {
            FROM group_channel_messages gcm
            LEFT JOIN users u ON gcm.user_id = u.id
            WHERE gcm.channel_id = $1
-           ORDER BY gcm.created_at DESC
+           ORDER BY gcm.created_at DESC, gcm.id DESC
            LIMIT $2 OFFSET $3`,
           [channelId, limit, offset]
         );
@@ -20666,16 +21097,50 @@ initDb().then(() => {
       try {
         const { slug, channelId } = req.params;
         const { content, image_url = '' } = req.body;
-        if (!content && !image_url) return res.status(400).json({ error: 'Mesaj içeriği gerekli' });
+        const gorseller = Array.isArray(req.body.image_urls)
+          ? req.body.image_urls.filter(url => typeof url === 'string' && url).slice(0, 10)
+          : [];
+        const gif = typeof req.body.shared_gif_url === 'string' ? req.body.shared_gif_url.slice(0, 600) : '';
+        const sarkiId = Number(req.body.shared_song_id) || null;
+        const yanitId = Number(req.body.reply_to_id) || null;
+        if (!content && !image_url && !gorseller.length && !gif && !sarkiId) {
+          return res.status(400).json({ error: 'Mesaj içeriği gerekli' });
+        }
 
         const access = await authorizeChannel(req, res, slug, channelId, 'write');
         if (!access) return;
         const groupId = access.channel.group_id;
 
+        // Yanitlanan mesaj gercekten bu kanalda mi?
+        if (yanitId) {
+          const { rows: yanit } = await query(
+            'SELECT id FROM group_channel_messages WHERE id=$1 AND channel_id=$2', [yanitId, channelId]
+          );
+          if (!yanit.length) return res.status(400).json({ error: 'Yanıtlanan mesaj bu kanalda değil.' });
+        }
+
+        // Yavas mod: ayni kullanici icin son mesajdan beri gecen sure.
+        const yavasMod = Number(access.channel.slow_mode_seconds) || 0;
+        if (yavasMod > 0 && !access.isOwner && !access.isMod) {
+          const { rows: son } = await query(
+            'SELECT created_at FROM group_channel_messages WHERE channel_id=$1 AND user_id=$2 ORDER BY id DESC LIMIT 1',
+            [channelId, req.user.id]
+          );
+          if (son.length) {
+            const gecen = (Date.now() - new Date(son[0].created_at).getTime()) / 1000;
+            if (gecen < yavasMod) {
+              return res.status(429).json({
+                error: `Yavaş mod açık. ${Math.ceil(yavasMod - gecen)} saniye sonra tekrar yazabilirsin.`,
+                retry_after: Math.ceil(yavasMod - gecen)
+              });
+            }
+          }
+        }
+
         const result = await query(
-          `INSERT INTO group_channel_messages (channel_id, user_id, content, image_url)
-           VALUES ($1, $2, $3, $4) RETURNING *`,
-          [channelId, req.user.id, content, image_url]
+          `INSERT INTO group_channel_messages (channel_id, user_id, content, image_url, image_urls, shared_gif_url, shared_song_id, reply_to_id)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8) RETURNING *`,
+          [channelId, req.user.id, content || '', image_url, JSON.stringify(gorseller), gif, sarkiId, yanitId]
         );
         const { rows: messageRows } = await query(
           `SELECT gcm.*, u.username, u.avatar
@@ -20719,6 +21184,449 @@ initDb().then(() => {
       } catch (e) {
         console.error('Mesaj gönderme hatası:', e.message);
         res.status(500).json({ error: 'Mesaj gönderilemedi' });
+      }
+    });
+
+    // ===== GRUP KANALLARI: DM SEVIYESINDE MESAJ OZELLIKLERI =====
+    // Kanal mesaji okuma sorgusu: yanit onizlemesi, tepkiler, kisisel silme.
+    const KANAL_MESAJ_SELECT = `
+      SELECT m.id, m.channel_id, m.user_id, u.username, u.nickname, u.avatar, u.avatar_removed,
+             m.content, m.image_url, m.image_urls, m.shared_gif_url, m.shared_song_id,
+             m.is_pinned, m.pinned_at, m.deleted_for_all, m.edited_at, m.created_at,
+             y.id AS reply_id, y.content AS reply_content, y.user_id AS reply_user_id,
+             yu.username AS reply_username,
+             COALESCE(tepki.liste, '[]'::json) AS reactions
+      FROM group_channel_messages m
+      LEFT JOIN users u ON u.id = m.user_id
+      LEFT JOIN group_channel_messages y ON y.id = m.reply_to_id
+      LEFT JOIN users yu ON yu.id = y.user_id
+      LEFT JOIN LATERAL (
+        SELECT json_agg(json_build_object('emoji', t.emoji, 'count', t.adet, 'mine', t.benim)) AS liste
+        FROM (
+          SELECT r.emoji, COUNT(*)::int AS adet, BOOL_OR(r.user_id = $2) AS benim
+          FROM group_channel_message_reactions r
+          WHERE r.message_id = m.id
+          GROUP BY r.emoji
+          ORDER BY COUNT(*) DESC
+        ) t
+      ) tepki ON TRUE`;
+
+    // DIKKAT: siralamada id de olmali. Ayni saniyede gelen mesajlarda
+    // yalnizca created_at ile siralama kararsiz kaliyor ve mesajlar
+    // karisik gorunuyordu.
+    app.get('/api/group/:slug/channel/:channelId/messages/v2', optionalAuth, async (req, res) => {
+      try {
+        const { slug, channelId } = req.params;
+        const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 200);
+        const offset = Math.min(Math.max(Number.parseInt(req.query.offset, 10) || 0, 0), 100000);
+        const access = await authorizeChannel(req, res, slug, channelId, 'read');
+        if (!access) return;
+        if (!Number(access.channel.can_view_history) && !access.isOwner) return res.json([]);
+        const { rows } = await query(
+          `${KANAL_MESAJ_SELECT}
+           WHERE m.channel_id = $1
+             AND NOT EXISTS (SELECT 1 FROM group_channel_message_deletions d
+                             WHERE d.message_id = m.id AND d.user_id = $2)
+           ORDER BY m.created_at DESC, m.id DESC
+           LIMIT $3 OFFSET $4`,
+          [channelId, req.user.id, limit, offset]
+        );
+        res.json(rows.reverse());
+      } catch (e) {
+        console.error('[grup] kanal mesajlari okunamadi:', e.message);
+        res.status(500).json({ error: 'Mesajlar alınamadı' });
+      }
+    });
+
+    // Mesaj duzenleme — yalnizca sahibi.
+    app.put('/api/group/:slug/channel/:channelId/messages/:messageId', authMiddleware, async (req, res) => {
+      try {
+        const { slug, channelId, messageId } = req.params;
+        const icerik = String(req.body.content || '').trim();
+        if (!icerik) return res.status(400).json({ error: 'Mesaj boş olamaz.' });
+        const access = await authorizeChannel(req, res, slug, channelId, 'read');
+        if (!access) return;
+        const { rows } = await query(
+          'SELECT user_id, deleted_for_all FROM group_channel_messages WHERE id=$1 AND channel_id=$2',
+          [messageId, channelId]
+        );
+        if (!rows.length) return res.status(404).json({ error: 'Mesaj bulunamadı.' });
+        if (Number(rows[0].user_id) !== Number(req.user.id)) {
+          return res.status(403).json({ error: 'Sadece kendi mesajını düzenleyebilirsin.' });
+        }
+        if (Number(rows[0].deleted_for_all) === 1) {
+          return res.status(400).json({ error: 'Silinmiş mesaj düzenlenemez.' });
+        }
+        await query('UPDATE group_channel_messages SET content=$1, edited_at=NOW() WHERE id=$2', [icerik, messageId]);
+        io.to(`group-channel:${channelId}`).emit('group-channel:message-edited', {
+          slug, channelId: Number(channelId), messageId: Number(messageId), content: icerik
+        });
+        res.json({ ok: true, content: icerik });
+      } catch (e) {
+        res.status(500).json({ error: 'Mesaj düzenlenemedi: ' + e.message });
+      }
+    });
+
+    // Mesaj silme — "benden sil" veya "herkesten sil" (DM'deki mantigin aynisi).
+    app.delete('/api/group/:slug/channel/:channelId/messages/:messageId', authMiddleware, async (req, res) => {
+      try {
+        const { slug, channelId, messageId } = req.params;
+        const herkesten = String(req.query.scope || req.body?.scope || 'me') === 'all';
+        const access = await authorizeChannel(req, res, slug, channelId, 'read');
+        if (!access) return;
+        const { rows } = await query(
+          'SELECT user_id FROM group_channel_messages WHERE id=$1 AND channel_id=$2',
+          [messageId, channelId]
+        );
+        if (!rows.length) return res.status(404).json({ error: 'Mesaj bulunamadı.' });
+        const sahibi = Number(rows[0].user_id) === Number(req.user.id);
+        if (herkesten) {
+          // Herkesten silme: mesaj sahibi, grup sahibi ya da moderator.
+          if (!sahibi && !access.isOwner && !access.isMod) {
+            return res.status(403).json({ error: 'Bu mesajı herkesten silemezsin.' });
+          }
+          await query(
+            "UPDATE group_channel_messages SET deleted_for_all=1, content='', image_url='', image_urls='[]'::jsonb, shared_gif_url='' WHERE id=$1",
+            [messageId]
+          );
+          io.to(`group-channel:${channelId}`).emit('group-channel:message-deleted', {
+            slug, channelId: Number(channelId), messageId: Number(messageId), scope: 'all'
+          });
+        } else {
+          await query(
+            `INSERT INTO group_channel_message_deletions (message_id, user_id) VALUES ($1,$2)
+             ON CONFLICT (message_id, user_id) DO NOTHING`,
+            [messageId, req.user.id]
+          );
+        }
+        res.json({ ok: true, scope: herkesten ? 'all' : 'me' });
+      } catch (e) {
+        res.status(500).json({ error: 'Mesaj silinemedi: ' + e.message });
+      }
+    });
+
+    // Tepki ekle/kaldir (ayni emojiye tekrar basinca kalkar).
+    app.post('/api/group/:slug/channel/:channelId/messages/:messageId/reaction', authMiddleware, async (req, res) => {
+      try {
+        const { slug, channelId, messageId } = req.params;
+        const emoji = String(req.body.emoji || '').trim().slice(0, 16);
+        if (!emoji) return res.status(400).json({ error: 'Emoji gerekli.' });
+        const access = await authorizeChannel(req, res, slug, channelId, 'read');
+        if (!access) return;
+        const { rows: mevcut } = await query(
+          'SELECT id FROM group_channel_message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3',
+          [messageId, req.user.id, emoji]
+        );
+        if (mevcut.length) {
+          await query('DELETE FROM group_channel_message_reactions WHERE id=$1', [mevcut[0].id]);
+        } else {
+          await query(
+            `INSERT INTO group_channel_message_reactions (message_id, user_id, emoji) VALUES ($1,$2,$3)
+             ON CONFLICT (message_id, user_id, emoji) DO NOTHING`,
+            [messageId, req.user.id, emoji]
+          );
+        }
+        const { rows: ozet } = await query(
+          `SELECT emoji, COUNT(*)::int AS count, BOOL_OR(user_id=$2) AS mine
+           FROM group_channel_message_reactions WHERE message_id=$1
+           GROUP BY emoji ORDER BY COUNT(*) DESC`,
+          [messageId, req.user.id]
+        );
+        io.to(`group-channel:${channelId}`).emit('group-channel:reaction', {
+          slug, channelId: Number(channelId), messageId: Number(messageId)
+        });
+        res.json({ ok: true, added: !mevcut.length, reactions: ozet });
+      } catch (e) {
+        res.status(500).json({ error: 'Tepki kaydedilemedi: ' + e.message });
+      }
+    });
+
+    // Mesaj sabitleme — yonetim yetkisi ister.
+    app.post('/api/group/:slug/channel/:channelId/messages/:messageId/pin', authMiddleware, async (req, res) => {
+      try {
+        const { slug, channelId, messageId } = req.params;
+        const access = await authorizeChannel(req, res, slug, channelId, 'read');
+        if (!access) return;
+        if (!access.isOwner && !access.isMod) {
+          return res.status(403).json({ error: 'Mesaj sabitlemek için yetkin yok.' });
+        }
+        const sabitle = req.body.pinned !== false;
+        await query(
+          'UPDATE group_channel_messages SET is_pinned=$1, pinned_at=CASE WHEN $1=1 THEN NOW() ELSE NULL END WHERE id=$2 AND channel_id=$3',
+          [sabitle ? 1 : 0, messageId, channelId]
+        );
+        res.json({ ok: true, pinned: sabitle });
+      } catch (e) {
+        res.status(500).json({ error: 'Sabitlenemedi: ' + e.message });
+      }
+    });
+
+    app.get('/api/group/:slug/channel/:channelId/pinned', optionalAuth, async (req, res) => {
+      try {
+        const { slug, channelId } = req.params;
+        const access = await authorizeChannel(req, res, slug, channelId, 'read');
+        if (!access) return;
+        const { rows } = await query(
+          `${KANAL_MESAJ_SELECT}
+           WHERE m.channel_id = $1 AND m.is_pinned = 1 AND m.deleted_for_all = 0
+           ORDER BY m.pinned_at DESC NULLS LAST, m.id DESC
+           LIMIT 50`,
+          [channelId, req.user.id]
+        );
+        res.json(rows);
+      } catch (e) {
+        res.status(500).json({ error: 'Sabitlenenler alınamadı.' });
+      }
+    });
+
+    // Okundu isareti ve okunmamis sayilari
+    app.post('/api/group/:slug/channel/:channelId/read', authMiddleware, async (req, res) => {
+      try {
+        const { slug, channelId } = req.params;
+        const access = await authorizeChannel(req, res, slug, channelId, 'read');
+        if (!access) return;
+        const { rows } = await query(
+          'SELECT COALESCE(MAX(id),0) AS son FROM group_channel_messages WHERE channel_id=$1',
+          [channelId]
+        );
+        await query(
+          `INSERT INTO group_channel_reads (channel_id, user_id, last_read_message_id)
+           VALUES ($1,$2,$3)
+           ON CONFLICT (channel_id, user_id)
+           DO UPDATE SET last_read_message_id = GREATEST(group_channel_reads.last_read_message_id, EXCLUDED.last_read_message_id), updated_at = NOW()`,
+          [channelId, req.user.id, rows[0].son]
+        );
+        res.json({ ok: true, lastRead: Number(rows[0].son) });
+      } catch (e) {
+        res.status(500).json({ error: 'Okundu bilgisi yazılamadı.' });
+      }
+    });
+
+    app.get('/api/group/:slug/unread', authMiddleware, async (req, res) => {
+      try {
+        const { rows: grup } = await query('SELECT id FROM groups WHERE slug=$1', [req.params.slug]);
+        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
+        const { rows } = await query(
+          `SELECT c.id,
+                  (SELECT COUNT(*)::int FROM group_channel_messages m
+                   WHERE m.channel_id = c.id
+                     AND m.id > COALESCE(r.last_read_message_id, 0)
+                     AND m.user_id <> $2
+                     AND m.deleted_for_all = 0
+                     AND NOT EXISTS (SELECT 1 FROM group_channel_message_deletions d
+                                     WHERE d.message_id = m.id AND d.user_id = $2)
+                  ) AS unread
+           FROM group_channels c
+           LEFT JOIN group_channel_reads r ON r.channel_id = c.id AND r.user_id = $2
+           WHERE c.group_id = $1`,
+          [grup[0].id, req.user.id]
+        );
+        res.json(Object.fromEntries(rows.map(row => [row.id, Number(row.unread) || 0])));
+      } catch (e) {
+        res.json({});
+      }
+    });
+
+    // ===== ROLLER =====
+    const GRUP_YETKILERI = [
+      'manage_channels', 'manage_roles', 'manage_members', 'kick_members',
+      'ban_members', 'delete_messages', 'pin_messages', 'mention_everyone',
+      'attach_files', 'add_reactions'
+    ];
+
+    const grupYoneticisiMi = async (slug, userId) => {
+      const { rows } = await query('SELECT id, owner_id FROM groups WHERE slug=$1', [slug]);
+      if (!rows.length) return null;
+      const grupId = rows[0].id;
+      if (Number(rows[0].owner_id) === Number(userId)) return { grupId, isOwner: true };
+      const { rows: uye } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [grupId, userId]);
+      if (uye[0]?.role === 'moderator') return { grupId, isOwner: false };
+      // Rolünden gelen yetki de kabul edilir.
+      const { rows: rolYetki } = await query(
+        `SELECT 1 FROM group_member_roles mr JOIN group_roles r ON r.id=mr.role_id
+         WHERE mr.group_id=$1 AND mr.user_id=$2 AND (r.permissions->>'manage_roles')='true' LIMIT 1`,
+        [grupId, userId]
+      );
+      return rolYetki.length ? { grupId, isOwner: false } : null;
+    };
+
+    app.get('/api/group/:slug/roles', authMiddleware, async (req, res) => {
+      try {
+        const { rows: grup } = await query('SELECT id FROM groups WHERE slug=$1', [req.params.slug]);
+        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
+        const { rows } = await query(
+          `SELECT r.*, (SELECT COUNT(*)::int FROM group_member_roles mr WHERE mr.role_id=r.id) AS member_count
+           FROM group_roles r WHERE r.group_id=$1 ORDER BY r.position DESC, r.id ASC`,
+          [grup[0].id]
+        );
+        res.json(rows);
+      } catch (e) {
+        res.json([]);
+      }
+    });
+
+    app.post('/api/group/:slug/roles', authMiddleware, async (req, res) => {
+      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
+      if (!yetki) return res.status(403).json({ error: 'Rol oluşturma yetkin yok.' });
+      const ad = String(req.body.name || '').trim().slice(0, 40);
+      if (!ad) return res.status(400).json({ error: 'Rol adı gerekli.' });
+      const renk = /^#[0-9a-fA-F]{6}$/.test(String(req.body.color || '')) ? req.body.color : '#99aab5';
+      const izinler = {};
+      for (const anahtar of GRUP_YETKILERI) izinler[anahtar] = req.body.permissions?.[anahtar] === true;
+      try {
+        const { rows } = await query(
+          `INSERT INTO group_roles (group_id, name, color, position, is_hoisted, permissions)
+           VALUES ($1,$2,$3,$4,$5,$6::jsonb) RETURNING *`,
+          [yetki.grupId, ad, renk, Math.min(Math.max(Number(req.body.position) || 0, 0), 1000),
+           req.body.hoisted ? 1 : 0, JSON.stringify(izinler)]
+        );
+        res.json(rows[0]);
+      } catch (e) {
+        if (e.code === '23505') return res.status(409).json({ error: 'Bu isimde bir rol zaten var.' });
+        res.status(500).json({ error: 'Rol oluşturulamadı: ' + e.message });
+      }
+    });
+
+    app.put('/api/group/:slug/roles/:roleId', authMiddleware, async (req, res) => {
+      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
+      if (!yetki) return res.status(403).json({ error: 'Rol düzenleme yetkin yok.' });
+      const izinler = {};
+      for (const anahtar of GRUP_YETKILERI) izinler[anahtar] = req.body.permissions?.[anahtar] === true;
+      try {
+        const { rows } = await query(
+          `UPDATE group_roles SET
+             name = COALESCE(NULLIF($3,''), name),
+             color = CASE WHEN $4 ~ '^#[0-9a-fA-F]{6}$' THEN $4 ELSE color END,
+             position = COALESCE($5, position),
+             is_hoisted = $6,
+             permissions = $7::jsonb
+           WHERE id=$1 AND group_id=$2 RETURNING *`,
+          [req.params.roleId, yetki.grupId, String(req.body.name || '').trim().slice(0, 40),
+           String(req.body.color || ''), Number.isFinite(Number(req.body.position)) ? Number(req.body.position) : null,
+           req.body.hoisted ? 1 : 0, JSON.stringify(izinler)]
+        );
+        if (!rows.length) return res.status(404).json({ error: 'Rol bulunamadı.' });
+        res.json(rows[0]);
+      } catch (e) {
+        res.status(500).json({ error: 'Rol kaydedilemedi: ' + e.message });
+      }
+    });
+
+    app.delete('/api/group/:slug/roles/:roleId', authMiddleware, async (req, res) => {
+      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
+      if (!yetki) return res.status(403).json({ error: 'Rol silme yetkin yok.' });
+      try {
+        await query('DELETE FROM group_roles WHERE id=$1 AND group_id=$2', [req.params.roleId, yetki.grupId]);
+        res.json({ ok: true });
+      } catch (e) {
+        res.status(500).json({ error: 'Rol silinemedi: ' + e.message });
+      }
+    });
+
+    app.post('/api/group/:slug/members/:userId/roles', authMiddleware, async (req, res) => {
+      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
+      if (!yetki) return res.status(403).json({ error: 'Rol atama yetkin yok.' });
+      const rolId = Number(req.body.roleId);
+      if (!Number.isFinite(rolId)) return res.status(400).json({ error: 'Rol geçersiz.' });
+      try {
+        const { rows: rol } = await query('SELECT id FROM group_roles WHERE id=$1 AND group_id=$2', [rolId, yetki.grupId]);
+        if (!rol.length) return res.status(404).json({ error: 'Rol bu gruba ait değil.' });
+        if (req.body.remove === true) {
+          await query('DELETE FROM group_member_roles WHERE group_id=$1 AND user_id=$2 AND role_id=$3',
+            [yetki.grupId, req.params.userId, rolId]);
+        } else {
+          await query(
+            `INSERT INTO group_member_roles (group_id, user_id, role_id) VALUES ($1,$2,$3)
+             ON CONFLICT (group_id, user_id, role_id) DO NOTHING`,
+            [yetki.grupId, req.params.userId, rolId]
+          );
+        }
+        res.json({ ok: true });
+      } catch (e) {
+        res.status(500).json({ error: 'Rol atanamadı: ' + e.message });
+      }
+    });
+
+    // Uye listesi: roller, renkler ve one cikarma sirasina gore
+    app.get('/api/group/:slug/members/detailed', authMiddleware, async (req, res) => {
+      try {
+        const { rows: grup } = await query('SELECT id, owner_id FROM groups WHERE slug=$1', [req.params.slug]);
+        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
+        const { rows } = await query(
+          `SELECT gm.user_id, u.username, u.nickname, u.avatar, u.avatar_removed, gm.role AS legacy_role,
+                  COALESCE(ust.name, 'Üye') AS role_name,
+                  COALESCE(ust.color, '#99aab5') AS role_color,
+                  COALESCE(ust.is_hoisted, 0) AS hoisted,
+                  COALESCE(ust.position, -1) AS role_position,
+                  COALESCE(tum.liste, '[]'::json) AS roles
+           FROM group_members gm
+           JOIN users u ON u.id = gm.user_id AND COALESCE(u.is_deleted,0)=0
+           LEFT JOIN LATERAL (
+             SELECT r.name, r.color, r.is_hoisted, r.position
+             FROM group_member_roles mr JOIN group_roles r ON r.id = mr.role_id
+             WHERE mr.group_id = gm.group_id AND mr.user_id = gm.user_id
+             ORDER BY r.position DESC LIMIT 1
+           ) ust ON TRUE
+           LEFT JOIN LATERAL (
+             SELECT json_agg(json_build_object('id', r.id, 'name', r.name, 'color', r.color) ORDER BY r.position DESC) AS liste
+             FROM group_member_roles mr JOIN group_roles r ON r.id = mr.role_id
+             WHERE mr.group_id = gm.group_id AND mr.user_id = gm.user_id
+           ) tum ON TRUE
+           WHERE gm.group_id = $1
+           ORDER BY COALESCE(ust.is_hoisted,0) DESC, COALESCE(ust.position,-1) DESC, LOWER(u.username) ASC`,
+          [grup[0].id]
+        );
+        res.json({ owner_id: grup[0].owner_id, members: rows });
+      } catch (e) {
+        console.error('[grup] uye listesi:', e.message);
+        res.status(500).json({ error: 'Üyeler alınamadı.' });
+      }
+    });
+
+    // ===== KANAL KATEGORILERI =====
+    app.get('/api/group/:slug/categories', authMiddleware, async (req, res) => {
+      try {
+        const { rows: grup } = await query('SELECT id FROM groups WHERE slug=$1', [req.params.slug]);
+        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
+        const { rows } = await query(
+          'SELECT * FROM group_channel_categories WHERE group_id=$1 ORDER BY position ASC, id ASC',
+          [grup[0].id]
+        );
+        res.json(rows);
+      } catch (e) {
+        res.json([]);
+      }
+    });
+
+    app.post('/api/group/:slug/categories', authMiddleware, async (req, res) => {
+      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
+      if (!yetki) return res.status(403).json({ error: 'Kategori oluşturma yetkin yok.' });
+      const ad = String(req.body.name || '').trim().slice(0, 50);
+      if (!ad) return res.status(400).json({ error: 'Kategori adı gerekli.' });
+      try {
+        const { rows } = await query(
+          'INSERT INTO group_channel_categories (group_id, name, position) VALUES ($1,$2,$3) RETURNING *',
+          [yetki.grupId, ad, Math.min(Math.max(Number(req.body.position) || 0, 0), 1000)]
+        );
+        res.json(rows[0]);
+      } catch (e) {
+        if (e.code === '23505') return res.status(409).json({ error: 'Bu isimde bir kategori zaten var.' });
+        res.status(500).json({ error: 'Kategori oluşturulamadı: ' + e.message });
+      }
+    });
+
+    app.delete('/api/group/:slug/categories/:categoryId', authMiddleware, async (req, res) => {
+      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
+      if (!yetki) return res.status(403).json({ error: 'Kategori silme yetkin yok.' });
+      try {
+        // Kategori silinince kanallar kaybolmaz, kategorisiz kalir.
+        await query('UPDATE group_channels SET category_id=NULL WHERE category_id=$1 AND group_id=$2',
+          [req.params.categoryId, yetki.grupId]);
+        await query('DELETE FROM group_channel_categories WHERE id=$1 AND group_id=$2',
+          [req.params.categoryId, yetki.grupId]);
+        res.json({ ok: true });
+      } catch (e) {
+        res.status(500).json({ error: 'Kategori silinemedi: ' + e.message });
       }
     });
 

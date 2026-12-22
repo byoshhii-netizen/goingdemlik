@@ -626,6 +626,7 @@ const ADMIN_SECTION_SLUGS = {
   firewall: 'guvenlik-duvari',
   'admin-access': 'panel-erisimi',
   'smart-algorithm': 'akilli-algoritma',
+  'feed-algorithm': 'akis-algoritmasi',
   'security-scan': 'guvenlik-taramasi',
   'admin-staff': 'admin-yonetimi',
   'cc-overview': 'ana-kontrol',
@@ -705,6 +706,8 @@ function applyAuthorityNav() {
   }
   // Yeni bolumler: her biri kendi yetkisine bagli.
   if (hasPermission('can_manage_music_filter')) visible.add('smart-algorithm');
+  // Akis algoritmasi da muzik suzgeciyle ayni yetkiye bagli.
+  if (hasPermission('can_manage_music_filter')) visible.add('feed-algorithm');
   if (hasPermission('can_run_security_scan')) visible.add('security-scan');
   if (hasPermission('can_view_admin_access')) visible.add('admin-access');
   if (hasPermission('can_manage_firewall')) { visible.add('firewall'); visible.add('route-logs'); }
@@ -943,6 +946,7 @@ function loadSection(section, { history: historyMode = 'push' } = {}) {
     levels: renderLevels, tags: renderTags, logs: renderLogs, 'route-logs': renderRouteLogs, firewall: renderFirewall,
     'admin-access': renderAdminAccess,
     'smart-algorithm': renderSmartAlgorithm,
+    'feed-algorithm': renderFeedAlgorithm,
     'security-scan': renderSecurityScan,
     'admin-staff': renderAdminStaff,
     'cc-overview': renderCcOverview, 'cc-content': renderCcContent, 'cc-users': renderCcUsers,
@@ -4262,6 +4266,112 @@ function smartSearchRowHTML(item) {
       </button>
     </td>
   </tr>`;
+}
+
+// Akis algoritmasi: etiket ilgisi / icerik benzerligi / tazelik oranlari.
+async function renderFeedAlgorithm(main) {
+  const veri = await adminApi('/hashtag-settings');
+  const mix = veri.mix || { etiket: 45, benzerlik: 35, tazelik: 20, autoKeywords: true };
+  const etiketler = veri.tags || [];
+  main.innerHTML = `
+    <div class="adm-section-head">
+      <h2><i class="fas fa-sliders"></i> Akış Algoritması</h2>
+      <p class="adm-section-desc">Reals ve fotoğraf akışının neye göre kurulacağını belirler. Oranlar toplamı 100 olmak zorunda değil; sistem kendi içinde oranlar.</p>
+    </div>
+    <div class="adm-card feed-alg-card">
+      <h3>Karışım oranları</h3>
+      <div class="feed-alg-row">
+        <label for="feed-mix-etiket">Etiket ilgisi <small>Kullanıcının geçmişte ilgilendiği #'ler</small></label>
+        <input type="range" id="feed-mix-etiket" min="0" max="100" value="${Number(mix.etiket)}">
+        <output id="feed-mix-etiket-out">${Number(mix.etiket)}</output>
+      </div>
+      <div class="feed-alg-row">
+        <label for="feed-mix-benzerlik">İçerik benzerliği <small>"Bunu izleyenler şunu da izledi"</small></label>
+        <input type="range" id="feed-mix-benzerlik" min="0" max="100" value="${Number(mix.benzerlik)}">
+        <output id="feed-mix-benzerlik-out">${Number(mix.benzerlik)}</output>
+      </div>
+      <div class="feed-alg-row">
+        <label for="feed-mix-tazelik">Tazelik ve keşif <small>Yeni ve popüler içerik payı</small></label>
+        <input type="range" id="feed-mix-tazelik" min="0" max="100" value="${Number(mix.tazelik)}">
+        <output id="feed-mix-tazelik-out">${Number(mix.tazelik)}</output>
+      </div>
+      <div class="feed-alg-total">Dağılım: <b id="feed-mix-dagilim">—</b></div>
+      <label class="adm-check">
+        <input type="checkbox" id="feed-auto-keywords" ${mix.autoKeywords ? 'checked' : ''}>
+        Etiket yazılmamış içeriklerde metinden otomatik etiket çıkar
+      </label>
+      <button class="btn btn-primary" id="feed-mix-save"><i class="fas fa-save"></i> Kaydet</button>
+    </div>
+    <div class="adm-card">
+      <h3>Etiketler <small>(${etiketler.length})</small></h3>
+      <input type="search" id="feed-tag-search" class="adm-input" placeholder="Etiket ara...">
+      <div class="feed-tag-list" id="feed-tag-list">
+        ${etiketler.map(satir => `
+          <div class="feed-tag-item${Number(satir.is_blocked) ? ' is-blocked' : ''}" data-tag="${escHtml(satir.tag)}">
+            <b>#${escHtml(satir.tag)}</b>
+            <span>${satir.usage_count} içerik · ${satir.view_count} görüntülenme</span>
+            <button class="btn btn-sm feed-tag-toggle" data-tag="${escHtml(satir.tag)}" data-blocked="${Number(satir.is_blocked) ? '1' : '0'}">
+              ${Number(satir.is_blocked) ? 'Engeli kaldır' : 'Engelle'}
+            </button>
+          </div>`).join('') || '<p class="adm-empty">Henüz etiket yok.</p>'}
+      </div>
+    </div>`;
+
+  const dagilimYaz = () => {
+    const e = Number(main.querySelector('#feed-mix-etiket').value);
+    const b = Number(main.querySelector('#feed-mix-benzerlik').value);
+    const t = Number(main.querySelector('#feed-mix-tazelik').value);
+    const toplam = e + b + t;
+    const yuzde = deger => toplam > 0 ? Math.round((deger / toplam) * 100) : 0;
+    main.querySelector('#feed-mix-dagilim').textContent = toplam === 0
+      ? 'oranlar sıfır olamaz'
+      : `%${yuzde(e)} etiket · %${yuzde(b)} benzerlik · %${yuzde(t)} tazelik`;
+  };
+  ['etiket', 'benzerlik', 'tazelik'].forEach(ad => {
+    const kaydirici = main.querySelector(`#feed-mix-${ad}`);
+    kaydirici.addEventListener('input', () => {
+      main.querySelector(`#feed-mix-${ad}-out`).textContent = kaydirici.value;
+      dagilimYaz();
+    });
+  });
+  dagilimYaz();
+
+  main.querySelector('#feed-mix-save').addEventListener('click', async () => {
+    const govde = {
+      etiket: Number(main.querySelector('#feed-mix-etiket').value),
+      benzerlik: Number(main.querySelector('#feed-mix-benzerlik').value),
+      tazelik: Number(main.querySelector('#feed-mix-tazelik').value),
+      autoKeywords: main.querySelector('#feed-auto-keywords').checked
+    };
+    try {
+      await adminApi('/hashtag-settings', { method: 'PUT', body: JSON.stringify(govde) });
+      toast('Akış oranları kaydedildi', 'success');
+    } catch (error) {
+      toast('Kaydedilemedi: ' + (error.message || 'bilinmeyen hata'), 'error');
+    }
+  });
+
+  main.querySelector('#feed-tag-search').addEventListener('input', event => {
+    const terim = event.target.value.trim().toLocaleLowerCase('tr-TR').replace(/^#/, '');
+    main.querySelectorAll('.feed-tag-item').forEach(item => {
+      item.hidden = terim ? !item.dataset.tag.includes(terim) : false;
+    });
+  });
+
+  main.querySelector('#feed-tag-list').addEventListener('click', async event => {
+    const dugme = event.target.closest('.feed-tag-toggle');
+    if (!dugme) return;
+    const engelli = dugme.dataset.blocked === '1';
+    try {
+      await adminApi('/hashtag-block', {
+        method: 'POST',
+        body: JSON.stringify({ tag: dugme.dataset.tag, blocked: !engelli })
+      });
+      renderFeedAlgorithm(main);
+    } catch (error) {
+      toast('İşlem başarısız: ' + (error.message || 'bilinmeyen hata'), 'error');
+    }
+  });
 }
 
 async function renderSmartAlgorithm(main) {
