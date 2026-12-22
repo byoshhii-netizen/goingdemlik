@@ -4942,3 +4942,44 @@ img[class*="avatar"] {
   .profile-note-viewer-avatar { width: 66px !important; height: 66px !important; flex-basis: 66px; }
   .profile-note-song-art { flex: 0 0 48px !important; width: 48px !important; height: 48px !important; }
 }
+
+/* ==================================================================
+ * PROFİL FOTOĞRAFI GALERİSİ — görsel düzeltme
+ * Ölçüm: yapısal bir bindirme yok (fotoğrafın altı ile küçük resimler
+ * arasında 44 px boşluk var). Sorun şuydu: fotoğrafın kenarı yok, koyu
+ * bir fotoğraf koyu pencereye karışıyor ve daire sınırsız bir leke gibi
+ * duruyordu; 52 px'lik küçük resimler de 300 px'lik ana fotoğrafın
+ * yanında içine düşmüş gibi görünüyordu.
+ * ================================================================== */
+.profile-avatar-gallery-stage { position: relative; }
+.profile-avatar-gallery-image {
+  /* Her fotoğrafın görünür bir kenarı olsun: ince çizgi + yumuşak halka */
+  width: min(58vw, 286px) !important;
+  background: #0e0e12;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, .14),
+    0 0 0 7px rgba(255, 255, 255, .05),
+    0 18px 44px rgba(0, 0, 0, .55);
+}
+/* Küçük resimler büyüsün: ana fotoğrafla oran dengeli olsun */
+.profile-avatar-gallery-thumb {
+  width: 62px !important;
+  height: 62px !important;
+  flex: 0 0 62px !important;
+  opacity: .55;
+}
+.profile-avatar-gallery-thumb img { box-shadow: 0 0 0 1px rgba(255, 255, 255, .12); }
+.profile-avatar-gallery-thumb.is-active {
+  opacity: 1;
+  border-color: var(--accent-red2, #ff5151) !important;
+}
+.profile-avatar-gallery-thumbnails { gap: 12px; padding-top: 2px; }
+/* Durum satırı fotoğrafa yakın dursun, ortada kaybolmasın */
+.profile-avatar-gallery-status { margin-top: 10px; font-size: 12px; opacity: .65; }
+
+@media (max-width: 600px) {
+  .profile-avatar-gallery-image { width: min(62vw, 260px) !important; }
+  .profile-avatar-gallery-thumb {
+    width: 56px !important; height: 56px !important; flex: 0 0 56px !important;
+  }
+}
