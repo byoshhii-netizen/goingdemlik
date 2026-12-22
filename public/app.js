@@ -1663,6 +1663,17 @@ function formatDateTimeShort(dt) {
   });
 }
 
+// Telefonda tam tarih ("15 Aralik 2026 19:04") sag sutunu 96 piksele
+// sisirip sarki basligini 150 piksele sikistiriyordu. Kisa bicim.
+function formatDateCompact(dt) {
+  const date = new Date(dt);
+  if (!Number.isFinite(date.getTime())) return '';
+  const ayni = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString('tr-TR', ayni
+    ? { day: 'numeric', month: 'short' }
+    : { day: 'numeric', month: 'short', year: '2-digit' });
+}
+
 // Sarki suresi: 3:45 / 1:02:11
 function formatTrackDuration(seconds) {
   const total = Math.max(0, Math.round(Number(seconds) || 0));
@@ -30726,7 +30737,7 @@ async function renderPlaylistDetail(app, plId) {
             <div class="pl-song-side">
               ${Number(s.playlist_play_count) > 0 ? `<span class="pl-song-plays" title="Bu playlist içinde ${Number(s.playlist_play_count)} kez dinlendi"><i class="fas fa-play" aria-hidden="true"></i> ${Number(s.playlist_play_count)}</span>` : ''}
               ${formatTrackDuration(s.duration_seconds) ? `<span class="pl-song-duration">${formatTrackDuration(s.duration_seconds)}</span>` : ''}
-              ${s.added_at ? `<span class="pl-song-added" title="Playliste eklenme zamanı">${escHtml(formatDateTimeShort(s.added_at))}</span>` : ''}
+              ${s.added_at ? `<span class="pl-song-added" title="Playliste eklendi: ${escHtml(formatDateTimeShort(s.added_at))}"><span class="pl-date-full">${escHtml(formatDateTimeShort(s.added_at))}</span><span class="pl-date-compact">${escHtml(formatDateCompact(s.added_at))}</span></span>` : ''}
             </div>
             ${canManagePlaylist() ? `<button class="btn btn-ghost btn-sm pl-remove-btn" data-id="${s.id}" title="Listeden çıkar" style="color:var(--accent-red2)"><i class="fas fa-times"></i></button>` : ''}
           </div>`).join('')}

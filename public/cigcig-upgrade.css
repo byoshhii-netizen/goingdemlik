@@ -4640,3 +4640,103 @@ img[class*="avatar"] {
 /* Her ekranda: videolar sayfası yatay taşma yapmasın. */
 .yt-page, .watch-page { max-width: 100%; overflow-x: hidden; }
 .yt-card, .yt-card-copy, .watch-main, .watch-side { min-width: 0; }
+
+/* ==================================================================
+ * PLAYLIST SAYFALARI — TELEFONDA SIKIŞMA
+ * Ölçüm: 390 px ekranda şarkı başlığına yalnızca 150 px kalıyordu.
+ * Sebep: sağ sütundaki tam tarih ("15 Aralık 2026 19:04") 96 px yer
+ * kaplayıp bütün sütunun genişliğini belirliyordu. Kendi playlistinde
+ * sürükleme tutamağı ve kaldır düğmesi de eklenince daha da daralıyordu.
+ * ================================================================== */
+/* Tarihin iki biçimi: geniş ekranda tam, telefonda kısa. */
+.pl-date-compact { display: none; }
+
+/* Başlık sütunu her zaman esneyebilsin. */
+.pl-song-info { min-width: 0; }
+.pl-song-info > div:last-child { min-width: 0; flex: 1 1 auto; }
+.pl-song-info .music-title,
+.pl-song-info .music-artist {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .pl-date-full { display: none; }
+  .pl-date-compact { display: inline; }
+
+  .pl-song-row {
+    gap: 8px;
+    padding-inline: 8px;
+  }
+  /* Sıra numarası ve tutamak daralsın: başlığa yer açar. */
+  .pl-song-num {
+    flex: 0 0 18px;
+    min-width: 18px;
+    font-size: 12px;
+    text-align: center;
+  }
+  .pl-drag-handle {
+    flex: 0 0 16px;
+    min-width: 16px;
+    font-size: 11px;
+  }
+  /* Sağ sütun: içeriği kadar yer kaplasın, büyümesin. */
+  .pl-song-side {
+    flex: 0 0 auto;
+    align-items: flex-end;
+    gap: 1px;
+    font-size: 11px;
+    line-height: 1.3;
+    max-width: 78px;
+  }
+  .pl-song-added {
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+  .pl-song-plays, .pl-song-duration { font-size: 11px; white-space: nowrap; }
+  .pl-song-info { gap: 8px; }
+  .pl-song-info .music-cover-wrap { flex: 0 0 40px; width: 40px; height: 40px; }
+  .pl-song-info .music-title { font-size: 13.5px; }
+  .pl-song-info .music-artist { font-size: 11.5px; }
+  .pl-remove-btn { flex: 0 0 26px; padding: 4px; }
+}
+
+/* Çok dar telefonlarda sağ sütun iyice daralır ama tarih GİZLENMEZ:
+   eklenme tarihi istenen bir bilgi, sadece kısa biçimde durur. */
+@media (max-width: 400px) {
+  .pl-song-side { max-width: 58px; gap: 0; }
+  .pl-song-added { font-size: 10px; }
+  .pl-song-plays, .pl-song-duration { font-size: 10.5px; }
+  .pl-song-info .music-cover-wrap { flex: 0 0 36px; width: 36px; height: 36px; }
+  .pl-song-row { gap: 6px; padding-inline: 6px; }
+}
+
+/* Playlist başlığı ve açıklaması da sıkışmasın. */
+@media (max-width: 760px) {
+  .pl-browse-sub,
+  .playlist-detail-page .pl-meta-line {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .playlist-detail-page .pl-stat-chips { flex-wrap: wrap; gap: 6px; }
+}
+
+/* Playlist listesi ve kütüphane sayfası: dar ekranda başlık ve kart
+   ızgarası taşmasın (ikisi de aynı kart işaretlemesini kullanıyor). */
+@media (max-width: 760px) {
+  .pl-browse-header { flex-wrap: wrap; gap: 8px; }
+  .pl-browse-title, .pl-lib-title { min-width: 0; }
+  .pl-lib-title {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 16px; flex-wrap: wrap;
+  }
+  .pl-browse-grid, .pl-grid { gap: 12px 10px; }
+  .pl-browse-search, .pl-lib-search { min-width: 0; width: 100%; }
+}
+@media (max-width: 400px) {
+  .pl-browse-grid, .pl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pl-lib-title { font-size: 15px; }
+}
