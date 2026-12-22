@@ -5177,3 +5177,96 @@ img[class*="avatar"] {
   .founder-title { font-size: 24px; }
   .founder-bio { font-size: 15px; }
 }
+
+/* ==================================================================
+ * MÜZİK REKLAMI OYNATICISI
+ * Telefonda uzun reklam başlıkları taşıyordu; artık sığmıyorsa bant
+ * gibi kayıyor. Reklam ileri sarılamaz: geri sarma çubuğu kaldırıldı.
+ * ================================================================== */
+#global-music-player.music-ad-player .music-ad-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+.music-ad-inner .gplayer-info { min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.music-ad-inner .gplayer-controls { flex: 0 0 auto; }
+/* Baslik kutusu metne gore genisliyordu: 390 px ekranda 495 px olup tasiyor,
+   ustelik scrollWidth === clientWidth kaldigi icin kayan bant da hic
+   tetiklenmiyordu. Zincirin tamami daraltilabilir yapilir. */
+.music-ad-inner .gplayer-info > div { min-width: 0; max-width: 100%; }
+.music-ad-inner .gplayer-title,
+.music-ad-inner .gplayer-artist {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* Sığan başlık: tek satır, kesilir. */
+.music-ad-inner .gplayer-title:not(.is-marquee) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Sığmayan başlık: kayan bant. */
+.music-ad-inner .gplayer-title.is-marquee {
+  overflow: hidden;
+  white-space: nowrap;
+  position: relative;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+}
+.music-ad-inner .gplayer-title.is-marquee .gplayer-title-track {
+  display: inline-flex;
+  gap: 42px;
+  padding-right: 42px;
+  will-change: transform;
+  animation: reklamBant var(--marquee-sure, 12s) linear infinite;
+}
+@keyframes reklamBant {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-ad-inner .gplayer-title.is-marquee .gplayer-title-track { animation: none; }
+}
+
+/* İlerleme çubuğu bilgi amaçlı: tıklanamaz, sürüklenemez. */
+.music-ad-progress { pointer-events: none; }
+.music-ad-progress .gplayer-bar-wrap { cursor: default; }
+
+@media (max-width: 760px) {
+  #global-music-player.music-ad-player .music-ad-inner {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 8px 10px;
+  }
+  /* style.css'te `.music-ad-player .gplayer-info { flex:1 1 auto !important }`
+     var; !important olmadan bu satirlar hic uygulanmiyordu. */
+  #global-music-player.music-ad-player .music-ad-inner .gplayer-info {
+    flex: 1 1 100% !important;
+    order: 1;
+    min-width: 0;
+  }
+  #global-music-player.music-ad-player .music-ad-inner .gplayer-controls {
+    order: 2; flex: 0 0 auto !important; margin-left: auto;
+  }
+  #global-music-player.music-ad-player .music-ad-inner .music-ad-progress {
+    order: 3; flex: 1 1 100% !important; min-width: 0;
+  }
+  .music-ad-inner .gplayer-cover { width: 38px; height: 38px; flex: 0 0 38px; }
+  .music-ad-inner .gplayer-title { font-size: 13px; }
+  .music-ad-inner .gplayer-artist { font-size: 11px; }
+  /* "Siteye Git" düğmesi taşmasın. */
+  .music-ad-inner #music-ad-link {
+    white-space: nowrap;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 380px) {
+  .music-ad-inner #music-ad-link { padding: 5px 8px; font-size: 11.5px; }
+  .music-ad-inner .gplayer-time { font-size: 10.5px; }
+}

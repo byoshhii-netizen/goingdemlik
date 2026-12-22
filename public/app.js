@@ -24837,6 +24837,8 @@ document.addEventListener('visibilitychange', () => {
 
 function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
   if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+  // Reklam suresince baska muzik acilamaz (Spotify davranisi).
+  window.__muzikReklamiAktif = true;
   let player = document.getElementById('global-music-player');
   if (!player) { player = document.createElement('div'); player.id = 'global-music-player'; document.body.appendChild(player); }
   player.classList.add('music-ad-player');
@@ -24857,11 +24859,9 @@ function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
       <button id="music-ad-toggle" class="gplayer-btn gplayer-play" type="button" title="${options.autoplay === false ? 'Devam et' : 'Durdur'}"><i class="fas fa-${options.autoplay === false ? 'play' : 'pause'}"></i></button>
       ${ad.site_url ? `<button id="music-ad-link" class="btn btn-outline btn-sm">Siteye Git</button>` : ''}
     </div>
-    <div class="gplayer-progress-wrap">
+    <div class="gplayer-progress-wrap music-ad-progress">
       <span class="gplayer-time" id="music-ad-cur">0:00</span>
-      <div class="gplayer-bar-wrap"><div class="gplayer-bar-bg"><div class="gplayer-bar-fill" id="music-ad-fill" style="width:0%"></div></div>
-        <input type="range" class="gplayer-seek" id="music-ad-seek" min="0" max="100" value="0" step="0.1" aria-label="Reklamda konum" />
-      </div>
+      <div class="gplayer-bar-wrap"><div class="gplayer-bar-bg"><div class="gplayer-bar-fill" id="music-ad-fill" style="width:0%"></div></div></div>
       <span class="gplayer-time" id="music-ad-dur">0:00</span>
     </div>
   </div>`;
@@ -24892,22 +24892,41 @@ function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
     if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
     const percent = audio.currentTime / audio.duration * 100;
     const fill = document.getElementById('music-ad-fill');
-    const seek = document.getElementById('music-ad-seek');
     const current = document.getElementById('music-ad-cur');
     if (fill) fill.style.width = `${percent}%`;
-    if (seek) seek.value = percent;
     if (current) current.textContent = formatTime(audio.currentTime);
-  });
-  document.getElementById('music-ad-seek')?.addEventListener('input', event => {
-    if (audio.duration) audio.currentTime = Number(event.target.value) / 100 * audio.duration;
-    saveMusicPlayback(audio, true);
+    // Reklam ileri sarilamaz: kod disindan currentTime oynatilirsa geri alinir.
+    if (audio.currentTime - (audio.__reklamSonKonum || 0) > 1.5) {
+      audio.currentTime = audio.__reklamSonKonum || 0;
+      return;
+    }
+    audio.__reklamSonKonum = audio.currentTime;
   });
   audio.addEventListener('ended', async () => {
+    window.__muzikReklamiAktif = false;
     await api('/music-ads/' + ad.id + '/complete', { method:'POST' }).catch(() => {});
     currentAudio = null;
     if (onComplete) onComplete(); else player.style.display = 'none';
   });
-  audio.addEventListener('error', () => toast('Reklam ses dosyası yüklenemedi. Reklam tamamlanana kadar müzik duraklatıldı.', 'error'));
+  audio.addEventListener('error', () => {
+    // Reklam yuklenemezse kullanici sonsuza dek kilitli kalmasin.
+    window.__muzikReklamiAktif = false;
+    toast('Reklam ses dosyası yüklenemedi. Reklam tamamlanana kadar müzik duraklatıldı.', 'error');
+  });
+
+  // Uzun reklam basliklari telefonda tasiyordu; sigmiyorsa bant gibi kaysin.
+  requestAnimationFrame(() => {
+    const baslik = player.querySelector('.music-ad-inner .gplayer-title');
+    if (!baslik) return;
+    if (baslik.scrollWidth > baslik.clientWidth + 4) {
+      const metin = baslik.textContent;
+      baslik.classList.add('is-marquee');
+      baslik.innerHTML = `<span class="gplayer-title-track"><span>${escHtml(metin)}</span><span aria-hidden="true">${escHtml(metin)}</span></span>`;
+      // Kayma hizi uzunlukla orantili: kisa baslik hizli bitmesin.
+      const sure = Math.max(8, Math.round(baslik.scrollWidth / 24));
+      baslik.style.setProperty('--marquee-sure', `${sure}s`);
+    }
+  });
   if (options.autoplay !== false) audio.play().catch(() => toast('Reklamı başlatmak için tarayıcıda oynatmaya izin verin.', 'error'));
 }
 
@@ -26055,6 +26074,12 @@ function createMediaProgress(audio) {
 }
 
 function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
+  // Reklam calarken baska muzik acilamaz. Eskiden reklam devam ederken
+  // baska bir sarkiya basilabiliyor ve reklam atlatilmis oluyordu.
+  if (window.__muzikReklamiAktif && !song?.is_music_ad && !options.restore) {
+    toast('Reklam bitmeden başka bir müzik açamazsın.', 'error');
+    return;
+  }
   if (listeningRoom && !listeningInternalOpen) {
     if (listeningRoom.isOwner) {
       api(`/listening-rooms/${listeningRoom.public_id}/control`, { method: 'POST', body: JSON.stringify({ action: 'play', song_id: song?.id }) }).then(refreshListeningRoom).catch(error => toast(error.message, 'error'));
