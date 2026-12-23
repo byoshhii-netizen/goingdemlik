@@ -561,8 +561,61 @@ function trackMediaAudio(audio) {
   if (!audio) return audio;
   managedMediaAudio.add(audio);
   audio.volume = getMediaVolume();
+  AraMuzik.izle(audio);
   return audio;
 }
+
+/* Hikaye, not, foto, onizleme gibi araya giren sesler asil muzigi bekletir;
+ * bitince ya da ekran kapaninca asil muzik kaldigi yerden kendisi surer.
+ * (YouTube tek oynatici oldugu icin eskiden araya giren sarki onu devraliyor
+ * ve asil muzik bir daha baslamiyordu.) */
+const AraMuzik = (() => {
+  let asil = null, saat = null, sessiz = 0, ekranda = false, konum = 0, durdu = false, tur = 0;
+  const izlenen = new WeakSet();
+  const ekranAcik = () => Boolean(document.querySelector('.igs'))
+    || (ekranda && document.getElementById('modal-overlay')?.classList.contains('hidden') === false);
+  const dugme = caliyor => {
+    const b = document.getElementById('gp-play');
+    if (b) { b.innerHTML = `<i class="fas fa-${caliyor ? 'pause' : 'play'}"></i>`; b.title = caliyor ? 'Duraklat' : 'Devam et'; }
+  };
+  const birak = () => { asil = null; clearInterval(saat); saat = null; };
+  function bak() {
+    // Kullanici bu arada baska sarki actiysa, kapattiysa ya da kendisi devam
+    // ettirdiyse karisma.
+    if (!asil || currentAudio !== asil || asil.ended) return birak();
+    // YouTube "dur" komutuna biraz gec uyar; hemen "kullanici devam ettirdi" sanma.
+    if (!asil.paused) { if (durdu || ++tur > 8) birak(); return; }
+    durdu = true;
+    const calan = [...managedMediaAudio].some(m => m !== asil && !m.paused && !m.ended);
+    if (calan || ekranAcik() || suspendedMusicForReals) { sessiz = 0; return; }
+    if (++sessiz < 2) return;
+    const a = asil; birak();
+    if (!a.youtubeId && Math.abs(a.currentTime - konum) > 2) a.currentTime = konum;
+    Promise.resolve(a.play()).then(() => dugme(true)).catch(() => dugme(false));
+  }
+  function beklet(a) {
+    asil = a; konum = a.currentTime || 0; sessiz = 0; durdu = false; tur = 0;
+    ekranda = document.getElementById('modal-overlay')?.classList.contains('hidden') === false;
+    dugme(false);
+    clearInterval(saat); saat = setInterval(bak, 350);
+  }
+  return {
+    // Asil muzik caliyorsa durdur ve sirasini bekle.
+    kes(yeni) {
+      const a = currentAudio;
+      if (!a || a === yeni || a.paused || yeni?.muted || yeni?.volume === 0) return;
+      beklet(a); a.pause();
+    },
+    devredildi(a) { if (a && a === currentAudio) beklet(a); },
+    bekliyor: () => Boolean(asil),
+    izle(audio) {
+      if (izlenen.has(audio) || typeof audio.addEventListener !== 'function') return;
+      izlenen.add(audio);
+      audio.addEventListener('play', () => { if (managedMediaAudio.has(audio)) this.kes(audio); });
+      audio.addEventListener('volumechange', () => { if (managedMediaAudio.has(audio) && !audio.paused) this.kes(audio); });
+    }
+  };
+})();
 
 function untrackMediaAudio(audio) {
   if (audio) managedMediaAudio.delete(audio);
@@ -602,9 +655,8 @@ function limitMediaAudioClip(audio, startSeconds, onClipEnd, clipSeconds = MEDIA
   return audio;
 }
 
-localStorage.removeItem('cigcig_theme');
-document.documentElement.style.colorScheme = 'dark';
-function applyDisplayTheme() { document.body.dataset.theme = 'dark'; }
+// Tema secimi theme.js'indir; burada silinince yenilemede unutuluyordu.
+function applyDisplayTheme() { document.body.dataset.theme = document.documentElement.dataset.theme || 'dark'; }
 applyDisplayTheme();
 
 function playNotificationTone() {
@@ -7907,6 +7959,28 @@ function poemCardHTML(poem) {
   </div>`;
 }
 
+// Siirler secilemez ve kopyalanamaz (yazarin duzenleme kutusu haric).
+const SIIR_ALANI = '.poem-detail-content,.poem-detail-title,.poem-card';
+['copy', 'cut', 'selectstart', 'contextmenu', 'dragstart'].forEach(olay => document.addEventListener(olay, event => {
+  const hedef = event.target instanceof Element ? event.target : event.target?.parentElement;
+  if (hedef?.closest?.('input,textarea,[contenteditable="true"]')) return;
+  let siir = hedef?.closest?.(SIIR_ALANI);
+  if (!siir && (olay === 'copy' || olay === 'cut')) {
+    // Secim siirin disinda baslayip uzerinden gecmis olabilir.
+    const secim = window.getSelection?.();
+    if (secim?.rangeCount && !secim.isCollapsed) siir = [...document.querySelectorAll(SIIR_ALANI)].find(e => secim.containsNode(e, true));
+  }
+  if (!siir) return;
+  event.preventDefault();
+  if (olay === 'copy' || olay === 'cut') { event.clipboardData?.setData('text/plain', ''); toast('Şiirler kopyalanamaz.', 'error'); }
+}, true));
+// Tumunu sec (Ctrl/Cmd+A) siir sayfasinda secim yapmasin.
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'a') return;
+  if (event.target?.closest?.('input,textarea,[contenteditable="true"]')) return;
+  if (document.querySelector('#app .poem-detail-content, #app .poem-card')) event.preventDefault();
+}, true);
+
 function poemTextHTML(text) {
   return escHtml(String(text || '')).replace(/\n/g, '<br>');
 }
@@ -8232,24 +8306,20 @@ async function renderPoemDetail(app, slug) {
 
   app.innerHTML = `<div class="container page">
     <div class="poem-detail">
-      ${isOwner ? `<div style="display:flex;gap:8px;margin-bottom:16px">
-        <button class="btn btn-outline btn-sm" id="edit-poem-btn"><i class="fas fa-edit"></i> Düzenle</button>
-        <button class="btn btn-danger btn-sm" id="del-poem-btn"><i class="fas fa-trash"></i> Sil</button>
-      </div>` : ''}
       <div class="poem-detail-header">
-        <div class="poem-detail-meta">
-          <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            ${avatarImg(poem, 'avatar-sm')}
-            <a href="${profileRoute(poem.username)}" data-link style="color:inherit">${escHtml(poem.nickname || poem.username)}</a>
-            ${poem.user_location ? `<span style="font-size:11px;color:var(--text-muted)"><i class="fas fa-map-marker-alt" style="font-size:10px"></i> ${escHtml(poem.user_location)}</span>` : ''}
-          </span>
-          <span><i class="fas fa-calendar" style="color:var(--accent-red)"></i> ${formatDateTime(poem.created_at)}</span>
-          <span><i class="fas fa-eye" style="color:var(--accent-red)"></i> ${poem.views || 0} görüntülenme</span>
+        <div class="yazi-ust">
+          <a href="${profileRoute(poem.username)}" data-link class="yazi-yuz" aria-label="Profili aç">${avatarImg(poem, 'avatar-md')}</a>
+          <div class="yazi-kim"><a href="${profileRoute(poem.username)}" data-link>${escHtml(poem.nickname || poem.username)}</a></div>
+          ${isOwner ? `<div class="yazi-araclar">
+            <button type="button" id="edit-poem-btn" title="Düzenle" aria-label="Düzenle"><i class="fas fa-pen"></i></button>
+            <button type="button" id="del-poem-btn" class="is-sil" title="Sil" aria-label="Sil"><i class="fas fa-trash"></i></button>
+          </div>` : ''}
         </div>
         <div class="poem-detail-title">${escHtml(poem.title)}</div>
         ${poem.is_hidden ? `<div class="poem-hidden-badge"><i class="fas fa-lock"></i> Gizli şiir • sadece siz ve yönetim görebilir</div>` : ''}
       </div>
       <div class="poem-detail-content">${poemTextHTML(poem.content)}</div>
+      <div class="yazi-bilgi"><span>${formatDateTimeShort(poem.created_at)}</span><span><b>${formatCount(poem.views || 0)}</b> görüntülenme</span>${poem.user_location ? `<span><i class="fas fa-location-dot"></i> ${escHtml(poem.user_location)}</span>` : ''}</div>
       <div class="poem-actions">
         <button class="forum-action-btn like-count-control ${liked ? 'liked' : ''}" id="poem-like-btn" aria-label="${liked ? 'Beğeniyi kaldır' : 'Beğen'}">
           <i class="${liked ? 'fas' : 'far'} fa-heart"></i> <span id="poem-like-count">${formatCount(poem.like_count)}</span> Beğeni
@@ -8678,20 +8748,14 @@ async function renderForumDetail(app, slug) {
 
   app.innerHTML = `<div class="container page">
     <div class="forum-detail">
-      ${isOwner ? `<div style="display:flex;gap:8px;margin-bottom:16px">
-        <button class="btn btn-outline btn-sm" id="edit-forum-btn"><i class="fas fa-edit"></i> Düzenle</button>
-        <button class="btn btn-danger btn-sm" id="del-forum-btn"><i class="fas fa-trash"></i> Sil</button>
-      </div>` : ''}
       <div class="forum-detail-header">
-        <div class="forum-detail-meta">
-          <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            ${avatarImg(forum, 'avatar-sm')}
-            <a href="${profileRoute(forum.username)}" data-link style="color:inherit">${userDisplayName(forum)}</a>
-            ${forum.user_location ? `<span style="font-size:11px;color:var(--text-muted)"><i class="fas fa-map-marker-alt" style="font-size:10px"></i> ${escHtml(forum.user_location)}</span>` : ''}
-          </span>
-          <span><i class="fas fa-calendar" style="color:var(--accent-red)"></i> ${formatDateTime(forum.created_at)}</span>
-          <span><i class="fas fa-eye" style="color:var(--accent-red)"></i> ${forum.views || 0} görüntülenme</span>
-          ${forum.share_count ? `<span><i class="fas fa-share-alt" style="color:var(--accent-red)"></i> ${forum.share_count} iletildi</span>` : ''}
+        <div class="yazi-ust">
+          <a href="${profileRoute(forum.username)}" data-link class="yazi-yuz" aria-label="Profili aç">${avatarImg(forum, 'avatar-md')}</a>
+          <div class="yazi-kim"><a href="${profileRoute(forum.username)}" data-link>${userDisplayName(forum)}</a></div>
+          ${isOwner ? `<div class="yazi-araclar">
+            <button type="button" id="edit-forum-btn" title="Düzenle" aria-label="Düzenle"><i class="fas fa-pen"></i></button>
+            <button type="button" id="del-forum-btn" class="is-sil" title="Sil" aria-label="Sil"><i class="fas fa-trash"></i></button>
+          </div>` : ''}
         </div>
         <div class="forum-detail-title" data-title-position="after-author">${escHtml(forum.title)}</div>
       ${forum.banner_image ? `<div class="forum-banner-wrap" style="margin-top:16px;margin-bottom:4px;${forum.banner_fit === 'original' ? 'text-align:center' : ''}">
@@ -8717,6 +8781,7 @@ async function renderForumDetail(app, slug) {
         ].join('');
         return `<div class="forum-tags-row" style="margin:12px 0">${html}</div>`;
       })()}
+      <div class="yazi-bilgi"><span>${formatDateTimeShort(forum.created_at)}</span><span><b>${formatCount(forum.views || 0)}</b> görüntülenme</span>${forum.share_count ? `<span>${forum.share_count} iletildi</span>` : ''}${forum.user_location ? `<span><i class="fas fa-location-dot"></i> ${escHtml(forum.user_location)}</span>` : ''}</div>
       <div class="forum-actions">
         <button class="forum-action-btn like-count-control ${liked ? 'liked' : ''}" id="like-btn" aria-label="${liked ? 'Beğeniyi kaldır' : 'Beğen'}" aria-pressed="${liked}" data-liked="${liked}" data-like-count="${Number(forum.like_count) || 0}">
           <i class="${liked ? 'fas' : 'far'} fa-heart"></i> <span id="like-count">${formatCount(forum.like_count)}</span>
@@ -9252,7 +9317,7 @@ async function renderBookDetail(app, slug) {
     </div>`).join('');
 
   const bookActionButtons = `
-    <div class="book-detail-actions" style="margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="book-detail-actions">
       <button class="btn btn-outline btn-sm like-count-control ${book.liked ? 'liked' : ''}" id="book-like-btn" aria-label="${book.liked ? 'Beğeniyi kaldır' : 'Beğen'}"><i class="${book.liked ? 'fas' : 'far'} fa-heart"></i> <span id="book-like-count" class="badge-count">${formatCount(book.like_count)}</span></button>
       ${currentUser ? `<button class="btn btn-outline btn-sm" id="book-send-btn"><i class="fas fa-paper-plane"></i> İlet</button>` : ''}
       <button class="btn btn-outline btn-sm" id="book-share-btn"><i class="fas fa-share-nodes"></i> Paylaş</button>
@@ -9316,23 +9381,23 @@ async function renderBookDetail(app, slug) {
       </div>
       <div class="book-detail-info">
         <div class="book-detail-title">${book.is_unnamed ? '<span style="color:rgba(255,255,255,0.3);font-style:italic">İsimsiz Kitap</span>' : escHtml(book.title)} ${book.is_hidden ? '<span style="margin-left:8px;display:inline-block;padding:4px 8px;background:#6b6b6b;color:var(--accent-red2);border-radius:6px;font-size:11px;font-weight:700"><i class="fas fa-lock"></i> GİZLİ</span>' : ''}</div>
-        ${book.author_name ? `<div style="font-size:15px;color:var(--text-secondary);margin-bottom:10px;display:flex;align-items:center;gap:6px"><i class="fas fa-pen" style="color:var(--accent-red);font-size:12px"></i> ${book.username ? `<a href="${escHtml(profileRoute(book.username))}" data-link style="font-weight:600;color:inherit">${escHtml(book.author_name)}</a>` : `<span style="font-weight:600">${escHtml(book.author_name)}</span>`}</div>` : ''}
+        ${book.author_name ? `<div class="book-detail-author"><i class="fas fa-pen"></i> ${book.username ? `<a href="${escHtml(profileRoute(book.username))}" data-link style="font-weight:600;color:inherit">${escHtml(book.author_name)}</a>` : `<span style="font-weight:600">${escHtml(book.author_name)}</span>`}</div>` : ''}
         <div class="book-detail-meta">
           <span><i class="fas fa-file-alt"></i> ${book.page_count || 0} sayfa</span>
-          ${book.created_at ? `<span><i class="fas fa-calendar"></i> ${formatDateTime(book.created_at)}</span>` : ''}
-          ${book.updated_at ? `<span><i class="fas fa-edit"></i> Güncellendi ${formatDateTime(book.updated_at)}</span>` : ''}
+          ${book.created_at ? `<span title="Eklendi: ${escHtml(formatDateTime(book.created_at))}"><i class="fas fa-calendar"></i> ${formatDateTimeShort(book.created_at)}</span>` : ''}
+          ${book.updated_at && Math.abs(new Date(book.updated_at) - new Date(book.created_at)) > 60000 ? `<span title="${escHtml(formatDateTime(book.updated_at))}"><i class="fas fa-pen"></i> Güncellendi ${formatDateTimeShort(book.updated_at)}</span>` : ''}
         </div>
         ${book.preface ? `<div class="book-preface"><strong>Tanıtım / Önsöz</strong><p>${escHtml(book.preface)}</p></div>` : ''}
         ${book.karakterler ? `<div class="book-preface"><strong>Karakterler</strong><p>${escHtml(book.karakterler)}</p></div>` : ''}
         ${book.kadro ? `<div class="book-preface"><strong>Kadro</strong><p>${escHtml(book.kadro)}</p></div>` : ''}
         ${bookActionButtons}
-        ${readPage ? `<div style="margin-top:16px"><a href="/kitap/${escHtml(slug)}/sayfa/${escHtml(readPage.slug)}" data-link class="btn btn-primary btn-sm"><i class="fas fa-book-reader"></i> ${lastReadPage ? 'Kaldığın yerden oku' : 'Oku'}</a></div>` : ''}
-        ${isOwner ? `<div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
+        ${readPage ? `<div class="book-detail-read"><a href="/kitap/${escHtml(slug)}/sayfa/${escHtml(readPage.slug)}" data-link class="btn btn-primary btn-sm"><i class="fas fa-book-reader"></i> ${lastReadPage ? 'Kaldığın yerden oku' : 'Oku'}</a></div>` : ''}
+        ${isOwner ? `<div class="book-owner-tools"><span class="book-owner-tools-title">Kitabını yönet</span>
           <button class="btn btn-outline btn-sm" id="edit-book-btn"><i class="fas fa-edit"></i> Düzenle</button>
-          <button class="btn btn-primary btn-sm" id="add-page-btn"><i class="fas fa-plus"></i> Sayfa Ekle</button>
-          <button class="btn btn-outline btn-sm" id="add-chap-btn"><i class="fas fa-folder-plus"></i> Bölüm Ekle</button>
-          <button class="btn btn-outline btn-sm" id="add-intro-chapter-btn"><i class="fas fa-book-open"></i> Giriş bölümü ekle</button>
-          <button class="btn btn-danger btn-sm" id="del-book-btn"><i class="fas fa-trash"></i> Sil</button>
+          <button class="btn btn-outline btn-sm" id="add-page-btn"><i class="fas fa-plus"></i> Sayfa ekle</button>
+          <button class="btn btn-outline btn-sm" id="add-chap-btn"><i class="fas fa-folder-plus"></i> Bölüm ekle</button>
+          <button class="btn btn-outline btn-sm" id="add-intro-chapter-btn"><i class="fas fa-book-open"></i> Giriş ekle</button>
+          <button class="btn btn-outline btn-sm" id="del-book-btn"><i class="fas fa-trash"></i> Sil</button>
         </div>` : ''}
       </div>
     </div>
@@ -17824,8 +17889,6 @@ function renderRegister(app) {
     : '/';
   const inviteCode = String(new URLSearchParams(location.search).get('invite') || '').trim().toUpperCase();
   let selectedRegisterAvatar = null;
-  let quickRegistrationId = '';
-  let quickAvatarUrl = '';
   document.title = 'Kayıt Ol - ' + siteName;
   app.innerHTML = `<div class="auth-page">
     <div class="auth-card auth-card--enhanced auth-card--register card card-body">
@@ -17834,8 +17897,6 @@ function renderRegister(app) {
       <div class="auth-title">Kayıt Ol</div>
       <p class="auth-subtitle">CigCig'de kendi alanını oluştur.</p>
       ${inviteCode ? `<div class="register-invite-notice"><i class="fas fa-ticket"></i><span>Davet kodu <strong>${escHtml(inviteCode)}</strong> ile kayıt oluyorsun.</span></div>` : ''}
-      <button type="button" class="quick-register-button" id="reg-quick-btn" aria-label="Hızlıca doldur"><span class="quick-register-icon"><i class="fas fa-user-plus" aria-hidden="true"></i></span><strong>Hızlıca Doldur</strong></button>
-      <p class="quick-register-hint">Kullanıcı adı, takma ad, doğum tarihi ve profil fotoğrafı önerilir. Hızlı doldurma IP ve zaman bilgisiyle kaydedilir; şifren asla loglanmaz. KVKK onayı yine gereklidir.</p>
       <div class="register-profile-photo">
         <div class="register-avatar-preview" id="reg-avatar-preview" role="button" tabindex="0" aria-disabled="true" aria-label="Profil fotoğrafı önizlemesi"><i class="fas fa-user"></i></div>
         <div class="register-profile-copy">
@@ -17863,16 +17924,20 @@ function renderRegister(app) {
         <div class="form-hint">15 yaş altı kabul edilmez (¬‿¬) hııhıı</div>
         <div class="form-hint">Doğum tarihi bir daha değiştirilemez.</div>
       </div>
-      <div class="form-group">
-        <label>Hesap gizliliği</label>
-        <label class="checkbox-label"><input type="checkbox" id="reg-private" /> Hesabımı gizli yap</label>
-      </div>
-      <div class="register-consent">
-        <label class="register-consent-label" for="reg-kvkk">
-          <input type="checkbox" id="reg-kvkk" />
-          <span>KVKK aydınlatma metnini okudum ve kabul ediyorum.</span>
+      <div class="kayit-secenekler">
+        <label class="kayit-secenek" for="reg-private">
+          <span class="kayit-ikon"><i class="fas fa-lock" aria-hidden="true"></i></span>
+          <span class="kayit-metin"><b>Gizli hesap</b><small>Paylaşımlarını yalnızca onayladığın kişiler görür. Sonra değiştirebilirsin.</small></span>
+          <input type="checkbox" id="reg-private" role="switch" /><span class="kayit-anahtar" aria-hidden="true"></span>
         </label>
-        <button type="button" class="register-consent-read" id="kvkk-btn"><i class="fas fa-file-lines"></i> Metni oku</button>
+        <div class="kayit-secenek kayit-kvkk">
+          <label for="reg-kvkk">
+            <span class="kayit-ikon"><i class="fas fa-shield-halved" aria-hidden="true"></i></span>
+            <span class="kayit-metin"><b>KVKK onayı <em>Zorunlu</em></b><small>Aydınlatma metnini okudum ve kabul ediyorum.</small></span>
+            <input type="checkbox" id="reg-kvkk" /><span class="kayit-onay" aria-hidden="true"><i class="fas fa-check"></i></span>
+          </label>
+          <button type="button" id="kvkk-btn">Aydınlatma metnini oku <i class="fas fa-chevron-right" aria-hidden="true"></i></button>
+        </div>
       </div>
       <button class="btn btn-primary" style="width:100%;margin-top:4px" id="reg-btn">Kayıt Ol</button>
       <div id="reg-error" class="form-error mt-4" style="text-align:center"></div>
@@ -17887,7 +17952,6 @@ function renderRegister(app) {
     else { pw.type = 'password'; icon.className = 'fas fa-eye'; }
   });
 
-  const quickRegisterButton = $('#reg-quick-btn');
   const setRegisterAvatarPreview = content => {
     const preview = $('#reg-avatar-preview');
     preview.innerHTML = content;
@@ -17895,59 +17959,14 @@ function renderRegister(app) {
     preview.setAttribute('aria-disabled', String(!hasImage));
     preview.setAttribute('aria-label', hasImage ? 'Profil fotoğrafını büyüt' : 'Profil fotoğrafı önizlemesi');
   };
-  quickRegisterButton.addEventListener('click', async () => {
-    quickRegisterButton.disabled = true;
-    quickRegisterButton.classList.add('is-loading');
-    quickRegisterButton.classList.remove('is-ready');
-    quickRegisterButton.setAttribute('aria-busy', 'true');
-    $('#reg-error').textContent = '';
-    try {
-      const suggestion = await api('/auth/quick-registration', { method: 'POST', body: JSON.stringify({}) });
-      quickRegistrationId = suggestion.request_id;
-      quickAvatarUrl = suggestion.avatar_url;
-      $('#reg-username').value = suggestion.username;
-      $('#reg-nickname').value = suggestion.nickname;
-      $('#reg-birth-date').value = suggestion.birth_date;
-      $('#reg-private').checked = false;
-      selectedRegisterAvatar = null;
-      $('#reg-avatar').value = '';
-      setRegisterAvatarPreview(`<img src="${escHtml(quickAvatarUrl)}" alt="Otomatik seçilen kedi profil fotoğrafı" referrerpolicy="no-referrer" />`);
-      $('#reg-avatar-name').textContent = 'Otomatik seçilen kedi fotoğrafı';
-      $('#reg-quick-avatar-remove')?.remove();
-      const removeAvatarButton = document.createElement('button');
-      removeAvatarButton.type = 'button';
-      removeAvatarButton.id = 'reg-quick-avatar-remove';
-      removeAvatarButton.className = 'btn btn-ghost btn-sm quick-register-remove-avatar';
-      removeAvatarButton.textContent = 'Profil fotoğrafını kaldır';
-      removeAvatarButton.addEventListener('click', () => {
-        quickAvatarUrl = '';
-        setRegisterAvatarPreview('<i class="fas fa-user"></i>');
-        $('#reg-avatar-name').textContent = 'Profil fotoğrafı kaldırıldı';
-        removeAvatarButton.remove();
-      });
-      $('#reg-avatar-name').after(removeAvatarButton);
-      quickRegisterButton.classList.remove('is-loading');
-      quickRegisterButton.classList.add('is-ready');
-    } catch (error) {
-      $('#reg-error').textContent = error.message;
-    } finally {
-      quickRegisterButton.disabled = false;
-      quickRegisterButton.classList.remove('is-loading');
-      quickRegisterButton.removeAttribute('aria-busy');
-    }
-  });
-
   $('#reg-avatar').addEventListener('change', e => {
     const file = e.target.files[0];
     const name = $('#reg-avatar-name');
-    $('#reg-quick-avatar-remove')?.remove();
     if (!file) {
-      quickAvatarUrl = '';
       setRegisterAvatarPreview('<i class="fas fa-user"></i>');
       name.textContent = 'JPG, PNG, WEBP veya GIF · en fazla 5 MB';
       return;
     }
-    quickAvatarUrl = '';
     if (file.size > 5 * 1024 * 1024) {
       e.target.value = '';
       name.textContent = 'Fotoğraf 5 MB\'dan küçük olmalı';
@@ -18007,10 +18026,6 @@ function renderRegister(app) {
     try {
       const formData = new FormData();
       Object.entries({ username, nickname, password, kvkk_accepted, birth_date, is_private, invite_code: inviteCode }).forEach(([key, value]) => formData.append(key, value));
-      if (quickRegistrationId) {
-        formData.append('quick_registration_id', quickRegistrationId);
-        formData.append('quick_avatar_url', quickAvatarUrl);
-      }
       if (avatar) formData.append('avatar', avatar);
       const data = await api('/auth/register', { method: 'POST', body: formData });
       currentToken = data.token; currentUser = data.user;
@@ -18430,8 +18445,6 @@ async function init() {
     applyDefaultAvatarSize(ps.default_avatar_size);
     document.body.classList.toggle('beta-mode-enabled', ps.beta_mode_enabled !== '0');
     // Hızlı kayıt admin'den kapatıldıysa kayıt ekranındaki "Hızlıca Doldur" gizlenir.
-    window.quickRegisterEnabled = ps.quick_registration_enabled !== '0';
-    document.body.classList.toggle('quick-register-hidden', ps.quick_registration_enabled === '0');
     siteName = ps.site_name && ps.site_name.toLowerCase() !== 'demlik' ? ps.site_name : 'CigCig';
     loginRequiredEnabled = ps.first_visit_auth === '1';
     mobileHomeAuthRequired = ps.mobile_home_auth_required === '1';
@@ -26726,7 +26739,7 @@ function createYouTubeAudio(youtubeId) {
     _devral() {
       if (this._isActive()) return;
       const eski = shared.active;
-      if (eski) eski._birak();
+      if (eski) { if (!eski._paused) AraMuzik.devredildi(eski); eski._birak(); }
       shared.active = this;
       this._everStarted = false; this.ended = false;
     },
@@ -26885,7 +26898,7 @@ function createPreviewPlayer(dugme, sarkiAl) {
     async play() {
       if (!adres) throw new Error('Bu şarkının önizlemesi yok.');
       // Asil muzikle ust uste calmasin.
-      if (currentAudio && currentAudio !== medya && !currentAudio.paused) currentAudio.pause();
+      AraMuzik.kes(medya || {});
       if (!medya) {
         const m = medya = trackMediaAudio(createSongMedia(adres, sarkiAl?.() || { audio_url: adres }));
         m.addEventListener('timeupdate', () => { if (medya === m && istek) haber('timeupdate'); });
@@ -27937,8 +27950,11 @@ async function renderMusicDetail(app, slug) {
   // Baska bir sarki CALIYORKEN bu sayfaya girmek onu durdurmaz ve alttaki oynatici
   // bu sarkiya gecmez. Devralma yalnizca asagidaki takeOverPlayback() ile olur:
   // yani kullanici sayfadaki oynat tusuna bastiginda.
+  // Duraklatilmis olsa da ayni: yoksa alttaki oynatici eski sarkiyi gosterip
+  // yenisine bagli kaliyor, "devam et" calismiyordu.
   const otherTrackPlaying = !resumedAudio && currentAudio
-    && currentAudio !== detailAudioPlaceholder && !currentAudio.paused;
+    && currentAudio !== detailAudioPlaceholder
+    && (!currentAudio.paused || (document.getElementById('global-music-player')?.style.display || 'none') !== 'none');
   if (!resumedAudio && !otherTrackPlaying && currentAudio && currentAudio !== detailAudioPlaceholder) {
     stopMusicAdTracking(currentAudio);
     currentAudio.pause();
@@ -29749,9 +29765,10 @@ async function renderPhotos(app) {
 async function renderMediaExplore(app) {
   document.title = 'Keşfet – ' + siteName;
   app.innerHTML = `<div class="container page photos-page media-explore-page">
-    <header class="media-explore-hero">
-      <div class="media-explore-heading"><span class="media-explore-icon"><i class="fas fa-magnifying-glass"></i></span><div><h1>Keşfet</h1></div></div>
-      <label class="media-explore-search"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><input id="media-explore-search" type="search" placeholder="Başlık, açıklama, kullanıcı, tarih veya #etiket ara..." autocomplete="off" aria-label="Medya başlığı, açıklaması, kullanıcı, tarih veya hashtag ara" /></label>
+    <header class="kesfet-ust">
+      <h1 class="kesfet-gizli">Keşfet</h1>
+      <label class="kesfet-ara"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><input id="media-explore-search" type="search" enterkeyhint="search" placeholder="Keşfet'te ara" autocomplete="off" aria-label="Başlık, açıklama, kullanıcı, şarkı, tarih veya hashtag ara" /><button type="button" id="kesfet-temizle" aria-label="Aramayı temizle" hidden><i class="fas fa-xmark"></i></button></label>
+      <p class="kesfet-sonuc" id="kesfet-sonuc" role="status" hidden></p>
     </header>
     <div id="media-explore-feed" class="photos-feed" aria-live="polite"><div class="loading-center"><div class="spinner"></div></div></div>
   </div>`;
@@ -29992,8 +30009,15 @@ async function renderMediaExplore(app) {
         await loadNextMediaPage();
       }
     }
+    const temizle = document.getElementById('kesfet-temizle');
+    temizle.hidden = !search.value;
+    temizle.addEventListener('click', () => { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); });
+    search.addEventListener('keydown', event => { if (event.key === 'Enter') search.blur(); });
     search.addEventListener('input', async () => {
       const query = search.value.trim().toLocaleLowerCase('tr-TR');
+      temizle.hidden = !search.value;
+      if (query && !query.startsWith('#') && !mediaLoaded) sonucYaz('Aranıyor…');
+      else if (!query || query.startsWith('#')) sonucYaz('');
       const hashtagMatch = /^#([\p{L}\p{N}_]{1,80})$/u.exec(query);
       if (hashtagMatch) {
         clearTimeout(hashtagSearchTimeout);
@@ -30034,6 +30058,10 @@ async function renderMediaExplore(app) {
         .replace(/\s+/g, ' ')
         .trim();
     }
+    function sonucYaz(metin) {
+      const p = document.getElementById('kesfet-sonuc');
+      if (p) { p.textContent = metin; p.hidden = !metin; }
+    }
     function applyMediaExploreSearch(query) {
       const normalizedQuery = query.trim().toLocaleLowerCase('tr-TR');
       // Kelimelerin hepsi gecmeli ama sirali olmak zorunda degil:
@@ -30045,6 +30073,8 @@ async function renderMediaExplore(app) {
         result.hidden = kelimeler.length > 0 && !kelimeler.every(k => dizin.includes(k));
         if (!result.hidden) visibleCount++;
       });
+      feed.classList.toggle('is-araniyor', kelimeler.length > 0);
+      sonucYaz(kelimeler.length && visibleCount ? `${visibleCount} sonuç` : '');
       feed.querySelector('.media-explore-empty')?.remove();
       if (normalizedQuery && visibleCount === 0 && mediaItems.length) {
         feed.insertAdjacentHTML('beforeend', '<div class="empty-state media-explore-empty"><i class="fas fa-magnifying-glass"></i><p>Bu aramayla eşleşen medya bulunamadı.</p></div>');
@@ -31010,7 +31040,7 @@ function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed, 
       button.title = soundEnabled ? 'Fotoğrafların sesini kapat' : 'Fotoğrafların sesini aç';
       button.setAttribute('aria-label', button.title);
       const icon = button.querySelector('i');
-      if (icon) icon.className = `fas ${soundEnabled ? 'fa-volume-high' : 'fa-volume-off'}`;
+      if (icon) icon.className = `fas ${soundEnabled && (activePhotoAudio || !currentAudio || currentAudio.paused) ? 'fa-volume-high' : 'fa-volume-off'}`;
     });
   };
   const stop=()=>{
@@ -31022,10 +31052,13 @@ function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed, 
   const play=async (card, toggle = false)=>{
     const songButton=card.querySelector('.photo-song');
     if (!songButton) { stop(); return; }
+    // Muzik dinlenirken akista gezinmek onu bolmesin; foto sesi o sirada
+    // yalnizca dugmeye basilirsa calar.
+    const muzikVar = Boolean(currentAudio && !currentAudio.paused);
     if (toggle) {
-      soundEnabled = !soundEnabled;
+      soundEnabled = muzikVar && soundEnabled && !activePhotoAudio ? true : !soundEnabled;
       setPhotoSoundEnabled(soundEnabled);
-    }
+    } else if (muzikVar) { stop(); return; }
     try {
       if (!(await refreshPhotoSongAvailability(songButton))) {
         if (activePhotoAudio?._photoId === card.dataset.photoId) stop();
@@ -31037,6 +31070,7 @@ function setupPhotoAudio(feed, { disableAutoplay = false, observerScope = feed, 
       return;
     }
     if (visibleCard !== card) return;
+    if (!soundEnabled) { stop(); return; } // sessizken bosuna yukleme
     if (activePhotoAudio?._photoId===card.dataset.photoId) {
       activePhotoAudio.muted = !soundEnabled;
       if (soundEnabled) activePhotoAudio.play().catch(() => {});
@@ -31910,7 +31944,7 @@ async function renderPlaylistLibrary(app) {
     <div class="page-header pl-browse-header">
       <h1 class="pl-browse-title"><i class="fas fa-bookmark" aria-hidden="true"></i> Kütüphanem</h1>
       <div class="pl-library-actions">
-        <a href="/playlistlerim" data-link class="btn btn-ghost pl-browse-back"><i class="fas fa-compact-disc" aria-hidden="true"></i><span>Tüm playlistler</span></a>
+        <a href="/playlistlerim" data-link class="btn btn-outline pl-browse-back"><i class="fas fa-compact-disc" aria-hidden="true"></i><span>Tüm playlistler</span></a>
         <button class="btn btn-primary" id="pl-create-btn"><i class="fas fa-plus"></i><span>Oluştur</span></button>
       </div>
     </div>
@@ -32200,7 +32234,7 @@ async function renderPlaylistDetail(app, plId) {
           <div class="pl-detail-kicker"><span>PLAYLIST</span><span class="pl-detail-dot"></span><span>${playlist.is_public ? 'HERKESE AÇIK' : 'GİZLİ'}</span></div>
           <h1>${escHtml(playlist.name)}</h1>
           ${descriptionPreviewHTML(playlist.description, 'pl-detail-description', 180)}
-          <div class="pl-detail-meta"><span><i class="fas fa-music"></i> ${songs.length} şarkı</span>${durationLabel ? `<span${durationPartial ? ' title="Bazı şarkıların süresi henüz bilinmiyor; dinlendikçe tamamlanır."' : ''}><i class="fas fa-clock"></i> ${durationLabel}${durationPartial ? '+' : ''}</span>` : ''}<span><i class="fas fa-${playlist.is_public ? 'globe' : 'lock'}"></i> ${playlist.is_public ? 'Herkese açık' : 'Gizli'}</span>${playlist.owner_username ? `<span><i class="fas fa-user"></i> <a href="${profileRoute(playlist.owner_username)}" data-link class="pl-owner-link">@${escHtml(playlist.owner_username)}</a></span>` : ''}</div>
+          <div class="pl-detail-meta"><span><i class="fas fa-music"></i> ${songs.length} şarkı</span>${durationLabel ? `<span${durationPartial ? ' title="Bazı şarkıların süresi henüz bilinmiyor; dinlendikçe tamamlanır."' : ''}><i class="fas fa-clock"></i> ${durationLabel}${durationPartial ? '+' : ''}</span>` : ''}${playlist.owner_username ? `<span class="pl-meta-sahip"><i class="fas fa-user"></i> <a href="${profileRoute(playlist.owner_username)}" data-link class="pl-owner-link">@${escHtml(playlist.owner_username)}</a></span>` : ''}</div>
           ${playlist.created_at ? `<div class="pl-detail-created">Oluşturuldu: ${escHtml(formatDateTimeShort(playlist.created_at))}</div>` : ''}
           ${playlist.is_public ? `<div class="pl-detail-stats" id="pl-detail-stats">${playlistStatsHTML(stats)}</div>` : ''}
           ${playlist.is_owner && playlist.is_public && songs.length <= 3
@@ -32213,12 +32247,12 @@ async function renderPlaylistDetail(app, plId) {
           ${songs.length ? `
             <button class="btn btn-primary btn-sm" id="pl-play-seq" title="Sırayla çal"><i class="fas fa-play"></i> Çal</button>
             <button class="btn btn-outline btn-sm" id="pl-play-shuf" title="Playlisti bir kez karıştırıp çal"><i class="fas fa-random"></i> Karıştır</button>
-            ${currentUser ? '<button class="btn btn-outline btn-sm" id="pl-listen-together" title="Playlisti ortak dinleyiş olarak başlat"><i class="fas fa-tower-broadcast"></i> Ortak başlat</button>' : ''}` : ''}
-          ${canManagePlaylist() ? `<button class="btn btn-outline btn-sm" id="pl-add-songs-btn"><i class="fas fa-plus"></i> Şarkı Ekle</button>` : ''}
-          ${canManagePlaylist() ? `<button class="btn btn-ghost btn-sm" id="pl-edit-btn" title="Düzenle"><i class="fas fa-edit"></i></button>` : ''}
+            ${currentUser ? '<button class="btn btn-outline btn-sm" id="pl-listen-together" title="Playlisti ortak dinleyiş olarak başlat"><i class="fas fa-tower-broadcast"></i> <span>Ortak<em> başlat</em></span></button>' : ''}` : ''}
+          ${canManagePlaylist() ? `<button class="btn btn-outline btn-sm" id="pl-add-songs-btn"><i class="fas fa-plus"></i> <span>Şarkı ekle</span></button>` : ''}
+          ${canManagePlaylist() ? `<button class="btn btn-ghost btn-sm" id="pl-edit-btn" title="Düzenle" aria-label="Düzenle"><i class="fas fa-pen"></i> <span class="pl-yalniz-tel">Düzenle</span></button>` : ''}
           ${!playlist.is_owner && playlist.is_public ? `<button class="btn btn-primary btn-sm" id="pl-save-btn" title="Kendi playlistlerine ekle"><i class="fas fa-bookmark"></i> Kütüphaneme ekle</button>` : ''}
         </div>
-        <button class="pl-copy-link" id="pl-copy-link" title="Playlist linkini kopyala"><i class="fas fa-link"></i> Linki kopyala</button>
+        <button class="pl-copy-link" id="pl-copy-link" title="Playlist linkini kopyala"><i class="fas fa-link"></i> <span><em>Linki kopyala</em><b>Link</b></span></button>
       </div>
 
       ${songs.length ? `

@@ -211,7 +211,10 @@
 
   function startSong(story) {
     if (!story.song_audio_url || !g('trackMediaAudio')) return;
-    const audio = trackMediaAudio(new Audio(story.song_audio_url));
+    // YouTube sarkisini duz <audio> calamaz; dogru oynaticiyi sec.
+    const audio = trackMediaAudio(g('createSongMedia')
+      ? createSongMedia(story.song_audio_url, { audio_url: story.song_audio_url, youtube_id: story.song_youtube_id })
+      : new Audio(story.song_audio_url));
     audio.preload = 'auto';
     audio.muted = state.muted;
     state.audio = audio;

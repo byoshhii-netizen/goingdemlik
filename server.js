@@ -26,6 +26,7 @@ const { bilgiBul: muzikBilgiBul } = require('./music-knowledge');
 const { registerMusicService } = require('./music-service');
 const { registerMusicAds } = require('./music-ads');
 const { registerMusicLive } = require('./music-live');
+const fotoBenzerlik = require('./photo-similarity');
 
 const webPushPublicKey = String(process.env.WEB_PUSH_PUBLIC_KEY || '').trim();
 const webPushPrivateKey = String(process.env.WEB_PUSH_PRIVATE_KEY || '').trim();
@@ -341,7 +342,7 @@ function closeFriendsVisibilitySql(contentAlias, viewerIdParam) {
 app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 const appAssetHash = crypto.createHash('sha256');
-for (const file of ['server.js', 'public/index.html', 'public/admin.html', 'public/app.js', 'public/admin.js', 'public/admin-pro.css', 'public/style.css', 'public/cigcig-pro.css', 'public/voice-notes.js', 'public/calls.js', 'public/stories.js', 'public/dialogs.js', 'public/dialogs.css', 'public/theme.js', 'public/homepage-sections.js', 'public/cigcig-upgrade.css', 'public/admin-muzik.js', 'public/admin-muzik.css', 'music-live.js', 'music-engine.js', 'music-service.js', 'music-ads.js']) {
+for (const file of ['server.js', 'public/index.html', 'public/admin.html', 'public/app.js', 'public/admin.js', 'public/admin-pro.css', 'public/style.css', 'public/cigcig-pro.css', 'public/voice-notes.js', 'public/calls.js', 'public/stories.js', 'public/dialogs.js', 'public/dialogs.css', 'public/theme.js', 'public/homepage-sections.js', 'public/cigcig-upgrade.css', 'public/admin-muzik.js', 'public/admin-muzik.css', 'music-live.js', 'music-engine.js', 'music-service.js', 'music-ads.js', 'photo-similarity.js']) {
   appAssetHash.update(fs.readFileSync(path.join(__dirname, file)));
 }
 const APP_ASSET_VERSION = appAssetHash.digest('hex').slice(0, 16);
@@ -2933,13 +2934,11 @@ function quickRegisterUsernamePart(value) {
     .replace(/[^a-z0-9]/g, '');
 }
 
+const QUICK_REGISTRATION_REMOVED = true;
 async function createQuickRegistrationSuggestion(req, res) {
+  // Hizli doldurma kaldirildi; eski kayit loglari adminde durur.
+  if (QUICK_REGISTRATION_REMOVED) return res.status(410).json({ error: 'Hızlı doldurma kaldırıldı.' });
   try {
-    // Admin "Hızlı kayıt" anahtarını kapattıysa bu özellik tamamen gizlidir.
-    const { rows: qrRows } = await query("SELECT value FROM settings WHERE key='quick_registration_enabled'");
-    if (qrRows.length && qrRows[0].value === '0') {
-      return res.status(403).json({ error: 'Hızlı kayıt şu anda kapalı.', code: 'QUICK_REGISTRATION_DISABLED' });
-    }
     const firstImageResponse = await fetch(`https://cataas.com/cat?json=true&request=${randomUUID()}`, {
       signal: AbortSignal.timeout(7000),
       headers: { Accept: 'application/json' }
@@ -8846,12 +8845,41 @@ app.post('/api/photos', authMiddleware, uploadLimiter, upload.fields([{ name: 'i
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Eski fotografi okur; yalnizca kendi depolarimizdan (disari rastgele istek yok).
+async function eskiFotografiOku(adres) {
+  if (/^\/uploads\//.test(adres)) return fs.promises.readFile(path.join(UPLOAD_DIR, path.basename(adres.split('?')[0])));
+  const u = new URL(adres);
+  if (u.protocol !== 'https:' || !['res.cloudinary.com', MEDIA_CDN_HOST].filter(Boolean).includes(u.hostname)) return null;
+  const yanit = await fetch(u, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+  if (!yanit.ok) throw new Error('HTTP ' + yanit.status);
+  return Buffer.from(await yanit.arrayBuffer());
+}
+async function yeniFotografBenziyorMu(eskiAdres, dosya) {
+  if (!fotoBenzerlik.hazir() || !eskiAdres) return true;
+  try {
+    const eski = await eskiFotografiOku(String(eskiAdres));
+    if (!eski) return true;
+    return (await fotoBenzerlik.ayniFotografMi(eski, dosya.path || dosya.buffer)).ayni;
+  } catch (error) {
+    // Teknik aksaklikta duzenlemeyi engelleme.
+    console.warn('[foto-benzerlik] karsilastirilamadi:', error.message);
+    return true;
+  }
+}
+
 app.put('/api/photos/:id', authMiddleware, upload.single('image'), async (req, res) => {
   await ensurePhotoInteractionSchema();
-  const { url, title, caption, location, song_id, song_start_seconds, show_likes, allow_comments, allow_shares } = req.body;
-  const { rows } = await query('SELECT user_id,image_urls FROM photos WHERE id=$1', [req.params.id]);
+  const { title, caption, location, song_id, song_start_seconds, show_likes, allow_comments, allow_shares } = req.body;
+  const { rows } = await query('SELECT user_id,url,image_urls FROM photos WHERE id=$1', [req.params.id]);
   if (!rows.length) return res.status(404).json({ error: 'Fotoğraf bulunamadı' });
   if (rows[0].user_id !== req.user.id) return res.status(403).json({ error: 'Bu fotoğrafı düzenleme yetkiniz yok' });
+  // Adres istekten degil kayittan alinir: yoksa asagidaki benzerlik kontrolu
+  // dosya yerine baska bir adres gonderilerek atlatilabilirdi.
+  const url = rows[0].url;
+  if (req.file && !(await yeniFotografBenziyorMu(url, req.file))) {
+    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+    return res.status(422).json({ error: 'Bu fotoğraf eskisine benzemiyor. Yalnızca aynı fotoğrafın düzenlenmiş hâlini koyabilirsin; başka bir fotoğraf için yeni paylaşım yap.', code: 'PHOTO_NOT_SIMILAR' });
+  }
   const nextUrl = req.file ? await handleUpload(req.file) : url;
   if (!nextUrl || typeof nextUrl !== 'string') return res.status(400).json({ error: 'Fotoğraf URL gerekli' });
   let imageUrls = Array.isArray(rows[0].image_urls) ? rows[0].image_urls : [];
@@ -15960,6 +15988,10 @@ app.get('/panel', (req, res) => res.status(404).end());
 
 function injectCrawlableBody(html, bodyHtml) {
   if (!bodyHtml) return html;
+  // Bu govde arama motorlari ve JS'siz ziyaretciler icindir. JS acikken
+  // index.html'deki kural onu gizler ve yerine yukleme iskeleti gorunur;
+  // yoksa sayfa acilirken bir an sade/bozuk bir liste goze carpiyordu.
+  bodyHtml = `<div class="app-startup-state" aria-hidden="true"><span class="app-startup-skeleton"></span></div><div class="seo-kabuk">${bodyHtml}</div>`;
   // index.html'de #app içinde yükleme iskeleti var; Google'ın göreceği içerik onun yerine konur.
   // Uygulama JS'i yüklendiğinde #app içeriğini kendi arayüzüyle değiştirir.
   const marked = html.replace(/<!-- APP_CONTENT_START -->[\s\S]*?<!-- APP_CONTENT_END -->/,

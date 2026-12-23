@@ -6060,3 +6060,163 @@ img.av-foto { aspect-ratio: 1 / 1 !important; object-fit: cover !important; obje
 /* Kirpma penceresi, profil fotograflari ekraninin ustunde acilir. */
 .modal-overlay:has(.avatar-cropper) { z-index: 11500; }
 .avatar-crop-tools input { min-height: 32px; }
+
+/* ===================================================================
+   23 ARALIK — profil yer tutucu, kesfet, siir, konu, kitap, playlist, kayit
+   =================================================================== */
+/* Fotografi olmayan: varsayilan resim her listede gorunsun. Bazi listelerin
+   "background:" kisayolu resmi siliyordu. */
+html.has-default-avatar .avatar-placeholder,
+html.has-default-avatar .profile-avatar-placeholder,
+html.has-default-avatar .vmb-member-avatar-fallback,
+html.has-default-avatar .poem-forward-row-ph,
+html.has-default-avatar .comment-mention-ph,
+html.has-default-avatar .settings-avatar-placeholder,
+html.has-default-avatar .profile-note-liker-avatar.is-placeholder,
+html.has-default-avatar .dm-note-liker-avatar.is-placeholder,
+html.has-default-avatar .story-hidden-avatar,
+html.has-default-avatar .photo-likes-avatar {
+  background-image: var(--default-avatar-image) !important;
+  background-position: center !important; background-size: cover !important; background-repeat: no-repeat !important;
+}
+html.has-default-avatar :is(.vmb-member-avatar-fallback, .poem-forward-row-ph, .comment-mention-ph, .settings-avatar-placeholder, .profile-note-liker-avatar.is-placeholder, .dm-note-liker-avatar.is-placeholder, .story-hidden-avatar, .photo-likes-avatar) > i { visibility: hidden; }
+
+/* --- Siir: secim yok --- */
+.poem-detail-content, .poem-detail-title, .poem-card, .poem-detail-content *, .poem-card * { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none; }
+
+/* --- Kesfet --- */
+.media-explore-page #media-explore-feed .media-explore-batch > .media-explore-result[hidden],
+.media-explore-page #media-explore-feed .media-explore-result[hidden] { display: none !important; }
+.media-explore-page #media-explore-feed.is-araniyor .media-explore-batch > .media-explore-result:nth-of-type(n) { grid-column: auto; grid-row: auto; }
+.kesfet-gizli { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.kesfet-ust { margin: 0 0 14px; }
+.kesfet-ara { display: flex; align-items: center; gap: 12px; height: 46px; padding: 0 8px 0 16px; border-radius: 12px; background: var(--bg-card2); color: var(--text-muted); cursor: text; }
+.kesfet-ara > i { font-size: 15px; }
+.kesfet-ara:focus-within { box-shadow: 0 0 0 1px var(--border-hover); }
+.kesfet-ara input, .kesfet-ara input:focus { flex: 1; min-width: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0 !important; outline: 0; background: transparent !important; box-shadow: none !important; color: var(--text-primary); font-size: 16px; }
+.kesfet-ara input::-webkit-search-cancel-button { display: none; }
+.kesfet-ara button { display: grid; place-items: center; width: 32px; height: 32px; flex: 0 0 32px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-secondary); }
+.kesfet-ara button[hidden], .kesfet-sonuc[hidden] { display: none; }
+.kesfet-sonuc { margin: 10px 2px 0; color: var(--text-muted); font-size: 13px; }
+@media (max-width: 768px) { .kesfet-ust { margin: 12px 12px; } }
+
+/* --- Konu ve siir basligi: ustte yazan kisi, bilgiler yazinin altinda --- */
+.forum-detail .forum-detail-header, .poem-detail .poem-detail-header { padding: 0; margin: 0; border: 0; overflow: visible; }
+.yazi-ust { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.yazi-yuz { flex: 0 0 44px; }
+.yazi-yuz > * { width: 44px !important; height: 44px !important; flex: 0 0 44px !important; }
+.yazi-kim { flex: 1; min-width: 0; font-size: 15px; font-weight: 700; line-height: 1.3; }
+.yazi-kim > a { color: inherit; }
+.yazi-araclar { display: flex; gap: 6px; }
+.yazi-araclar button { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: transparent; color: var(--text-secondary); font-size: 13px; }
+.yazi-araclar button:hover { background: var(--bg-card2); color: var(--text-primary); }
+.yazi-araclar .is-sil:hover { color: #f87171; }
+.forum-detail .forum-detail-title, .poem-detail .poem-detail-title { margin: 0 0 12px; }
+.yazi-bilgi { display: flex; flex-wrap: wrap; align-items: center; margin: 18px 0 0; padding: 0 0 14px; color: var(--text-muted); font-size: 13px; }
+.yazi-bilgi > span + span::before { content: "·"; margin: 0 8px; }
+.yazi-bilgi b { color: var(--text-primary); font-weight: 700; }
+.yazi-bilgi i { font-size: 11px; }
+@media (max-width: 768px) {
+  .forum-detail .forum-detail-title, .poem-detail .poem-detail-title { font-size: 22px !important; line-height: 1.25; letter-spacing: -.02em; }
+  .forum-detail .forum-detail-content { font-size: 16px; line-height: 1.6; }
+  .comments-section .comment-form { align-items: flex-start !important; padding: 12px 0 !important; }
+  .comments-section .comment-form > .comment-avatar { margin-top: 4px; }
+  .comments-section .comment-compose-footer { align-items: center; }
+  .comments-section .comment-compose-footer #comment-submit { display: grid; place-items: center; width: 40px; min-width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 50%; }
+  .comments-section .comment-compose-footer .comment-gif-btn { height: 36px; min-height: 36px; margin: 0; align-self: center; }
+}
+
+/* --- Kitap --- */
+.book-detail-author { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 15px; }
+.book-detail-author i { font-size: 12px; color: var(--text-muted); }
+.book-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.book-owner-tools { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 16px; border-top: 1px solid var(--border); }
+.book-owner-tools-title { flex: 1 0 100%; color: var(--text-muted); font-size: 12.5px; font-weight: 600; }
+.book-owner-tools #del-book-btn { color: #f87171; border-color: rgba(248,113,113,.35); }
+@media (max-width: 768px) {
+  .book-detail-header { display: grid !important; grid-template-columns: 104px minmax(0, 1fr); gap: 0 16px; align-items: start; margin-bottom: 24px; }
+  .book-detail-cover { grid-column: 1; grid-row: 1 / span 4; width: 104px !important; max-width: 104px !important; margin: 0 !important; border-radius: 10px; }
+  .book-detail-info { display: contents !important; }
+  .book-detail-info > * { grid-column: 1 / -1; min-width: 0; }
+  .book-detail-info > .book-detail-title, .book-detail-info > .book-detail-author, .book-detail-info > .book-detail-meta { grid-column: 2; }
+  .book-detail-info > .book-detail-title { margin: 0 0 6px; font-size: 20px !important; line-height: 1.25; }
+  .book-detail-info > .book-detail-author { margin-bottom: 8px; font-size: 14px; }
+  .book-detail-info > .book-detail-meta { flex-direction: column; align-items: flex-start; gap: 4px; margin: 0; font-size: 12.5px; color: var(--text-muted); }
+  .book-detail-info > .book-preface { margin-top: 16px; padding: 14px; overflow-wrap: anywhere; }
+  .book-detail-info > .book-detail-read { margin-top: 16px; }
+  .book-detail-read .btn { display: flex; justify-content: center; width: 100%; min-height: 46px; font-size: 15px; }
+  .book-detail-info > .book-detail-actions { margin-top: 12px; }
+  .book-detail-actions > .btn { flex: 1 1 0; justify-content: center; min-height: 42px; }
+  .book-detail-info > .book-owner-tools { display: grid; grid-template-columns: 1fr 1fr; margin-top: 18px; }
+  .book-owner-tools-title { grid-column: 1 / -1; }
+  .book-owner-tools > .btn { justify-content: center; min-height: 42px; margin: 0; }
+  .book-owner-tools > .btn:last-child:nth-child(even) { grid-column: 1 / -1; }
+}
+
+/* --- Playlist sayfasi --- */
+.pl-detail-toolbar em, .pl-detail-toolbar b { font-style: normal; font-weight: inherit; }
+.pl-copy-link b, .pl-yalniz-tel { display: none; }
+@media (max-width: 768px) {
+  .playlist-detail-page .pl-detail-hero { align-items: center; gap: 16px; padding: 0 !important; border: 0; background: none !important; box-shadow: none; }
+  .playlist-detail-page .pl-detail-cover { width: 116px; height: 116px; flex: 0 0 116px; border-radius: 10px; }
+  .playlist-detail-page .pl-detail-kicker { font-size: 10px; }
+  .playlist-detail-page .pl-detail-copy h1 { margin: 4px 0 6px; font-size: 23px; line-height: 1.15; }
+  .playlist-detail-page .pl-detail-copy p { margin-bottom: 6px; font-size: 13px; }
+  .playlist-detail-page .pl-detail-meta { gap: 2px 12px; }
+  .playlist-detail-page .pl-meta-sahip { flex: 1 0 100%; }
+  .playlist-detail-page .pl-detail-created { margin-top: 4px; font-size: 11.5px; }
+  .playlist-detail-page .pl-detail-stats { gap: 4px 12px; margin-top: 6px; }
+  .playlist-detail-page .pl-stat, .playlist-detail-page .pl-stat.is-live { min-height: 0; padding: 0; border: 0; background: none; font-size: 11.5px; }
+  .playlist-detail-page .pl-detail-toolbar { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 8px; margin: 18px 0 14px; }
+  .playlist-detail-page .pl-detail-actions { display: contents; }
+  .playlist-detail-page .pl-detail-toolbar > .pl-copy-link, .playlist-detail-page .pl-detail-actions > .btn { grid-column: span 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: auto; min-width: 0; min-height: 58px; margin: 0; padding: 6px 2px; border: 0; border-radius: 12px; background: transparent; box-shadow: none; color: var(--text-secondary); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .playlist-detail-page .pl-detail-toolbar > .pl-copy-link i, .playlist-detail-page .pl-detail-actions > .btn i { font-size: 17px; margin: 0; color: var(--text-primary); }
+  .playlist-detail-page .pl-detail-toolbar em { display: none; }
+  .playlist-detail-page .pl-copy-link b, .playlist-detail-page .pl-yalniz-tel { display: inline; }
+  .playlist-detail-page .pl-detail-actions > #pl-play-seq, .playlist-detail-page .pl-detail-actions > #pl-play-shuf { grid-column: span 6; flex-direction: row; gap: 9px; min-height: 48px; border-radius: 999px; font-size: 15px; }
+  .playlist-detail-page .pl-detail-actions > #pl-play-seq { background: var(--accent-red2); color: var(--accent-contrast, #111); }
+  .playlist-detail-page .pl-detail-actions > #pl-play-seq i { color: inherit; font-size: 14px; }
+  .playlist-detail-page .pl-detail-actions > #pl-play-shuf { background: var(--bg-card2); color: var(--text-primary); }
+  .playlist-detail-page .pl-detail-actions > #pl-play-shuf i { font-size: 14px; }
+  .playlist-detail-page .pl-detail-actions > #pl-save-btn { grid-column: span 6; }
+}
+
+@media (max-width: 768px) { .playlist-detail-page .pl-detail-actions > #pl-listen-together { width: auto; height: auto; min-height: 58px; } }
+
+/* --- Kutuphanem ustu --- */
+@media (max-width: 768px) {
+  .pl-library-page .pl-browse-header { display: flex !important; flex-flow: row nowrap !important; align-items: center !important; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  .pl-library-page .pl-browse-title { flex: 1 1 auto; width: auto; min-width: 0; margin: 0; white-space: nowrap; }
+  .pl-library-page .pl-library-actions { display: flex; flex: 0 0 auto; width: auto; gap: 8px; margin: 0; }
+  .pl-library-page .pl-library-actions > .btn { display: grid; place-items: center; width: 44px; min-width: 44px; height: 44px; min-height: 44px; flex: 0 0 44px; padding: 0; border-radius: 50%; }
+  .pl-library-page .pl-library-actions > .btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pl-library-page .pl-library-actions > .btn i { margin: 0; font-size: 16px; }
+}
+
+/* --- Kayit secenekleri --- */
+.auth-page #reg-btn { justify-content: center; text-align: center; }
+.kayit-secenekler { display: grid; gap: 10px; margin: 6px 0 20px; text-align: left; }
+.auth-page .kayit-secenek, .auth-page .kayit-kvkk > label { display: flex; align-items: center; gap: 14px; margin: 0; cursor: pointer; letter-spacing: 0; }
+.auth-page .kayit-secenek { padding: 16px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-card2); transition: border-color .15s; }
+.auth-page .kayit-secenek:has(input:checked) { border-color: rgba(var(--accent-rgb), .55); }
+.auth-page .kayit-secenek:has(input:focus-visible) { outline: 2px solid var(--accent-red2); outline-offset: 2px; }
+.auth-page .kayit-kvkk { display: block; padding: 0; cursor: default; }
+.auth-page .kayit-kvkk > label { padding: 16px; }
+.kayit-ikon { display: grid; place-items: center; width: 42px; height: 42px; flex: 0 0 42px; border-radius: 12px; background: rgba(127,127,127,.16); color: var(--text-primary); font-size: 16px; }
+.kayit-metin { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.kayit-metin b { color: var(--text-primary); font-size: 15px; font-weight: 700; }
+.kayit-metin em { margin-left: 6px; color: var(--text-muted); font-size: 12px; font-style: normal; font-weight: 500; }
+.kayit-metin small { color: var(--text-secondary); font-size: 13px; font-weight: 400; line-height: 1.45; }
+.auth-page .kayit-secenek input[type="checkbox"] { position: absolute; width: 1px !important; height: 1px !important; min-height: 0 !important; margin: 0; padding: 0; opacity: 0; }
+.kayit-anahtar { position: relative; width: 50px; height: 30px; flex: 0 0 50px; border-radius: 999px; background: rgba(127,127,127,.38); transition: background .18s; }
+.kayit-anahtar::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .18s, background .18s; }
+input:checked + .kayit-anahtar { background: var(--accent-red2); }
+input:checked + .kayit-anahtar::after { transform: translateX(20px); background: var(--accent-contrast, #111); }
+.kayit-onay { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 30px; border: 2px solid rgba(127,127,127,.6); border-radius: 9px; color: transparent; font-size: 14px; transition: background .15s, border-color .15s; }
+input:checked + .kayit-onay { border-color: var(--accent-red2); background: var(--accent-red2); color: var(--accent-contrast, #111); }
+.kayit-kvkk > button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 46px; padding: 0 16px; border: 0; border-top: 1px solid var(--border); background: transparent; color: var(--text-secondary); font-size: 13.5px; font-weight: 600; }
+.kayit-kvkk > button:hover { color: var(--text-primary); }
+.kayit-kvkk > button i { font-size: 11px; }
+/* Acik tema */
+html[data-theme="light"] .auth-page input[type="date"] { background: #eef0f3 !important; color: #111318 !important; border-color: var(--border) !important; color-scheme: light; }
+html[data-theme="light"] .kesfet-ara, html[data-theme="light"] .playlist-detail-page .pl-detail-actions > #pl-play-shuf { box-shadow: inset 0 0 0 1px var(--border); }
