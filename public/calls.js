@@ -17,7 +17,7 @@
     return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
   };
   const avatarHTML = (user, cls = '') => user?.avatar
-    ? `<img class="cgc-avatar ${cls}" src="${esc(user.avatar)}" alt="" draggable="false" />`
+    ? `<img class="av-foto cgc-avatar ${cls}" src="${esc(user.avatar)}" alt="" draggable="false" />`
     : `<span class="cgc-avatar cgc-avatar-ph ${cls}">${esc(String(user?.nickname || user?.username || '?').charAt(0).toLocaleUpperCase('tr-TR'))}</span>`;
   const nameOf = user => user?.nickname || user?.username || 'Kullanıcı';
 

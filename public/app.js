@@ -683,7 +683,7 @@ function showRealtimeAlert(kind, detail) {
     ? detail.preview || 'Yeni mesaj'
     : detail.body || detail.content || '';
   const avatarHTML = isMessage && detail.avatar && Number(detail.avatarRemoved) !== 1
-    ? `<img class="realtime-alert-avatar" src="${escHtml(detail.avatar)}" alt="" />`
+    ? `<img class="av-foto realtime-alert-avatar" src="${escHtml(detail.avatar)}" alt="" />`
     : `<span class="realtime-alert-icon${isMessage ? '' : ' is-notification'}" aria-hidden="true"><i class="fas ${isMessage ? 'fa-user' : 'fa-bell'}"></i>${isMessage ? '' : '<i class="realtime-alert-unread-dot"></i>'}</span>`;
   const alert = document.createElement('button');
   alert.type = 'button';
@@ -1177,40 +1177,72 @@ function mediaFilterChoicesMarkup(previewUrl, selected = 'none', hasMedia = Bool
   </button>`).join('');
 }
 
-function openAvatarCrop(file, onApply) {
+// Kaydedilen kare, ekranda dairenin icinde gorulenin AYNISIDIR.
+//  - Surukleme ekran pikseliyle degil tuval pikseliyle olculur (telefonda tuval
+//    kuculdugu icin parmak ile fotograf farkli mesafe gidiyordu).
+//  - Fotograf cerceveden cikamaz; kenarda siyah bosluk kalmaz.
+//  - Cikti, kaynagin izin verdigi kadar buyuk (en cok 1024): buyutunce bozulmaz.
+function openAvatarCrop(file, onApply, onCancel) {
   if (!file || !file.type.startsWith('image/')) return;
   const url = URL.createObjectURL(file);
   showModal('Profil Fotoğrafını Kırp', `<div class="avatar-cropper">
     <div class="avatar-crop-stage"><canvas id="avatar-crop-canvas" width="420" height="420"></canvas><div class="avatar-crop-mask"></div></div>
-    <div class="avatar-crop-tools"><i class="fas fa-camera"></i><input id="avatar-crop-zoom" type="range" min="1" max="3" step="0.01" value="1" /></div>
-    <div class="avatar-crop-actions"><button class="btn btn-outline" id="avatar-crop-cancel">Vazgeç</button><button class="btn btn-primary" id="avatar-crop-apply"><i class="fas fa-check"></i> Uygula</button></div>
+    <div class="avatar-crop-tools"><i class="fas fa-magnifying-glass-plus"></i><input id="avatar-crop-zoom" type="range" min="1" max="4" step="0.01" value="1" aria-label="Yakınlaştır" /></div>
+    <div class="avatar-crop-actions"><button class="btn btn-outline" id="avatar-crop-cancel">Vazgeç</button><button class="btn btn-primary" id="avatar-crop-apply" disabled><i class="fas fa-check"></i> Uygula</button></div>
   </div>`);
-  const canvas = $('#avatar-crop-canvas');
-  const context = canvas.getContext('2d');
+  const canvas = $('#avatar-crop-canvas'), zoom = $('#avatar-crop-zoom'), apply = $('#avatar-crop-apply');
   const image = new Image();
-  let scale = 1, offsetX = 0, offsetY = 0, dragging = false, startX = 0, startY = 0;
-  const draw = () => {
-    if (!image.naturalWidth) return;
-    const base = Math.max(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
-    const width = image.naturalWidth * base * scale;
-    const height = image.naturalHeight * base * scale;
-    const x = (canvas.width - width) / 2 + offsetX;
-    const y = (canvas.height - height) / 2 + offsetY;
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, x, y, width, height);
+  const parmaklar = new Map();
+  let scale = 1, offsetX = 0, offsetY = 0, ilkAra = 0, ilkOlcek = 1; // offset: tuval pikseli (420)
+  const taban = () => canvas.width / Math.min(image.naturalWidth, image.naturalHeight);
+  const sinirla = () => {
+    const enX = Math.max(0, (image.naturalWidth * taban() * scale - canvas.width) / 2);
+    const enY = Math.max(0, (image.naturalHeight * taban() * scale - canvas.height) / 2);
+    offsetX = Math.max(-enX, Math.min(enX, offsetX)); offsetY = Math.max(-enY, Math.min(enY, offsetY));
   };
-  image.onload = draw;
+  const ciz = hedef => {
+    const k = hedef.width / canvas.width, ctx = hedef.getContext('2d');
+    const w = image.naturalWidth * taban() * scale * k, h = image.naturalHeight * taban() * scale * k;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, hedef.width, hedef.height); // saydam PNG siyaha donmesin
+    ctx.drawImage(image, (hedef.width - w) / 2 + offsetX * k, (hedef.height - h) / 2 + offsetY * k, w, h);
+  };
+  const draw = () => { if (!image.naturalWidth) return; sinirla(); ciz(canvas); };
+  const olcekle = yeni => { yeni = Math.max(1, Math.min(4, yeni)); offsetX *= yeni / scale; offsetY *= yeni / scale; scale = yeni; zoom.value = String(yeni); draw(); };
+  image.onload = () => { apply.disabled = false; draw(); };
+  image.onerror = () => { toast('Bu fotoğraf açılamadı.', 'error'); };
   image.src = url;
-  $('#avatar-crop-zoom').addEventListener('input', e => { scale = Number(e.target.value); draw(); });
-  canvas.addEventListener('pointerdown', e => { dragging = true; startX = e.clientX - offsetX; startY = e.clientY - offsetY; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener('pointermove', e => { if (!dragging) return; offsetX = e.clientX - startX; offsetY = e.clientY - startY; draw(); });
-  canvas.addEventListener('pointerup', () => { dragging = false; });
-  $('#avatar-crop-cancel').addEventListener('click', () => { URL.revokeObjectURL(url); hideModal(); });
-  $('#avatar-crop-apply').addEventListener('click', () => canvas.toBlob(blob => {
-    URL.revokeObjectURL(url);
-    hideModal();
-    onApply(new File([blob], 'profil-fotografi.jpg', { type: 'image/jpeg' }));
-  }, 'image/jpeg', 0.92));
+  zoom.addEventListener('input', e => olcekle(Number(e.target.value)));
+  canvas.addEventListener('wheel', e => { e.preventDefault(); olcekle(scale * (e.deltaY < 0 ? 1.08 : 1 / 1.08)); }, { passive: false });
+  const ara = () => { const [p1, p2] = [...parmaklar.values()]; return Math.hypot(p1.x - p2.x, p1.y - p2.y); };
+  canvas.addEventListener('pointerdown', e => {
+    parmaklar.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* yoksay */ }
+    if (parmaklar.size === 2) { ilkAra = ara(); ilkOlcek = scale; }
+  });
+  canvas.addEventListener('pointermove', e => {
+    const onceki = parmaklar.get(e.pointerId); if (!onceki) return;
+    const k = canvas.width / (canvas.getBoundingClientRect().width || canvas.width);
+    if (parmaklar.size === 1) { offsetX += (e.clientX - onceki.x) * k; offsetY += (e.clientY - onceki.y) * k; }
+    parmaklar.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (parmaklar.size === 2 && ilkAra > 0) olcekle(ilkOlcek * ara() / ilkAra); else draw();
+  });
+  ['pointerup', 'pointercancel'].forEach(o => canvas.addEventListener(o, e => parmaklar.delete(e.pointerId)));
+  $('#avatar-crop-cancel').addEventListener('click', () => { URL.revokeObjectURL(url); hideModal(); onCancel?.(); });
+  apply.addEventListener('click', () => {
+    if (!image.naturalWidth) return;
+    apply.disabled = true;
+    const kaynak = Math.min(image.naturalWidth, image.naturalHeight) / scale;
+    const cikti = document.createElement('canvas');
+    cikti.width = cikti.height = Math.round(Math.max(420, Math.min(1024, kaynak)));
+    ciz(cikti);
+    cikti.toBlob(blob => {
+      URL.revokeObjectURL(url);
+      hideModal();
+      if (blob) onApply(new File([blob], 'profil-fotografi.jpg', { type: 'image/jpeg' }));
+      else toast('Fotoğraf hazırlanamadı.', 'error');
+    }, 'image/jpeg', 0.92);
+  });
 }
 
 // Instagram tarzi kadraj ekrani: en-boy secimi, yuksek cozunurluklu cikti,
@@ -2110,7 +2142,7 @@ window.showJournalistSince = function (assignedAt) {
 };
 
 function avatarImg(u, cls = 'avatar-sm') {
-  if (u && u.avatar && !u.avatar_removed) return `<img src="${escHtml(u.avatar)}" class="${cls}" alt="" />`;
+  if (u && u.avatar && !u.avatar_removed) return `<img src="${escHtml(u.avatar)}" class="av-foto ${cls}" alt="" />`;
   return `<div class="${cls} avatar-placeholder" aria-label="Profil fotoğrafı yok"><i class="fas fa-user"></i></div>`;
 }
 
@@ -4717,7 +4749,7 @@ function updateNavUI() {
     }
     authEl.classList.add('hidden');
     userEl.classList.remove('hidden');
-    const nav = currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="nav-avatar" />` : `<div class="nav-avatar avatar-placeholder"><i class="fas fa-user" style="font-size:12px"></i></div>`;
+    const nav = currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="av-foto nav-avatar" />` : `<div class="nav-avatar avatar-placeholder"><i class="fas fa-user" style="font-size:12px"></i></div>`;
     const btn = $('#nav-user-btn');
     btn.title = `${currentUser.nickname || currentUser.username} (@${currentUser.username})`;
     btn.setAttribute('aria-label', 'Profilini aç');
@@ -4990,7 +5022,7 @@ async function openNotifDropdown() {
       ${notifs.map(n => `
         <div class="notif-item${n.is_read ? '' : ' notif-unread'}" data-notification-type="${escHtml(n.type)}" data-link="${escHtml(n.link||'')}" data-id="${n.id}"${n.link ? ' role="group" tabindex="0"' : ''} style="padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .15s" onmouseover="this.style.background='var(--bg-hover)'" onmouseout="this.style.background=''">
           <div style="display:flex;gap:10px;align-items:flex-start">
-            ${n.actor_avatar ? `<img src="${escHtml(n.actor_avatar)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0" />` : `<div style="width:32px;height:32px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="fas fa-bell" style="font-size:12px;color:var(--accent-red2)"></i></div>`}
+            ${n.actor_avatar ? `<img class="av-foto" src="${escHtml(n.actor_avatar)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0" />` : `<div style="width:32px;height:32px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="fas fa-bell" style="font-size:12px;color:var(--accent-red2)"></i></div>`}
             <div style="flex:1;min-width:0">
               ${['announcement', 'account_email_reminder', 'listening_room_manager'].includes(n.type) && n.title ? `<strong style="display:block;margin-bottom:3px;font-size:13px">${escHtml(n.title)}</strong>` : ''}
               <div style="font-size:13px;line-height:1.4">${escHtml(n.body)}</div>
@@ -8148,7 +8180,7 @@ async function showPoemForwardModal(poem) {
         const users = await api('/search/users?q=' + encodeURIComponent(q));
         suggestEl.innerHTML = (users || []).slice(0, 6).map(u => `
           <button type="button" class="poem-forward-row" data-username="${escHtml(u.username)}">
-            ${hasUsableAvatar(u) ? `<img src="${escHtml(u.avatar)}" alt="" />` : '<span class="poem-forward-row-ph"><i class="fas fa-user"></i></span>'}
+            ${hasUsableAvatar(u) ? `<img class="av-foto" src="${escHtml(u.avatar)}" alt="" />` : '<span class="poem-forward-row-ph"><i class="fas fa-user"></i></span>'}
             <span><strong>${escHtml(u.nickname || u.username)}</strong><small>@${escHtml(u.username)}</small></span>
           </button>`).join('');
         suggestEl.querySelectorAll('.poem-forward-row').forEach(btn => btn.addEventListener('click', () => {
@@ -8946,7 +8978,7 @@ function attachBookUserPicker(prefix) {
         if (version !== requestVersion) return;
         users = found;
         results.innerHTML = users.length ? users.map(user => `<button type="button" class="book-user-option" role="option" data-username="${escHtml(user.username)}">
-          ${user.avatar ? `<img src="${escHtml(user.avatar)}" alt="" />` : '<span class="book-user-option-avatar"><i class="fas fa-user"></i></span>'}
+          ${user.avatar ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />` : '<span class="book-user-option-avatar"><i class="fas fa-user"></i></span>'}
           <span class="book-user-option-name"><strong>${escHtml(user.nickname || user.username)}</strong><small>@${escHtml(user.username)}</small></span>
         </button>`).join('') : '<div class="book-user-picker-message">Kullanıcı bulunamadı.</div>';
       } catch (error) {
@@ -8962,7 +8994,7 @@ function attachBookUserPicker(prefix) {
     if (!user) return;
     selected.value = user.username;
     selectedDisplay.innerHTML = `<div class="book-user-selected-item">
-      ${user.avatar ? `<img src="${escHtml(user.avatar)}" alt="" />` : '<span class="book-user-option-avatar"><i class="fas fa-user"></i></span>'}
+      ${user.avatar ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />` : '<span class="book-user-option-avatar"><i class="fas fa-user"></i></span>'}
       <span class="book-user-option-name"><strong>${escHtml(user.nickname || user.username)}</strong><small>@${escHtml(user.username)}</small></span>
       <button type="button" class="book-user-clear" aria-label="Seçimi kaldır"><i class="fas fa-times"></i></button>
     </div>`;
@@ -10964,7 +10996,7 @@ async function renderGroupDetail(app, slug) {
       const content = bans.length ? bans.map(item => `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
-            ${item.avatar ? `<img src="${escHtml(item.avatar)}" style="width:34px;height:34px;border-radius:50%;object-fit:cover" alt="" />` : `<div style="width:34px;height:34px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;font-weight:700">?</div>`}
+            ${item.avatar ? `<img class="av-foto" src="${escHtml(item.avatar)}" style="width:34px;height:34px;border-radius:50%;object-fit:cover" alt="" />` : `<div style="width:34px;height:34px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;font-weight:700">?</div>`}
             <div style="min-width:0;flex:1">
               <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(item.username || 'Üye')}</div>
               <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${escHtml(item.reason || 'Yasak sebebi yok')}</div>
@@ -11531,7 +11563,7 @@ async function renderGroupDetail(app, slug) {
       if (!requests.length) { showModal('Katılım İstekleri', `<div class="empty-state"><i class="fas fa-inbox"></i><p>Bekleyen istek yok.</p></div>`); return; }
       const listHTML = requests.map(r => `
         <div id="req-item-${r.id}" style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)">
-          ${r.avatar ? `<img src="${escHtml(r.avatar)}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;flex-shrink:0" alt="" />` : `<div style="width:36px;height:36px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-weight:700">?</div>`}
+          ${r.avatar ? `<img class="av-foto" src="${escHtml(r.avatar)}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;flex-shrink:0" alt="" />` : `<div style="width:36px;height:36px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-weight:700">?</div>`}
           <span style="flex:1;font-weight:600">${escHtml(r.username)}</span>
           <button class="btn btn-primary btn-sm req-accept" data-id="${r.id}" style="font-size:11px">Kabul</button>
           <button class="btn btn-outline btn-sm req-reject" data-id="${r.id}" style="font-size:11px">Reddet</button>
@@ -11562,7 +11594,7 @@ async function renderGroupDetail(app, slug) {
       }
       const listHTML = requests.map(r => `
         <div id="req-item-${r.id}" style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)">
-          ${r.avatar ? `<img src="${escHtml(r.avatar)}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;flex-shrink:0" alt="" />` : `<div style="width:36px;height:36px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-weight:700">?</div>`}
+          ${r.avatar ? `<img class="av-foto" src="${escHtml(r.avatar)}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;flex-shrink:0" alt="" />` : `<div style="width:36px;height:36px;border-radius:50%;background:var(--bg-card2);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-weight:700">?</div>`}
           <span style="flex:1;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(r.username)}</span>
           <button class="btn btn-primary btn-sm req-accept" data-id="${r.id}" style="font-size:11px">Kabul</button>
           <button class="btn btn-outline btn-sm req-reject" data-id="${r.id}" style="font-size:11px">Reddet</button>
@@ -11855,7 +11887,7 @@ function grupMesajHTML(mesaj, yetkili) {
   const gorseller = Array.isArray(mesaj.image_urls) ? mesaj.image_urls : [];
   const tepkiler = Array.isArray(mesaj.reactions) ? mesaj.reactions : [];
   return `<div class="dg-msg${benim ? ' is-mine' : ''}" data-msg="${escHtml(String(mesaj.id))}">
-      <img class="dg-msg-avatar" src="${escHtml(avatar)}" alt="" />
+      <img class="av-foto dg-msg-avatar" src="${escHtml(avatar)}" alt="" />
       <div class="dg-msg-body">
         ${mesaj.reply_id ? `<div class="dg-msg-reply"><i class="fas fa-reply"></i> <b>${escHtml(mesaj.reply_username || '')}</b> ${escHtml(String(mesaj.reply_content || '').slice(0, 90))}</div>` : ''}
         <div class="dg-msg-head">
@@ -12201,7 +12233,7 @@ function chatMsgHTML(m, canModerate = false, canReply = false, previousMessage =
   imageUrls = Array.isArray(imageUrls) ? imageUrls.filter(url => typeof url === 'string' && url.trim()) : [];
   if (!imageUrls.length && m.image_url) imageUrls = [m.image_url];
   const avatarMarkup = hasUsableAvatar(m)
-    ? `<img src="${escHtml(m.avatar)}" class="avatar-sm" style="flex-shrink:0" alt="" />`
+    ? `<img src="${escHtml(m.avatar)}" class="av-foto avatar-sm" style="flex-shrink:0" alt="" />`
     : `<div class="avatar-sm avatar-placeholder" style="flex-shrink:0"><i class="fas fa-user"></i></div>`;
 
   const groupPhotoOnly = imageUrls.length > 0 && !String(m.content || '').trim() && !m.voice_url
@@ -12251,7 +12283,7 @@ function memberItemHTML(m, isOwner, groupSlug) {
   const friendBadge = m.is_friend ? '<span title="Arkadaş" style="margin-left:6px;color:var(--accent-green);font-size:13px"><i class="fas fa-user-friends"></i></span>' : '';
   const canAct = isOwner && m.role !== 'owner' && currentUser && currentUser.id !== m.user_id;
   const profileLink = m.username ? profileRoute(m.username) : '#';
-  const avatarHTML = hasUsableAvatar(m) ? `<img src="${escHtml(m.avatar)}" class="member-avatar" alt="" />` : `<div class="member-avatar avatar-placeholder"><i class="fas fa-user" style="font-size:14px"></i></div>`;
+  const avatarHTML = hasUsableAvatar(m) ? `<img src="${escHtml(m.avatar)}" class="av-foto member-avatar" alt="" />` : `<div class="member-avatar avatar-placeholder"><i class="fas fa-user" style="font-size:14px"></i></div>`;
   return `<div class="member-item" data-member-id="${m.user_id}" role="button" tabindex="0">
     ${m.username ? `<a href="${profileLink}" data-link class="member-profile-link" aria-label="${escHtml(m.username)} profilini aç">${avatarHTML}</a>` : avatarHTML}
     <div style="flex:1">
@@ -12772,7 +12804,7 @@ async function showNewVideoModal(existing = null, forceReals = false) {
           <div class="form-group"><label>Konum</label><input id="video-location" type="text" value="${escHtml(existing?.location || '')}" placeholder="Konum ekle" /></div>
           <div class="form-group"><label>Ses parçası adı</label><input id="video-sound" type="text" value="${escHtml(existing?.sound_name || '')}" placeholder="Orijinal ses" /></div>
         </div>
-        <div class="form-group" id="video-song-field"><label>Reals müziği</label><small class="text-muted" id="video-song-limit-hint">3 dakikayı aşan videolara müzik eklenemez.</small><input id="video-song-search" placeholder="Şarkı veya sanatçı ara..." /><div id="video-song-list" class="story-song-list"></div><input id="video-song" type="hidden" value="${escHtml(existing?.song_id || '')}" /><div id="video-song-player" class="story-selected-song" hidden></div><div class="media-song-timing"><div class="dm-note-waveform media-song-waveform" id="video-song-waveform" aria-label="Reals müziğinin başlangıç noktasını seç"><div class="dm-note-waveform-bars" id="video-song-waveform-bars" aria-hidden="true"></div><span class="dm-note-waveform-selection" aria-hidden="true"></span><input id="video-song-start" type="range" min="0" max="0" value="${Number(existing?.song_start_seconds) || 0}" step="1" disabled aria-label="Müzik başlangıç zamanı" /></div><div class="dm-note-song-controls"><button type="button" id="video-song-preview" aria-label="Seçilen kesiti önizle" style="margin:0" disabled><i class="fas fa-play"></i></button><span><strong id="video-song-time">0:00 – 0:30</strong><small id="video-song-duration">30 saniyelik kesit</small></span></div></div><audio id="video-song-preview-audio" preload="none" style="display:none"></audio></div>
+        <div class="form-group" id="video-song-field"><label>Reals müziği</label><small class="text-muted" id="video-song-limit-hint">3 dakikayı aşan videolara müzik eklenemez.</small><input id="video-song-search" placeholder="Şarkı veya sanatçı ara..." /><div id="video-song-list" class="story-song-list"></div><input id="video-song" type="hidden" value="${escHtml(existing?.song_id || '')}" /><div id="video-song-player" class="story-selected-song" hidden></div><div class="media-song-timing"><div class="dm-note-waveform media-song-waveform" id="video-song-waveform" aria-label="Reals müziğinin başlangıç noktasını seç"><div class="dm-note-waveform-bars" id="video-song-waveform-bars" aria-hidden="true"></div><span class="dm-note-waveform-selection" aria-hidden="true"></span><input id="video-song-start" type="range" min="0" max="0" value="${Number(existing?.song_start_seconds) || 0}" step="1" disabled aria-label="Müzik başlangıç zamanı" /></div><div class="dm-note-song-controls"><button type="button" id="video-song-preview" aria-label="Seçilen kesiti önizle" style="margin:0" disabled><i class="fas fa-play"></i></button><span><strong id="video-song-time">0:00 – 0:30</strong><small id="video-song-duration">30 saniyelik kesit</small></span></div></div></div>
         <div class="form-group"><label>Video filtresi</label><select id="video-filter">${mediaFilterOptions(existing?.media_filter || 'none')}</select></div>
         </div></details>` : ''}
         <div class="social-compose-options">
@@ -12802,8 +12834,8 @@ async function showNewVideoModal(existing = null, forceReals = false) {
   const videoSongField = $('#video-song-field');
   let videoDurationSeconds = Number(existing?.duration_seconds) || 0;
   let selectedVideoSong = null;
-  const videoSongPreview = $('#video-song-preview-audio');
   const videoSongPreviewButton = $('#video-song-preview');
+  const videoSongPreview = createPreviewPlayer(videoSongPreviewButton, () => selectedVideoSong);
   const videoSongStart = $('#video-song-start');
   const videoSongWaveform = $('#video-song-waveform');
   const videoSongDuration = $('#video-song-duration');
@@ -12960,9 +12992,7 @@ async function showNewVideoModal(existing = null, forceReals = false) {
     const seconds = Number(event.target.value) || 0;
     updateVideoSongWaveform();
     if (videoSongPreview && !videoSongPreview.paused) {
-      videoSongPreview.pause();
-      videoSongPreview.currentTime = seconds;
-      videoSongPreviewButton.innerHTML = '<i class="fas fa-play"></i>';
+      videoSongPreview.currentTime = seconds; // kaydirinca yeni yerden calmaya devam
     }
   });
   updateVideoSongWaveform();
@@ -12971,8 +13001,8 @@ async function showNewVideoModal(existing = null, forceReals = false) {
     if (videoSongPreview.src !== new URL(selectedVideoSong.audio_url, location.href).href) videoSongPreview.src = selectedVideoSong.audio_url;
     videoSongPreview.currentTime = Number(videoSongStart.value) || 0;
     if (videoSongPreview.paused) {
-      const stopAt = Math.min(videoSongPreview.duration || Infinity, videoSongPreview.currentTime + 30);
       videoSongPreview.ontimeupdate = () => {
+        const stopAt = Math.min(videoSongPreview.duration || Infinity, (Number(videoSongStart.value) || 0) + 30);
         if (videoSongPreview.currentTime < stopAt) return;
         videoSongPreview.pause();
         videoSongPreview.currentTime = stopAt;
@@ -13012,7 +13042,7 @@ async function showNewVideoModal(existing = null, forceReals = false) {
           probeSongDuration(selectedVideoSong, selectedVideoSong.audio_url).then(duration => {
             $('#video-song-start').max = Math.max(0, Math.floor(duration || 0) - 30);
             $('#video-song-start').dispatchEvent(new Event('input'));
-            videoSongDuration.textContent = `${formatVideoSongTime(Math.floor(probe.duration || 0))} toplam`;
+            videoSongDuration.textContent = `${formatVideoSongTime(Math.floor(duration || 0))} toplam`;
           });
         }
         $('#video-song-start').dispatchEvent(new Event('input'));
@@ -13037,7 +13067,7 @@ async function showNewVideoModal(existing = null, forceReals = false) {
             $('#video-song-start').max = Math.max(0, Math.floor(duration || 0) - 30);
             $('#video-song-start').value = Math.min(savedVideoSongStart, Number($('#video-song-start').max));
             $('#video-song-start').dispatchEvent(new Event('input'));
-            videoSongDuration.textContent = `${formatVideoSongTime(Math.floor(probe.duration || 0))} toplam`;
+            videoSongDuration.textContent = `${formatVideoSongTime(Math.floor(duration || 0))} toplam`;
           });
         }
       }
@@ -14268,7 +14298,7 @@ function formatDmNoteTime(value) {
 function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
   const username = profileUser.username || note.username || '';
   const displayName = profileUser.nickname || note.nickname || username || 'Kullanıcı';
-  const avatar = hasUsableAvatar(profileUser) ? `<img src="${escHtml(profileUser.avatar)}" alt="" />` : '<i class="fas fa-user"></i>';
+  const avatar = hasUsableAvatar(profileUser) ? `<img class="av-foto" src="${escHtml(profileUser.avatar)}" alt="" />` : '<i class="fas fa-user"></i>';
   const noteColor = /^#[0-9a-f]{6}$/i.test(note.background_color || '') ? note.background_color : '#242731';
   const isOwnNote = Boolean(currentUser && String(currentUser.username).toLocaleLowerCase('tr-TR') === String(username).toLocaleLowerCase('tr-TR'));
   const audioUrl = note.remastered_audio_url || note.audio_url;
@@ -14339,7 +14369,7 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
     api(`/dm-notes/${encodeURIComponent(username)}/likes`).then(likers => {
       if (!list?.isConnected) return;
       if (likers.length) {
-        list.innerHTML = `<div class="profile-note-likers-heading">Beğenenler · ${likers.length}</div>${likers.map(liker => `<a class="profile-note-liker" href="${profileRoute(liker.username)}" data-link>${hasUsableAvatar(liker) ? `<img src="${escHtml(liker.avatar)}" class="profile-note-liker-avatar" alt="" />` : '<span class="profile-note-liker-avatar is-placeholder" aria-hidden="true"><i class="fas fa-user"></i></span>'}<span><strong>${escHtml(liker.nickname || liker.username)}</strong><small>@${escHtml(liker.username)}</small></span><i class="fas fa-heart" aria-label="Beğendi"></i></a>`).join('')}`;
+        list.innerHTML = `<div class="profile-note-likers-heading">Beğenenler · ${likers.length}</div>${likers.map(liker => `<a class="profile-note-liker" href="${profileRoute(liker.username)}" data-link>${hasUsableAvatar(liker) ? `<img src="${escHtml(liker.avatar)}" class="av-foto profile-note-liker-avatar" alt="" />` : '<span class="profile-note-liker-avatar is-placeholder" aria-hidden="true"><i class="fas fa-user"></i></span>'}<span><strong>${escHtml(liker.nickname || liker.username)}</strong><small>@${escHtml(liker.username)}</small></span><i class="fas fa-heart" aria-label="Beğendi"></i></a>`).join('')}`;
         list.hidden = false;
       } else {
         list.innerHTML = '';
@@ -14499,7 +14529,7 @@ async function renderProfile(app, username) {
       <div class="profile-header">
         <div class="profile-avatar-wrap">
           ${avatarVar
-            ? `<img src="${escHtml(gizliKullanici.avatar)}" class="profile-avatar" alt="" />`
+            ? `<img src="${escHtml(gizliKullanici.avatar)}" class="av-foto profile-avatar" alt="" />`
             : '<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>'}
         </div>
         <div class="profile-info">
@@ -14737,7 +14767,7 @@ async function renderProfile(app, username) {
   };
   if (data.private_profile && !isOwn) {
     app.innerHTML = `<div class="container page profile-page"><div class="profile-header">
-      <div class="profile-avatar-wrap">${user.avatar && !user.avatar_removed ? `<img src="${escHtml(user.avatar)}" class="profile-avatar" alt="" />` : `<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>`}</div>
+      <div class="profile-avatar-wrap">${user.avatar && !user.avatar_removed ? `<img src="${escHtml(user.avatar)}" class="av-foto profile-avatar" alt="" />` : `<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>`}</div>
       <div class="profile-header-actions is-other">${profileBadgesButtonHTML(data.badges || [])}</div>
        <div class="profile-info"><div class="profile-username"><span class="profile-name-identity"><strong>${user.is_private ? '<i class="fas fa-lock profile-private-lock" title="Gizli hesap"></i> ' : ''}${escHtml(user.nickname || user.username)}${user.is_founder ? ` <button type="button" class="founder-name-mark" style="color:${escHtml(user.founder_color || '#e11d48')}" aria-label="Kurucu bilgisi" onclick="event.preventDefault();event.stopPropagation();showFounderInfo()"><i class="fas fa-crown" aria-hidden="true"></i></button>` : ''}${profileRedVerificationIconHTML(data.badges)}${profileAdminBadgeHTML(data.badges, user.username)}${isCloseFriendOfViewer ? ' <span class="profile-close-friend-mark" title="Yakın arkadaşın" aria-label="Yakın arkadaşın"><i class="fas fa-star" aria-hidden="true"></i></span>' : ''}</strong><small>@${escHtml(user.username)}</small></span></div>
       <div class="profile-stats" style="margin-top:12px"><div class="profile-stat"><div class="profile-stat-num">${Number(data.content_count || 0).toLocaleString('tr-TR')}</div><div class="profile-stat-label">İçerik</div></div><div class="profile-stat"><div class="profile-stat-num">${data.followers_count || 0}</div><div class="profile-stat-label">Takipçi</div></div><div class="profile-stat"><div class="profile-stat-num">${data.following_count || 0}</div><div class="profile-stat-label">Takip</div></div></div>
@@ -14844,7 +14874,7 @@ async function renderProfile(app, username) {
   app.innerHTML = `<div class="container page profile-page" style="${profileNameColor}">
     <div class="profile-header">
       <div class="profile-avatar-wrap">
-        ${user.avatar && !user.avatar_removed ? `<img src="${escHtml(user.avatar)}" class="profile-avatar" alt="" />` : `<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>`}
+        ${user.avatar && !user.avatar_removed ? `<img src="${escHtml(user.avatar)}" class="av-foto profile-avatar" alt="" />` : `<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>`}
       </div>
       <div class="profile-header-actions${isOwn ? ' is-own' : ' is-other'}">
         ${isOwn && currentUser?.is_admin ? '<a href="/api/admin/panel-entry" onclick="openAdminPanel(event)" class="profile-admin-icon-btn" aria-label="Yetkili paneli" title="Yetkili paneli"><i class="fas fa-shield-halved" aria-hidden="true"></i></a>' : ''}
@@ -15241,7 +15271,7 @@ async function renderProfile(app, username) {
           <div class="story-visibility-confirm">
             <div class="story-visibility-art ${hide ? 'is-hidden' : 'is-visible'}">
               <span class="story-visibility-glow"></span>
-              <span class="story-visibility-avatar">${user.avatar && !user.avatar_removed ? `<img src="${escHtml(user.avatar)}" alt="" />` : '<i class="fas fa-user"></i>'}</span>
+              <span class="story-visibility-avatar">${user.avatar && !user.avatar_removed ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />` : '<i class="fas fa-user"></i>'}</span>
               <span class="story-visibility-state-icon"><i class="fas ${hide ? 'fa-eye-slash' : 'fa-eye'}"></i></span>
             </div>
             <div class="story-visibility-copy">
@@ -15252,7 +15282,7 @@ async function renderProfile(app, username) {
                 : 'Onaylarsan bu kişinin süresi devam eden ve sonraki hikayeleri hikaye alanında yeniden görünür.'}</p>
             </div>
             <div class="story-visibility-preview">
-              <span class="story-visibility-preview-ring ${hide ? 'is-muted' : ''}">${user.avatar && !user.avatar_removed ? `<img src="${escHtml(user.avatar)}" alt="" />` : '<i class="fas fa-user"></i>'}</span>
+              <span class="story-visibility-preview-ring ${hide ? 'is-muted' : ''}">${user.avatar && !user.avatar_removed ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />` : '<i class="fas fa-user"></i>'}</span>
               <span><strong>@${escHtml(user.username)}</strong><small>${hide ? 'Hikayeleri sana gösterilmeyecek' : 'Hikayelerini tekrar görebileceksin'}</small></span>
               <i class="fas ${hide ? 'fa-eye-slash' : 'fa-eye'}"></i>
             </div>
@@ -16268,7 +16298,7 @@ async function renderSettingsSection(section) {
       const renderHiddenUsers = () => {
         list.innerHTML = users.length ? users.map(user => `
           <div class="story-hidden-user">
-            ${hasUsableAvatar(user) ? `<img src="${escHtml(user.avatar)}" alt="" />` : '<span class="story-hidden-avatar"><i class="fas fa-user" aria-hidden="true"></i></span>'}
+            ${hasUsableAvatar(user) ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />` : '<span class="story-hidden-avatar"><i class="fas fa-user" aria-hidden="true"></i></span>'}
             <span><strong>${escHtml(user.nickname || user.username)}</strong><small>@${escHtml(user.username)}</small></span>
             <button type="button" class="btn btn-outline btn-sm" data-story-unhide="${escHtml(user.username)}"><i class="fas fa-eye"></i> Yeniden göster</button>
           </div>`).join('') : '<div class="story-hidden-empty"><i class="fas fa-eye"></i><span>Şu anda gizlediğin bir hikaye yok.</span></div>';
@@ -16306,7 +16336,7 @@ async function renderSettingsSection(section) {
         <div class="card-header"><span>Profil Bilgileri</span></div>
         <div class="card-body">
           <div class="form-group" style="display:flex;align-items:center;gap:16px">
-            ${currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="settings-avatar" alt="Profil fotoğrafı" />` : `<div class="settings-avatar-placeholder"><i class="fas fa-user"></i></div>`}
+            ${currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="av-foto settings-avatar" alt="Profil fotoğrafı" />` : `<div class="settings-avatar-placeholder"><i class="fas fa-user"></i></div>`}
             <div style="flex:1">
               <label>Avatar Yükle</label>
               <label class="profile-avatar-file-picker" for="avatar-file"><i class="fas fa-image"></i><span>Fotoğraf seç</span><input type="file" id="avatar-file" accept="image/*" aria-label="Profil fotoğrafı seç" /></label>
@@ -18268,7 +18298,7 @@ function searchResultHTML(result) {
       ${result.excerpt ? `<small>${escHtml(searchExcerpt(result.excerpt))}</small>` : ''}
       <em>${escHtml(label)}${authorLabel ? ` · ${authorLabel}` : ''}</em>
     </span>
-    ${result.avatar ? `<img src="${escHtml(result.avatar)}" class="search-result-avatar" alt="" />` : '<i class="fas fa-arrow-up-right-from-square search-result-arrow"></i>'}
+    ${result.avatar ? `<img src="${escHtml(result.avatar)}" class="av-foto search-result-avatar" alt="" />` : '<i class="fas fa-arrow-up-right-from-square search-result-arrow"></i>'}
   </a>`;
 }
 
@@ -18616,7 +18646,7 @@ async function showForwardVideoModal(video) {
   const listHTML = convs.length === 0
     ? `<div class="empty-state" style="padding:20px"><p>Henüz mesajlaşma yok. Bir kullanıcıya mesaj gönderin.</p></div>`
     : convs.map(c => `<div class="forward-item" data-username="${escHtml(c.other_username)}" style="display:flex;align-items:center;gap:10px;padding:10px 16px;cursor:pointer;border-bottom:1px solid var(--border);transition:background 0.15s" onmouseover="this.style.background='var(--bg-hover)'" onmouseout="this.style.background=''">
-      ${c.other_avatar ? `<img src="${escHtml(c.other_avatar)}" class="avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
+      ${c.other_avatar ? `<img src="${escHtml(c.other_avatar)}" class="av-foto avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
       <span class="user-identity" style="color:var(--text-primary);font-size:14px"><strong>${escHtml(c.other_nickname || c.other_username)}</strong><small>@${escHtml(c.other_username)}</small></span>
     </div>`).join('');
   showModal('Videoyu İlet', `
@@ -18655,7 +18685,7 @@ async function showForwardForumModal(forum) {
   const listHTML = convs.length === 0
     ? `<div class="empty-state" style="padding:20px"><p>Henüz mesajlaşma yok. Bir kullanıcıya mesaj gönderin.</p></div>`
     : convs.map(c => `<div class="forward-item" data-username="${escHtml(c.other_username)}" style="display:flex;align-items:center;gap:10px;padding:10px 16px;cursor:pointer;border-bottom:1px solid var(--border);transition:background 0.15s" onmouseover="this.style.background='var(--bg-hover)'" onmouseout="this.style.background=''">
-      ${c.other_avatar ? `<img src="${escHtml(c.other_avatar)}" class="avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
+      ${c.other_avatar ? `<img src="${escHtml(c.other_avatar)}" class="av-foto avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
       <span class="user-identity" style="color:var(--text-primary);font-size:14px"><strong>${escHtml(c.other_nickname || c.other_username)}</strong><small>@${escHtml(c.other_username)}</small></span>
     </div>`).join('');
   showModal('Forumu İlet', `
@@ -18690,7 +18720,7 @@ async function showForwardForumModal(forum) {
 async function showForwardPhotoModal(photoId) {
   let convs=[]; try { convs=await api('/conversations'); } catch {}
   const listHTML = convs.length
-    ? convs.map(c => `<button type="button" class="forward-user-item" data-username="${escHtml(c.other_username)}"><span class="forward-user-avatar">${c.other_avatar ? `<img src="${escHtml(c.other_avatar)}" alt="" />` : '<i class="fas fa-user"></i>'}</span><span class="user-identity forward-user-name"><strong>${escHtml(c.other_nickname || c.other_username)}</strong><small>@${escHtml(c.other_username)}</small></span><i class="fas fa-check forward-user-check"></i></button>`).join('')
+    ? convs.map(c => `<button type="button" class="forward-user-item" data-username="${escHtml(c.other_username)}"><span class="forward-user-avatar">${c.other_avatar ? `<img class="av-foto" src="${escHtml(c.other_avatar)}" alt="" />` : '<i class="fas fa-user"></i>'}</span><span class="user-identity forward-user-name"><strong>${escHtml(c.other_nickname || c.other_username)}</strong><small>@${escHtml(c.other_username)}</small></span><i class="fas fa-check forward-user-check"></i></button>`).join('')
     : '<div class="forward-empty"><i class="fas fa-comments"></i><span>Henüz mesajlaştığın kullanıcı yok.</span></div>';
   showModal('Fotoğrafı İlet', `<div class="forward-modal"><div class="forward-modal-intro"><i class="fas fa-share"></i><span>Fotoğrafı kime göndermek istiyorsun?</span></div><label class="forward-search"><i class="fas fa-search"></i><input id="photo-fwd-search" type="search" placeholder="İsim veya kullanıcı adı ara..." autocomplete="off" /></label><div id="photo-fwd-list" class="forward-user-list">${listHTML}</div><div class="forward-direct"><span>Listede yok mu?</span><input id="photo-fwd-name" placeholder="Kullanıcı adını yaz" autocomplete="off" /></div><button class="btn btn-primary" id="photo-fwd-send" style="width:100%;margin-top:12px"><i class="fas fa-paper-plane"></i> Fotoğrafı İlet</button><div class="form-error mt-4" id="photo-fwd-error"></div></div>`);
   const selectUser = username => { $('#photo-fwd-name').value = username; $$('#photo-fwd-list .forward-user-item').forEach(item => item.classList.toggle('selected', item.dataset.username === username)); };
@@ -18918,7 +18948,7 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
       const profileImage = profileAvatarWrap?.querySelector('.profile-avatar');
       if (profileAvatarWrap && user.avatar && !user.avatar_removed) {
         if (profileImage) profileImage.src = user.avatar;
-        else profileAvatarWrap.innerHTML = `<img src="${escHtml(user.avatar)}" class="profile-avatar" alt="" />`;
+        else profileAvatarWrap.innerHTML = `<img src="${escHtml(user.avatar)}" class="av-foto profile-avatar" alt="" />`;
       } else if (profileAvatarWrap) {
         profileAvatarWrap.innerHTML = '<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>';
       }
@@ -18940,7 +18970,7 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
         const profileAvatarWrap = root.querySelector('.profile-header .profile-avatar-wrap');
         if (profileAvatarWrap) {
           profileAvatarWrap.innerHTML = user.avatar && !user.avatar_removed
-            ? `<img src="${escHtml(user.avatar)}" class="profile-avatar" alt="" />`
+            ? `<img src="${escHtml(user.avatar)}" class="av-foto profile-avatar" alt="" />`
             : '<div class="profile-avatar-placeholder"><i class="fas fa-user"></i></div>';
         }
         photos = profileAvatarPhotoList(user, Array.isArray(archive.photos) ? archive.photos : []);
@@ -19026,9 +19056,15 @@ function bindProfileAvatarViewer(root = document, user = null, archivePhotos = [
     });
     overlay.querySelector('[data-avatar-upload]')?.addEventListener('change', async event => {
       const input = event.currentTarget;
-      const file = input.files?.[0];
+      let file = input.files?.[0];
       if (!file) return;
       const status = overlay.querySelector('[data-avatar-upload-status]');
+      // Buradan eklenen fotograf kirpilmadan kaydediliyor, uzun gorseller
+      // dairede kaymis duruyordu. Hareketli GIF kirpilirsa donar; o oldugu gibi.
+      if (file.type !== 'image/gif') {
+        file = await new Promise(coz => openAvatarCrop(file, coz, () => coz(null)));
+        if (!file) { input.value = ''; return; }
+      }
       status.textContent = `${file.name} yükleniyor...`;
       status.classList.remove('is-error', 'is-ready');
       input.disabled = true;
@@ -19317,12 +19353,12 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
     const isSelf = String(c.other_id) === String(currentUser.id)
       || String(c.other_username).toLocaleLowerCase('tr-TR') === String(currentUser.username).toLocaleLowerCase('tr-TR');
     const avatarHTML = hasUsableAvatar({ avatar: c.other_avatar, avatar_removed: c.other_avatar_removed })
-      ? `<img src="${escHtml(c.other_avatar)}" class="avatar-sm" />`
+      ? `<img src="${escHtml(c.other_avatar)}" class="av-foto avatar-sm" />`
       : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`;
     const presenceHTML = isSelf ? '' : dmPresenceMarkup(c.other_is_online, c.other_last_active, c.other_presence_visible);
     const dmStory = dmStoryByUsername.get(String(c.other_username || '').toLowerCase());
     const storyAvatarHTML = dmStory
-      ? `<button type="button" class="dm-story-avatar-link" data-story-id="${escHtml(dmStory.public_id || dmStory.id)}" aria-label="${escHtml(c.other_nickname || c.other_username)} hikayesini aç"><span class="dm-story-ring${isStoryViewed(dmStory) ? ' viewed' : ''}">${hasUsableAvatar({ avatar: c.other_avatar, avatar_removed: c.other_avatar_removed }) ? `<img src="${escHtml(c.other_avatar)}" class="dm-story-avatar-media" alt="" />` : '<span class="dm-story-avatar-media avatar-placeholder"><i class="fas fa-user"></i></span>'}</span>${!isSelf && c.other_presence_visible && isDmPresenceOnline(c.other_last_active) ? '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>' : ''}</button>`
+      ? `<button type="button" class="dm-story-avatar-link" data-story-id="${escHtml(dmStory.public_id || dmStory.id)}" aria-label="${escHtml(c.other_nickname || c.other_username)} hikayesini aç"><span class="dm-story-ring${isStoryViewed(dmStory) ? ' viewed' : ''}">${hasUsableAvatar({ avatar: c.other_avatar, avatar_removed: c.other_avatar_removed }) ? `<img src="${escHtml(c.other_avatar)}" class="av-foto dm-story-avatar-media" alt="" />` : '<span class="dm-story-avatar-media avatar-placeholder"><i class="fas fa-user"></i></span>'}</span>${!isSelf && c.other_presence_visible && isDmPresenceOnline(c.other_last_active) ? '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>' : ''}</button>`
       : `<span class="dm-conv-avatar-link dm-presence-avatar" aria-label="${escHtml(c.other_username)} sohbetini aç">${avatarHTML}${!isSelf && c.other_presence_visible && isDmPresenceOnline(c.other_last_active) ? '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>' : ''}</span>`;
     const isUser1 = String(c.user1_id) === String(currentUser.id);
     const muteForever = Number(c[isUser1 ? 'mute_forever_user1' : 'mute_forever_user2']) === 1;
@@ -19461,7 +19497,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
       ${suggestedUsers.length
           ? `<div class="dm-suggestions-rail">${suggestedUsers.map(user => {
             const avatar = hasUsableAvatar(user)
-              ? `<img src="${escHtml(user.avatar)}" alt="" />`
+              ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />`
               : '<span class="avatar-placeholder"><i class="fas fa-user"></i></span>';
             const requestStatus = suggestionStatuses[String(user.username || '').toLocaleLowerCase('tr-TR')];
             return `<article class="dm-suggestion-card">
@@ -19557,11 +19593,11 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
     const ownRecentLikers = Array.isArray(ownNote?.recent_likers) ? ownNote.recent_likers.slice(0, 3) : [];
     const noteLikersHTML = likers => likers.length
       ? `<span class="dm-note-likers" aria-label="Son beğenenler">${likers.map(liker => hasUsableAvatar(liker)
-        ? `<img class="dm-note-liker-avatar" src="${escHtml(liker.avatar)}" alt="${escHtml(liker.nickname || liker.username)}" />`
+        ? `<img class="av-foto dm-note-liker-avatar" src="${escHtml(liker.avatar)}" alt="${escHtml(liker.nickname || liker.username)}" />`
         : `<span class="dm-note-liker-avatar is-placeholder" aria-label="${escHtml(liker.nickname || liker.username)}"><i class="fas fa-user"></i></span>`).join('')}</span>`
       : '';
     const noteButton = (note, own = false) => {
-      const avatar = hasUsableAvatar(note) ? `<img src="${escHtml(note.avatar)}" alt="" />` : '<i class="fas fa-user"></i>';
+      const avatar = hasUsableAvatar(note) ? `<img class="av-foto" src="${escHtml(note.avatar)}" alt="" />` : '<i class="fas fa-user"></i>';
       const label = own ? 'Notun' : (note.nickname || note.username || 'Kullanıcı');
       const recentLikers = own && Array.isArray(note.recent_likers) ? note.recent_likers.slice(0, 3) : [];
       const closeFriendsNote = Number(note.close_friends_only) === 1 || note.close_friends_only === true;
@@ -19576,7 +19612,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
     strip.innerHTML = `<button type="button" class="dm-note-card dm-note-create${ownNote ? ' has-note' : ''}" id="dm-note-create" style="--dm-note-color:${escHtml(/^#[0-9a-f]{6}$/i.test(ownNote?.background_color || '') ? ownNote.background_color : '#242731')}" aria-label="${ownNote ? 'Notunu düzenle' : 'Not ekle'}">
       ${ownNote?.song_title ? `<span class="dm-note-song-title"><i class="fas fa-music" aria-hidden="true"></i><span>${escHtml(ownNote.song_title)}</span></span>` : ''}
       ${ownNote?.content ? `<span class="dm-note-preview">${escHtml(ownNote.content)}</span>` : ''}
-      <span class="dm-note-avatar">${ownNote && hasUsableAvatar(currentUser) ? `<img src="${escHtml(currentUser.avatar)}" alt="" />` : '<i class="fas fa-plus"></i>'}${ownNote?.song_id ? '<i class="fas fa-music dm-note-music-mark"></i>' : ''}</span>
+      <span class="dm-note-avatar">${ownNote && hasUsableAvatar(currentUser) ? `<img class="av-foto" src="${escHtml(currentUser.avatar)}" alt="" />` : '<i class="fas fa-plus"></i>'}${ownNote?.song_id ? '<i class="fas fa-music dm-note-music-mark"></i>' : ''}</span>
       <span class="dm-note-label">${ownNote ? 'Notun' : 'Not ekle'}</span>
       ${noteLikersHTML(ownRecentLikers)}
     </button>${otherNotes.map(note => noteButton(note)).join('')}`;
@@ -20127,7 +20163,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
         <label>Arkadaşlar</label>
         <div id="new-dm-friends" style="max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
           ${accepted.map(f => `<button class="btn btn-outline btn-sm" style="justify-content:flex-start;gap:8px" data-action="open-dm" data-username="${escHtml(f.other_username)}">
-            ${hasUsableAvatar({ avatar: f.other_avatar, avatar_removed: f.other_avatar_removed }) ? `<img src="${escHtml(f.other_avatar)}" class="avatar-sm" style="width:24px;height:24px" />` : `<div class="avatar-sm avatar-placeholder" style="width:24px;height:24px"><i class="fas fa-user" style="font-size:10px"></i></div>`}
+            ${hasUsableAvatar({ avatar: f.other_avatar, avatar_removed: f.other_avatar_removed }) ? `<img src="${escHtml(f.other_avatar)}" class="av-foto avatar-sm" style="width:24px;height:24px" />` : `<div class="avatar-sm avatar-placeholder" style="width:24px;height:24px"><i class="fas fa-user" style="font-size:10px"></i></div>`}
             <span class="user-identity"><strong>${escHtml(f.other_nickname || f.other_username)}</strong><small>@${escHtml(f.other_username)}</small></span>
           </button>`).join('')}
         </div>
@@ -20389,7 +20425,7 @@ async function renderDMChat(username) {
         <button class="btn btn-ghost btn-sm dm-mobile-back-btn" id="dm-mobile-back-btn" style="display:none;padding:4px 8px"><i class="fas fa-arrow-left"></i></button>
         <a href="${profileRoute(other.username)}" data-link class="dm-chat-avatar-link dm-presence-avatar" aria-label="${escHtml(other.username)} profilini aç">
           ${hasUsableAvatar(other)
-            ? `<img src="${escHtml(other.avatar)}" class="avatar-sm" style="flex-shrink:0" />`
+            ? `<img src="${escHtml(other.avatar)}" class="av-foto avatar-sm" style="flex-shrink:0" />`
             : `<div class="avatar-sm avatar-placeholder" style="flex-shrink:0"><i class="fas fa-user"></i></div>`}
           ${!isSelfConversation && other.presence_visible && isDmPresenceOnline(other.last_active) ? '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>' : ''}
         </a>
@@ -20427,7 +20463,7 @@ async function renderDMChat(username) {
       <div class="dm-peer-typing-row" hidden aria-live="polite">
         <a href="${profileRoute(other.username)}" data-link class="dm-peer-typing-avatar" aria-label="${escHtml(other.nickname || other.username)} profilini aç">
           ${hasUsableAvatar(other)
-            ? `<img src="${escHtml(other.avatar)}" alt="" />`
+            ? `<img class="av-foto" src="${escHtml(other.avatar)}" alt="" />`
             : '<span class="avatar-placeholder"><i class="fas fa-user" aria-hidden="true"></i></span>'}
         </a>
         <span class="dm-peer-typing-bubble" role="img" aria-label="Yazıyor"><span class="dm-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
@@ -22713,7 +22749,7 @@ function dmMessageHTML(m, myId, selMode, previousMessage = null) {
     </div>
     ${!isOwn && !isContinued
       ? `<a href="${senderProfile}" data-link class="dm-msg-avatar-link" aria-label="${escHtml(senderName)} profilini aç">${hasUsableAvatar({ avatar: m.sender_avatar, avatar_removed: m.sender_avatar_removed })
-          ? `<img src="${escHtml(m.sender_avatar)}" class="avatar-sm" style="flex-shrink:0" />`
+          ? `<img src="${escHtml(m.sender_avatar)}" class="av-foto avatar-sm" style="flex-shrink:0" />`
           : `<div class="avatar-sm avatar-placeholder" style="flex-shrink:0"><i class="fas fa-user"></i></div>`}</a>`
       : ''}
     <div class="dm-msg-content">
@@ -22782,7 +22818,7 @@ function showDmReactionUsers(reactionsValue, activeEmoji = '') {
       const name = user.nickname || user.username || 'Kullanıcı';
       const avatar = hasUsableAvatar({ avatar: user.avatar, avatar_removed: user.avatar_removed });
       return `<div class="dm-reaction-user">
-        ${avatar ? `<img src="${escHtml(user.avatar)}" alt="" />` : '<span class="dm-reaction-user-placeholder"><i class="fas fa-user" aria-hidden="true"></i></span>'}
+        ${avatar ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />` : '<span class="dm-reaction-user-placeholder"><i class="fas fa-user" aria-hidden="true"></i></span>'}
         <span><strong>${escHtml(name)}</strong>${user.username ? `<small>@${escHtml(user.username)}</small>` : ''}</span>
       </div>`;
     }).join('');
@@ -23618,7 +23654,7 @@ async function renderNotifications(app) {
     }
     list.innerHTML = `<div class="notif-page-list">${notifs.map(n => `
       <div class="notif-page-item card card-body${n.is_read ? '' : ' notif-page-unread'}${n.link ? ' notif-page-clickable' : ''}" data-notification-type="${escHtml(n.type)}"${n.link ? ` data-notification-link="${escHtml(n.link)}" role="group" aria-label="Bildirim: ${escHtml(n.body)}" tabindex="0"` : ''}>
-        ${n.actor_avatar ? `<img src="${escHtml(n.actor_avatar)}" class="notification-avatar" alt="" />` : `<div class="notification-avatar notification-avatar-placeholder"><i class="fas fa-bell"></i></div>`}
+        ${n.actor_avatar ? `<img src="${escHtml(n.actor_avatar)}" class="av-foto notification-avatar" alt="" />` : `<div class="notification-avatar notification-avatar-placeholder"><i class="fas fa-bell"></i></div>`}
         <div class="notif-page-copy">
           ${['announcement', 'account_email_reminder', 'listening_room_manager'].includes(n.type) && n.title ? `<strong class="notif-page-title">${escHtml(n.title)}</strong>` : ''}
           <div class="notif-page-body">${escHtml(n.body)}</div>
@@ -23699,7 +23735,7 @@ async function renderVmb(app, section = 'home') {
 
   const memberHTML = members.length ? members.map(member => {
     const avatar = member.avatar && !member.avatar_removed
-      ? `<img src="${escHtml(member.avatar)}" alt="" />`
+      ? `<img class="av-foto" src="${escHtml(member.avatar)}" alt="" />`
       : '<span class="vmb-member-avatar-fallback"><i class="fas fa-user"></i></span>';
     return `<a href="${profileRoute(member.username)}" data-link class="vmb-member-card">${avatar}<span><strong>${escHtml(member.nickname || member.username)}</strong><small>@${escHtml(member.username)}</small></span><i class="fas fa-arrow-right"></i></a>`;
   }).join('') : '<div class="vmb-empty"><i class="fas fa-users-slash"></i><p>Henüz üye bulunmuyor.</p></div>';
@@ -24071,7 +24107,7 @@ async function renderFriends(app) {
               <div class="friends-panel-heading"><span class="friends-panel-icon"><i class="fas fa-star"></i></span><span><b>Yakın arkadaşların</b><small>Profildeki üç nokta menüsünden karşılıklı arkadaşlarını ekleyebilirsin.</small></span></div>
               ${closeFriendsError ? `<div class="empty-state"><i class="fas fa-triangle-exclamation"></i><p>${escHtml(closeFriendsError)}</p></div>` : closeFriends.length ? closeFriends.map(friend => `<div class="friend-suggestion-card close-friend-card">
                 <a class="friend-suggestion-identity" href="${profileRoute(friend.username)}" data-link>
-                  ${hasUsableAvatar(friend) ? `<img src="${escHtml(friend.avatar)}" class="avatar-sm" alt="" />` : '<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>'}
+                  ${hasUsableAvatar(friend) ? `<img src="${escHtml(friend.avatar)}" class="av-foto avatar-sm" alt="" />` : '<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>'}
                   <span><strong>${escHtml(friend.nickname || friend.username)}</strong><small>@${escHtml(friend.username)}</small></span>
                 </a>
                 <button type="button" class="btn btn-ghost btn-sm close-friend-remove" data-username="${escHtml(friend.username)}" title="Yakın arkadaşlardan çıkar" aria-label="@${escHtml(friend.username)} kullanıcısını yakın arkadaşlardan çıkar"><i class="fas fa-star"></i></button>
@@ -24104,7 +24140,7 @@ async function renderFriends(app) {
           <div class="friends-panel-heading"><span class="friends-panel-icon"><i class="fas fa-wand-magic-sparkles"></i></span><span><b>Önerilenler</b><small>Senin için seçilen yeni kişiler</small></span></div>
           ${suggestionsError ? `<div class="empty-state"><i class="fas fa-triangle-exclamation"></i><p>${escHtml(suggestionsError)}</p></div>` : suggestions.length ? suggestions.map(user => `<div class="friend-suggestion-card">
             <a class="friend-suggestion-identity" href="${profileRoute(user.username)}" data-link>
-              ${hasUsableAvatar(user) ? `<img src="${escHtml(user.avatar)}" class="avatar-sm" alt="" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
+              ${hasUsableAvatar(user) ? `<img src="${escHtml(user.avatar)}" class="av-foto avatar-sm" alt="" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
               <span><strong>${escHtml(user.nickname || user.username)}</strong><small>@${escHtml(user.username)}</small></span>
             </a>
             <button class="btn btn-outline btn-sm suggestion-add-btn" data-username="${escHtml(user.username)}"><i class="fas fa-user-plus"></i><span>Takip et</span></button>
@@ -24167,7 +24203,7 @@ async function renderFriends(app) {
             ? `<button class="btn btn-primary btn-sm send-friend-btn" data-username="${escHtml(u.username)}" data-silent-request="1"><i class="fas fa-user-plus"></i> Arkadaş ekle</button>`
             : `<button class="btn ${requestPending || accepted ? 'btn-outline' : 'btn-primary'} btn-sm send-friend-btn" data-username="${escHtml(u.username)}" ${requestPending || accepted ? 'disabled' : ''}><i class="fas fa-user-plus"></i> ${accepted ? 'Arkadaşsınız' : requestPending ? 'İstek gönderildi' : 'Arkadaş ekle'}</button>`;
         return `<div class="search-user-row${blockedByMe ? ' is-blocked' : ''}" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
-        ${hasUsableAvatar(u) ? `<img src="${escHtml(u.avatar)}" class="avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
+        ${hasUsableAvatar(u) ? `<img src="${escHtml(u.avatar)}" class="av-foto avatar-sm" />` : `<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>`}
         <a href="${profileRoute(u.username)}" data-link class="user-identity" style="flex:1;color:var(--text-primary);font-size:14px"><strong>${escHtml(u.nickname || u.username)}</strong><small>@${escHtml(u.username)}</small></a>
         ${action}
       </div>`; }).join('');
@@ -24260,7 +24296,7 @@ function friendItemHTML(f, type, myId) {
     </div>`;
   }
   return `<div class="card card-body friend-card" data-type="${type}" data-username="${escHtml(other_username)}" style="margin-bottom:8px;display:flex;align-items:center;gap:10px;${type === 'accepted' ? 'cursor:pointer;' : ''}">
-    ${other_avatar ? `<img src="${escHtml(other_avatar)}" class="avatar-md" />` : `<div class="avatar-md avatar-placeholder"><i class="fas fa-user"></i></div>`}
+    ${other_avatar ? `<img src="${escHtml(other_avatar)}" class="av-foto avatar-md" />` : `<div class="avatar-md avatar-placeholder"><i class="fas fa-user"></i></div>`}
     <div style="flex:1">
       <a href="${profileRoute(other_username)}" data-link class="user-identity" style="font-weight:600;font-size:14px;color:var(--text-primary)"><strong>${escHtml(other_nickname)} ${redVerificationIconHTML(f.other_is_red_verified, f.other_red_verified_at)}</strong><small>@${escHtml(other_username)}</small></a>
       ${type === 'outgoing' ? `<div style="font-size:11px;color:var(--text-muted)"><i class="fas fa-clock"></i> Beklemede</div>` : ''}
@@ -24278,7 +24314,7 @@ function friendItemHTML(f, type, myId) {
 function blockItemHTML(b) {
   const isDeleted = b.is_deleted == 1 || b.is_deleted === true;
   return `<div class="card card-body" style="margin-bottom:8px;display:flex;align-items:center;gap:10px${isDeleted ? ';opacity:0.55' : ''}">
-    ${!isDeleted && b.avatar ? `<img src="${escHtml(b.avatar)}" class="avatar-md" />` : `<div class="avatar-md avatar-placeholder"><i class="fas fa-${isDeleted ? 'user-slash' : 'user'}"></i></div>`}
+    ${!isDeleted && b.avatar ? `<img src="${escHtml(b.avatar)}" class="av-foto avatar-md" />` : `<div class="avatar-md avatar-placeholder"><i class="fas fa-${isDeleted ? 'user-slash' : 'user'}"></i></div>`}
     <div style="flex:1">
       <div style="font-weight:600;font-size:14px${isDeleted ? ';color:var(--text-muted);font-style:italic' : ''}">
         ${isDeleted ? 'hesap_gidddiiii' : escHtml(b.username)}
@@ -25460,7 +25496,7 @@ const ArkadasDinliyor = (() => {
   const ad = u => u.nickname || u.username;
   function yuz(u) {
     const src = hasUsableAvatar(u) ? u.avatar : defaultAvatarUrl;
-    return src ? `<img src="${escHtml(src)}" alt="" loading="lazy" />` : `<b>${escHtml(ad(u).slice(0, 1).toLocaleUpperCase('tr-TR'))}</b>`;
+    return src ? `<img class="av-foto" src="${escHtml(src)}" alt="" loading="lazy" />` : `<b>${escHtml(ad(u).slice(0, 1).toLocaleUpperCase('tr-TR'))}</b>`;
   }
   function ciz() {
     const h = new Map();
@@ -26076,7 +26112,7 @@ let listeningAnchor = null;
 
 function listeningMemberAvatarHTML(member) {
   return hasUsableAvatar(member)
-    ? `<img src="${escHtml(member.avatar)}" alt="" loading="lazy" />`
+    ? `<img class="av-foto" src="${escHtml(member.avatar)}" alt="" loading="lazy" />`
     : '<span class="lr-member-ph avatar-placeholder"><i class="fas fa-user" aria-hidden="true"></i></span>';
 }
 
@@ -26676,8 +26712,24 @@ function createYouTubeAudio(youtubeId) {
     youtubeId,
     src: 'https://www.youtube.com/watch?v=' + youtubeId,
     _paused: true, ended: false, _vol: getMediaVolume(), _metaFired: false,
-    _wantPlay: false, _everStarted: false, _needsUnmute: false, _playIntentAt: 0, _retryTimers: null, _probedDuration: 0, _listeners: {}, dataset: {},
+    _wantPlay: false, _everStarted: false, _needsUnmute: false, _playIntentAt: 0, _retryTimers: null, _probedDuration: 0, _sonKonum: 0, _listeners: {}, dataset: {},
     _isActive() { return shared.active === this; },
+    // Tek bir gizli YouTube oynaticisi var. Baska bir sarki devralinca bu sarki
+    // kaldigi yeri not eder; yeniden "oynat" denince oradan surer.
+    _birak() {
+      const konum = this.ended ? 0 : this.currentTime, sure = this.duration, caliyordu = !this._paused;
+      this._sonKonum = konum; this._probedDuration = Math.floor(sure) || this._probedDuration;
+      this._wantPlay = false; this._paused = true; this._everStarted = false;
+      this._clearAutoRetry(); this._stopPoll();
+      if (caliyordu) this._emit('pause');
+    },
+    _devral() {
+      if (this._isActive()) return;
+      const eski = shared.active;
+      if (eski) eski._birak();
+      shared.active = this;
+      this._everStarted = false; this.ended = false;
+    },
     // Sessiz başlat: tarayıcılar "muted autoplay"e kullanıcı hareketi olmadan da izin verir.
     // Oynamaya başlayınca (PLAYING) sesi geri açıyoruz — ses kesintisi anlıktır.
     // Tarayici, kullanici hareketi disinda sesli oynatmayi engeller. Hareket SIRASINDAYSAK
@@ -26696,7 +26748,7 @@ function createYouTubeAudio(youtubeId) {
           this._needsUnmute = true;
         }
       } catch { /* yoksay */ }
-      try { shared.player.loadVideoById(this.youtubeId); this._everStarted = true; } catch { /* yoksay */ }
+      try { shared.player.loadVideoById({ videoId: this.youtubeId, startSeconds: this._sonKonum || 0 }); this._everStarted = true; } catch { /* yoksay */ }
       this._scheduleAutoRetry();
     },
     // Oynat komutu iframe'e postMessage ile gittigi icin kullanici hareketi
@@ -26732,6 +26784,7 @@ function createYouTubeAudio(youtubeId) {
     play() {
       this._wantPlay = true;
       this._playIntentAt = Date.now();
+      this._devral();
       if (!(shared.ready && shared.player && this._isActive())) {
         // Oynatıcı henüz kurulmadı: hazır olunca (onReady) ya da ilk kullanıcı
         // hareketinde kaldığı yerden devam eder.
@@ -26758,8 +26811,12 @@ function createYouTubeAudio(youtubeId) {
       this._probedDuration = value;
       if (!this._metaFired) { this._metaFired = true; this._emit('loadedmetadata'); }
     },
-    get currentTime() { try { return (this._isActive() && shared.player?.getCurrentTime) ? (shared.player.getCurrentTime() || 0) : 0; } catch { return 0; } },
-    set currentTime(value) { try { if (shared.ready && shared.player && this._isActive()) shared.player.seekTo(Number(value) || 0, true); } catch {} },
+    get currentTime() { try { return (this._isActive() && this._everStarted && shared.player?.getCurrentTime) ? (shared.player.getCurrentTime() || 0) : this._sonKonum; } catch { return this._sonKonum; } },
+    // Henuz baslamadiysa konumu sakla: calma dogrudan oradan baslar.
+    set currentTime(value) {
+      this._sonKonum = Math.max(0, Number(value) || 0);
+      try { if (shared.ready && shared.player && this._isActive() && this._everStarted) shared.player.seekTo(this._sonKonum, true); } catch {}
+    },
     get volume() { return this._vol; },
     set volume(value) { this._vol = Math.min(1, Math.max(0, Number(value) || 0)); try { if (shared.ready && shared.player && this._isActive()) shared.player.setVolume(Math.round(this._vol * 100)); } catch {} },
     get muted() { return this._vol === 0; },
@@ -26770,14 +26827,18 @@ function createYouTubeAudio(youtubeId) {
     loop: false,
     preload: 'metadata',
     get currentSrc() { return this.src; },
-    // YouTube'da ayri bir "yukle" adimi yok: video zaten cue edilmis durumda.
-    load() { /* islem gerekmez */ },
+    // YouTube'da ayri bir "yukle" adimi yok; sure bilinmiyorsa olculur ki
+    // loadedmetadata bekleyen onizleme ekranlari calisabilsin.
+    load() { if (!(this.duration > 0)) probeYouTubeDuration(this.youtubeId).then(sn => this.setProbedDuration(sn)).catch(() => {}); },
     removeAttribute(name) { if (name === 'src') { try { this.pause(); } catch { /* yoksay */ } } },
     setAttribute() { /* islem gerekmez */ },
     // 4 = HAVE_ENOUGH_DATA. Sure okunabiliyorsa metadata hazir demektir.
     get readyState() { return this.duration > 0 ? 4 : 0; }
   };
-  if (shared.active && shared.active !== adapter) { try { shared.active._clearAutoRetry?.(); } catch {} }
+  // Baska bir sarki CALIYORSA oynaticiyi elinden alma; bu sarki ancak "oynat"
+  // denince devralir. Yoksa bir sarkinin sayfasini acmak muzigi susturuyordu.
+  if (shared.active && !shared.active._paused) return adapter;
+  if (shared.active) shared.active._birak();
   shared.active = adapter;
   if (shared.ready && shared.player) adapter._onReady();
   return adapter;
@@ -26792,6 +26853,57 @@ function createSongMedia(url, song) {
     ytId = (song && (song.youtube_id || (song.source === 'youtube' ? parseYouTubeIdFromUrl(url) : ''))) || parseYouTubeIdFromUrl(url);
   } catch { ytId = ''; }
   return ytId ? createYouTubeAudio(ytId) : new Audio(url);
+}
+
+/* Paylasim ekranlarindaki muzik onizlemesi.
+ * Eskiden duz <audio> kullaniliyordu; YouTube sarkisinda tarayici "islem
+ * desteklenmiyor" diyordu. Bu nesne <audio> gibi kullanilir ama sarkinin
+ * kaynagina gore dogru oynaticiyi secer. Ekran kapaninca kendisi susar. */
+function createPreviewPlayer(dugme, sarkiAl) {
+  let medya = null, adres = '', konum = 0, istek = false, bekci = null;
+  const dinleyen = { ended: [], timeupdate: [] };
+  const haber = ad => { o['on' + ad]?.(); dinleyen[ad].forEach(f => f()); };
+  const birak = () => {
+    istek = false; clearInterval(bekci); bekci = null;
+    if (!medya) return;
+    const m = medya; medya = null;
+    try { m.pause(); m.removeAttribute('src'); if (!m.youtubeId) m.load(); } catch { /* yoksay */ }
+    untrackMediaAudio(m);
+  };
+  const o = {
+    onended: null, ontimeupdate: null, style: {},
+    get src() { return adres ? new URL(adres, location.href).href : ''; },
+    set src(v) { if (v !== adres) { birak(); adres = v || ''; konum = 0; } },
+    removeAttribute(ad) { if (ad === 'src') { birak(); adres = ''; konum = 0; } },
+    load() { /* calmaya basinca yuklenir */ },
+    addEventListener(ad, f) { dinleyen[ad]?.push(f); },
+    get paused() { return !istek; },
+    get duration() { return medya ? medya.duration : NaN; },
+    get currentTime() { return medya ? medya.currentTime : konum; },
+    set currentTime(v) { konum = Math.max(0, Number(v) || 0); if (medya) medya.currentTime = konum; },
+    pause() { istek = false; clearInterval(bekci); bekci = null; try { medya?.pause(); } catch { /* yoksay */ } },
+    async play() {
+      if (!adres) throw new Error('Bu şarkının önizlemesi yok.');
+      // Asil muzikle ust uste calmasin.
+      if (currentAudio && currentAudio !== medya && !currentAudio.paused) currentAudio.pause();
+      if (!medya) {
+        const m = medya = trackMediaAudio(createSongMedia(adres, sarkiAl?.() || { audio_url: adres }));
+        m.addEventListener('timeupdate', () => { if (medya === m && istek) haber('timeupdate'); });
+        m.addEventListener('ended', () => { if (medya === m) { istek = false; haber('ended'); } });
+      }
+      medya.currentTime = konum;
+      istek = true;
+      clearInterval(bekci);
+      bekci = setInterval(() => { if (!dugme?.isConnected || dugme.closest('.modal-overlay.hidden')) birak(); }, 400);
+      try { await medya.play(); }
+      catch (hata) {
+        if (hata?.name === 'AbortError') return;
+        istek = false;
+        throw new Error(hata?.name === 'NotAllowedError' ? 'Tarayıcı sesi engelledi, tekrar dokun.' : 'Bu şarkının önizlemesi açılamadı.');
+      }
+    }
+  };
+  return o;
 }
 
 /* ===== Playliste ekle (global) =====
@@ -27783,7 +27895,7 @@ async function renderMusicDetail(app, slug) {
             <div class="song-detail-uploader">
               <span style="font-size:12px;color:var(--text-muted)">Yükleyen: </span>
               <a href="${profileRoute(song.uploader_username)}" data-link class="song-detail-uploader-link">
-                ${song.uploader_avatar ? `<img src="${escHtml(song.uploader_avatar)}" class="avatar-xs" />` : `<div class="avatar-xs avatar-placeholder"><i class="fas fa-user" style="font-size:9px"></i></div>`}
+                ${song.uploader_avatar ? `<img src="${escHtml(song.uploader_avatar)}" class="av-foto avatar-xs" />` : `<div class="avatar-xs avatar-placeholder"><i class="fas fa-user" style="font-size:9px"></i></div>`}
                 ${escHtml(song.uploader_username)}
               </a>
             </div>
@@ -28694,7 +28806,7 @@ async function loadStoriesBar(container) {
     if (!visibleGroups.length && !currentUser) { container.innerHTML = ''; return; }
     const ownGroup = visibleGroups.find(group => group.user_id === ownUserId);
     const otherGroups = visibleGroups.filter(group => group.user_id !== ownUserId);
-    container.innerHTML = `<div class="stories-strip"><div class="stories-scroll">${currentUser ? `<div class="story-own-wrap ${ownGroup ? 'has-story' : 'no-story'} ${ownGroup && ownGroup.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}"><button type="button" class="story-user story-own" data-story-group="-1"><span class="story-ring">${currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}</span><small>Hikayen</small></button><button type="button" class="story-add-corner" id="story-add-btn" aria-label="Hikaye ekle"><i class="fas fa-plus"></i></button></div>` : ''}${otherGroups.map((group, index) => `<button type="button" class="story-user ${group.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? ' is-close-friends' : ''}" data-story-group="${index}"><span class="story-ring">${group.avatar && !group.avatar_removed ? `<img src="${escHtml(group.avatar)}" class="story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? '<i class="fas fa-star story-close-mark" title="Yakın arkadaşlara özel"></i>' : ''}</span><small>${escHtml(group.username)}${redVerificationIconHTML(group.is_red_verified, group.red_verified_at)}</small></button>`).join('')}</div></div>`;
+    container.innerHTML = `<div class="stories-strip"><div class="stories-scroll">${currentUser ? `<div class="story-own-wrap ${ownGroup ? 'has-story' : 'no-story'} ${ownGroup && ownGroup.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}"><button type="button" class="story-user story-own" data-story-group="-1"><span class="story-ring">${currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="av-foto story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}</span><small>Hikayen</small></button><button type="button" class="story-add-corner" id="story-add-btn" aria-label="Hikaye ekle"><i class="fas fa-plus"></i></button></div>` : ''}${otherGroups.map((group, index) => `<button type="button" class="story-user ${group.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? ' is-close-friends' : ''}" data-story-group="${index}"><span class="story-ring">${group.avatar && !group.avatar_removed ? `<img src="${escHtml(group.avatar)}" class="av-foto story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? '<i class="fas fa-star story-close-mark" title="Yakın arkadaşlara özel"></i>' : ''}</span><small>${escHtml(group.username)}${redVerificationIconHTML(group.is_red_verified, group.red_verified_at)}</small></button>`).join('')}</div></div>`;
     const openGroup = index => {
       const group = groupedStories[index];
       let storyIndex = group.stories.findIndex(story => !storyLooksViewed(story));
@@ -29391,7 +29503,7 @@ async function renderStoryRoute(app, storyId) {
         <article class="story-route" aria-label="@${escHtml(story.username)} kullanıcısının hikayesi">
           <div class="story-route-progress" aria-label="Hikaye ilerlemesi">${(currentGroup?.stories || [story]).map((item, index) => `<span class="${index < Math.max(0, currentGroupIndex) ? 'complete' : ''}"><i ${index === Math.max(0, currentGroupIndex) ? 'id="story-route-progress-fill"' : ''}></i></span>`).join('')}</div>
           <header class="story-route-head">
-            ${hasUsableAvatar(story) ? `<img src="${escHtml(story.avatar)}" alt="" />` : '<span class="story-route-avatar"><i class="fas fa-user"></i></span>'}
+            ${hasUsableAvatar(story) ? `<img class="av-foto" src="${escHtml(story.avatar)}" alt="" />` : '<span class="story-route-avatar"><i class="fas fa-user"></i></span>'}
             <span class="story-route-identity"><b>${escHtml(story.username)}${redVerificationIconHTML(story.is_red_verified, story.red_verified_at)}</b><small>${timeAgo(story.created_at)}</small></span>
             <span class="story-route-count">${currentGroupIndex + 1}/${currentGroup?.stories.length || 1}</span>
             <button type="button" class="story-route-icon" id="story-route-share" aria-label="Hikayeyi paylaş" title="Paylaş"><i class="fas fa-paper-plane"></i></button>
@@ -29960,7 +30072,7 @@ async function showPhotoLikes(photoId) {
     results.innerHTML = likers.map(user => `
       <a class="photo-likes-person" href="${profileRoute(user.username)}" data-link>
         ${hasUsableAvatar(user)
-          ? `<img src="${escHtml(user.avatar)}" alt="" />`
+          ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />`
           : '<span class="photo-likes-avatar"><i class="fas fa-user" aria-hidden="true"></i></span>'}
         <span class="photo-likes-person-name" style="--user-name-color:${escHtml(user.name_color || 'var(--text-primary)')}">
           <strong>${escHtml(user.nickname || user.username)}</strong><small>@${escHtml(user.username)}</small>
@@ -31101,7 +31213,7 @@ async function showPhotoEditModal(photoId, returnPath = '/fotograflar') {
             </div>
             <div class="dm-note-song-controls"><button type="button" id="edit-photo-song-preview" aria-label="Müzik önizlemesini oynat" disabled><i class="fas fa-play"></i></button><span><strong id="edit-photo-song-time">0:00 – 0:30</strong><small id="edit-photo-song-duration">Başlangıç noktasını kaydırarak ayarla</small></span></div>
           </div>
-          <audio id="edit-photo-song-audio" preload="none" style="display:none"></audio>
+          
         </section>
         <section class="photo-edit-options">
           <label class="photo-edit-option"><span><i class="fas fa-heart"></i><span><strong>Beğeniler</strong><small>Fotoğraf beğenilebilsin</small></span></span><input id="edit-photo-likes" type="checkbox" ${pendingDraft ? (pendingDraft.likes ? 'checked' : '') : photo.show_likes !== 0 ? 'checked' : ''} /></label>
@@ -31119,8 +31231,8 @@ async function showPhotoEditModal(photoId, returnPath = '/fotograflar') {
     const songInput = $('#edit-photo-song');
     const songStart = $('#edit-photo-start');
     const songWaveform = $('#edit-photo-song-waveform');
-    const songAudio = $('#edit-photo-song-audio');
     const songPreviewButton = $('#edit-photo-song-preview');
+    const songAudio = createPreviewPlayer(songPreviewButton, () => selectedPhotoSong);
     const songTiming = $('#edit-photo-song-timing');
     const originalSongStart = Number(pendingDraft?.start ?? photo.song_start_seconds) || 0;
     const formatSongTime = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -31315,7 +31427,7 @@ function showPhotoUploadModal() {
           <div class="social-compose-advanced-fields">
             <div class="form-group"><label>Müzik ekle</label><input id="photo-song-search" placeholder="Şarkı veya sanatçı ara..." /><div id="photo-song-list" class="story-song-list"><div class="loading-center"><div class="spinner"></div></div></div><input id="photo-song" type="hidden" /><div id="photo-song-player" class="story-selected-song" hidden></div>
               <div id="photo-song-timing" class="media-song-timing" hidden><div class="dm-note-waveform media-song-waveform" id="photo-song-waveform" aria-label="Müzik kesitinin başlangıcını seç"><div class="dm-note-waveform-bars" id="photo-song-waveform-bars" aria-hidden="true"></div><span class="dm-note-waveform-selection" aria-hidden="true"></span><input id="photo-song-start" type="range" min="0" max="0" value="0" step="1" disabled aria-label="Müzik başlangıç zamanı" /></div><div class="dm-note-song-controls"><button type="button" id="photo-song-preview" aria-label="Seçilen kesiti önizle" disabled><i class="fas fa-play"></i></button><span><strong id="photo-song-time">0:00 – 0:30</strong><small id="photo-song-duration">30 saniyelik kesit</small></span></div></div>
-              <audio id="photo-song-preview-player" preload="none" style="display:none"></audio>
+              
             </div>
           </div>
         </details>
@@ -31341,7 +31453,7 @@ function showPhotoUploadModal() {
   const songInput = document.getElementById('photo-song');
   let selectedSong = null;
   const previewBtn = document.getElementById('photo-song-preview');
-  const previewPlayer = document.getElementById('photo-song-preview-player');
+  const previewPlayer = createPreviewPlayer(previewBtn, () => selectedSong);
   const start = document.getElementById('photo-song-start');
   const time = document.getElementById('photo-song-time');
   const timing = document.getElementById('photo-song-timing');
@@ -31542,8 +31654,8 @@ function showPhotoUploadModal() {
     const targetTime = Math.max(0, Number(start.value) || 0);
     if (previewPlayer.paused) {
       previewPlayer.currentTime = targetTime;
-      const stopAt = Math.min(previewPlayer.duration || Infinity, targetTime + 30);
       previewPlayer.ontimeupdate = () => {
+        const stopAt = Math.min(previewPlayer.duration || Infinity, (Number(start.value) || 0) + 30);
         if (previewPlayer.currentTime < stopAt) return;
         previewPlayer.pause();
         previewPlayer.currentTime = stopAt;
@@ -33449,7 +33561,7 @@ function openPhotoSendSheet({ items, onSend, onEdit, onRemove, caption = '' }) {
         place(field);
         box.innerHTML = items.map((user, index) => `
           <button type="button" class="comment-mention-item${index === 0 ? ' is-active' : ''}" data-username="${escHtml(user.username)}">
-            ${hasUsableAvatar(user) ? `<img src="${escHtml(user.avatar)}" alt="" />` : '<span class="comment-mention-ph"><i class="fas fa-user"></i></span>'}
+            ${hasUsableAvatar(user) ? `<img class="av-foto" src="${escHtml(user.avatar)}" alt="" />` : '<span class="comment-mention-ph"><i class="fas fa-user"></i></span>'}
             <span><strong>${escHtml(user.nickname || user.username)}</strong><small>@${escHtml(user.username)}</small></span>
           </button>`).join('');
       } catch { close(); }

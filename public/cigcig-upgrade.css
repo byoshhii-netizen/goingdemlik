@@ -6047,3 +6047,16 @@ html[data-theme="light"] { --calan: #0f7a37; }
   #app > .container.page { padding-top: 12px; padding-bottom: 0; }
   body.home-page #app > .container.page, #app > .container.page.profile-page, #app > .container.page.photos-page, #app > .container.page.yt-page { padding-top: 0; }
 }
+
+/* === Profil fotograflari: TEK KURAL ===
+   Sitede basilan her profil resmi .av-foto tasir. Yukledigi dosya dikey, yatay
+   ya da kare olsun; kutusu hangi boyda olursa olsun kare kalir, ortalanir,
+   uzamaz. Genel img kurallari (style.css) bu sinifa dokunmaz. */
+img.av-foto { aspect-ratio: 1 / 1 !important; object-fit: cover !important; object-position: 50% 50% !important; contain: size; }
+/* contain:size -> fotografin kendi boyu kutuyu buyutemez. Grid dairelerde uzun
+   fotograf satiri sisiriyor, dairede resmin ortasi yerine tepesi gorunuyordu. */
+.avatar-xs { width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%; }
+.avatar-lg { width: 56px; height: 56px; flex: 0 0 56px; border-radius: 50%; }
+/* Kirpma penceresi, profil fotograflari ekraninin ustunde acilir. */
+.modal-overlay:has(.avatar-cropper) { z-index: 11500; }
+.avatar-crop-tools input { min-height: 32px; }
