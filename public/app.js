@@ -14728,7 +14728,7 @@ async function renderProfile(app, username) {
       <button type="button" class="profile-content-trash-btn" data-profile-content-action="trash" data-profile-archive-type="${escHtml(type)}" data-profile-archive-id="${escHtml(id)}" aria-label="Sil"><i class="fas fa-trash"></i><span>Sil</span></button>
     </div>` : isOwn && canArchive ? `<button type="button" class="profile-content-archive-btn" data-profile-content-action="archive" data-profile-archive-type="${escHtml(type)}" data-profile-archive-id="${escHtml(id)}" aria-label="Arşive taşı"><i class="fas fa-box-archive"></i><span>Arşivle</span></button>` : ''}</div>`;
   const profileSongsHTML = profileSongs.length ? `<div class="profile-songs-grid">${profileSongs.map(s => profileArchiveCard('song', s.id, `
-      <div class="song-card profile-song-card" onclick="navigate('/muzik/${escHtml(s.slug)}')" style="cursor:pointer">
+      <div class="song-card profile-song-card" data-slug="${escHtml(s.slug || '')}" onclick="navigate('/muzik/${escHtml(s.slug)}')" style="cursor:pointer">
         ${s.cover_url ? `<img src="${escHtml(s.cover_url)}" class="song-card-cover" />` : `<div class="song-card-cover song-card-cover-ph"><i class="fas fa-music"></i></div>`}
         <div class="song-card-body">
           <div class="song-card-title">${escHtml(s.title)}</div>
@@ -25275,6 +25275,97 @@ const MuzikSinyal = (() => {
   return { bagla, bitir, sebep(ad) { sebep = { ad, at: Date.now() }; }, oturum: () => (Date.now() - oturumZamani > 45 * 60000 ? [] : oturum.slice()), sonCalinanlar, get aktifSarki() { return aktif?.song || null; } };
 })();
 
+
+/* ======================================================================
+ * SU AN CALAN ISARETI
+ * Calan sarki ekranda hangi listede gorunuyorsa orada belli olur: adi yesil,
+ * sira numarasinin yerinde ses cubuklari (calarken oynar, durunca donar).
+ * Liste sonradan cizilse de (arama, sekme, sayfa degisimi) isaret gelir.
+ * ====================================================================== */
+const CalanIsaret = (() => {
+  const SATIR = '.music-row, .pl-song-row, .song-recommendation-card, .profile-song-card';
+  const LISTE = '.pl-browse-card, .pl-card';
+  const CUBUK = '<span class="calan-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
+  let sonAnahtar = '', bekleyen = 0;
+  function durum() {
+    const a = currentAudio, r = a?.musicResume;
+    if (!r || r.type !== 'song' || !r.slug) return null;
+    const mini = document.getElementById('global-music-player');
+    // Yalnizca sayfasi acilmis ama hic calinmamis sarki "calan" degildir.
+    if (a.paused && !a.__caldi && !(mini && mini.style.display !== 'none')) return null;
+    if (!a.paused) a.__caldi = true;
+    const oynatici = listeningRoom ? null : currentQueueScope;
+    return { slug: r.slug, yt: r.song?.youtube_id || '', oynuyor: !a.paused, playlist: oynatici?.tur === 'playlist' ? oynatici.id : '' };
+  }
+  function satirSlug(el) {
+    if (el.dataset.slug) return el.dataset.slug;
+    const h = el.getAttribute('href') || '';
+    return h.startsWith('/muzik/') ? decodeURIComponent(h.slice(7).split(/[?#]/)[0]) : '';
+  }
+  function uyuyorMu(el, d) {
+    if (!d) return false;
+    if (el.matches(LISTE)) return !!d.playlist && (el.dataset.id || (el.getAttribute('href') || '').replace('/playlist/', '')) === d.playlist;
+    const slug = satirSlug(el);
+    if (slug) return slug === d.slug;
+    // Henuz kataloga eklenmemis YouTube sonucu: video kimliginden taninir.
+    return !!d.yt && (el.querySelector('[data-audio]')?.dataset.audio || '').includes('v=' + d.yt);
+  }
+  function isle(el, d) {
+    const evet = uyuyorMu(el, d), var_ = el.classList.contains('is-calan');
+    if (!evet && !var_) return;
+    if (evet) {
+      el.classList.add('is-calan');
+      el.classList.toggle('is-oynuyor', d.oynuyor);
+      el.setAttribute('aria-current', 'true');
+      if (!el.querySelector('.calan-eq')) {
+        const yer = el.querySelector('.music-num, .pl-song-num')
+          || el.querySelector('.song-recommendation-copy b, .song-card-title, .pl-browse-name, .pl-card-name');
+        yer?.insertAdjacentHTML('afterbegin', CUBUK);
+      }
+    } else {
+      el.classList.remove('is-calan', 'is-oynuyor');
+      el.removeAttribute('aria-current');
+      el.querySelectorAll('.calan-eq').forEach(x => x.remove());
+    }
+    const dugme = el.querySelector('.music-play-mini');
+    if (dugme && !dugme.querySelector('.fa-spinner')) {
+      const dur = evet && d.oynuyor;
+      const simge = dugme.querySelector('i');
+      if (simge) simge.className = `fas fa-${dur ? 'pause' : 'play'}`;
+      dugme.title = dur ? 'Duraklat' : 'Çal';
+      dugme.setAttribute('aria-label', dugme.title);
+    }
+  }
+  function tara(kok = document) { const d = durum(); kok.querySelectorAll(SATIR + ', ' + LISTE).forEach(el => isle(el, d)); }
+  function yokla() {
+    const d = durum(), k = d ? `${d.slug}|${d.oynuyor}|${d.playlist}` : '';
+    if (k !== sonAnahtar) { sonAnahtar = k; tara(); }
+  }
+  function planla() { if (!bekleyen) bekleyen = requestAnimationFrame(() => { bekleyen = 0; sonAnahtar = '?'; yokla(); }); }
+  new MutationObserver(kayitlar => {
+    for (const k of kayitlar) for (const n of k.addedNodes) {
+      if (n.nodeType === 1 && (n.matches(SATIR + ', ' + LISTE) || n.querySelector(SATIR + ', ' + LISTE))) { planla(); return; }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+  // Calan satirin tusu sarkiyi bastan baslatmaz; duraklatir / surdurur.
+  document.addEventListener('click', event => {
+    const dugme = event.target.closest?.('.is-calan .music-play-mini');
+    if (!dugme || window.__muzikReklamiAktif) return;
+    const mini = document.getElementById('gp-play');
+    const miniAcik = mini && document.getElementById('global-music-player')?.style.display !== 'none';
+    if (!miniAcik && !currentAudio) return;
+    event.preventDefault(); event.stopPropagation();
+    if (miniAcik) mini.click();
+    else if (currentAudio.paused) currentAudio.play()?.catch?.(() => {});
+    else currentAudio.pause();
+    setTimeout(yokla, 60);
+  }, true);
+  // Olay kacsa bile en gec yarim saniyede dogrulur (YouTube, baska cihaz, kapatma).
+  setInterval(() => { if (!document.hidden) yokla(); }, 500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) yokla(); });
+  return { bagla(audio) { ['play', 'pause', 'ended'].forEach(o => audio.addEventListener(o, () => setTimeout(yokla, 0))); }, yokla };
+})();
+
 let akilliKuyruk = { aktif: false, istek: null, sira: 0, asil: null };
 function akilliSiradakiUygunMu() {
   return muzikAyar.akilliSiradaki && playerAutoShuffle && !currentQueueScope && !listeningRoom;
@@ -27424,6 +27515,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
 
   bindMusicAdTracking(audio, song);
   MuzikSinyal.bagla(audio, song);
+  CalanIsaret.bagla(audio);
   if (options.autoplay !== false) audio.play().catch(() => {});
   if (!listeningRoom) muzikAyarYukle().then(() => { if (currentAudio === audio) akilliKuyrukYenile(song); });
 }
@@ -27622,6 +27714,7 @@ async function renderMusicDetail(app, slug) {
   bindMusicPlaybackPersistence(audio);
   bindMusicAdTracking(audio, song);
   MuzikSinyal.bagla(audio, song);
+  CalanIsaret.bagla(audio);
   if (playBtn && !audio.paused) playBtn.innerHTML = '<i class="fas fa-pause"></i>';
   // Plak dönüşü: çalarken döner, durunca durur
   const songPage = document.querySelector('.song-detail-page');

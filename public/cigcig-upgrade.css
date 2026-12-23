@@ -5990,3 +5990,29 @@ html, body { overflow-x: clip; max-width: 100%; }
 #gp-now .gpn-tepki-btn[aria-pressed="true"] { background: #fff; border-color: #fff; color: #111318; }
 .gpn-neden { flex: 1 0 100%; margin: 2px 0 0; font-size: 12px; line-height: 1.4; color: rgba(255,255,255,.62); }
 @media (max-height: 700px) { .gpn-neden { display: none; } .gpn-tepki { margin: 6px auto 0; } }
+
+/* === Su an calan sarki isareti === */
+:root { --calan: #1ed760; }
+html[data-theme="light"] { --calan: #0f7a37; }
+.is-calan .music-title, .is-calan .song-recommendation-copy b, .is-calan .song-card-title, .is-calan .pl-browse-name, .is-calan .pl-card-name { color: var(--calan) !important; }
+.music-row.is-calan, .pl-song-row.is-calan { background: color-mix(in srgb, var(--calan) 9%, transparent); }
+.music-row.is-calan:hover, .pl-song-row.is-calan:hover { background: color-mix(in srgb, var(--calan) 14%, transparent); }
+.calan-eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; vertical-align: middle; }
+.calan-eq i { width: 3px; height: 100%; border-radius: 1px; background: var(--calan); transform: scaleY(.28); transform-origin: bottom; }
+.is-oynuyor .calan-eq i { animation: calanEq 1.1s ease-in-out infinite; }
+.is-oynuyor .calan-eq i:nth-child(1) { animation-delay: -.9s; }
+.is-oynuyor .calan-eq i:nth-child(2) { animation-delay: -.35s; animation-duration: .9s; }
+.is-oynuyor .calan-eq i:nth-child(3) { animation-delay: -.6s; animation-duration: 1.25s; }
+.is-oynuyor .calan-eq i:nth-child(4) { animation-delay: -.15s; animation-duration: 1s; }
+@keyframes calanEq { 0%, 100% { transform: scaleY(.28); } 30% { transform: scaleY(1); } 55% { transform: scaleY(.5); } 78% { transform: scaleY(.85); } }
+/* Numaranin yerine gecer; satirin genisligi degismez. */
+.is-calan > .music-num, .is-calan > .pl-song-num { display: flex; align-items: center; justify-content: center; font-size: 0 !important; line-height: 0; }
+.song-recommendation-copy b .calan-eq, .song-card-title .calan-eq, .pl-browse-name .calan-eq, .pl-card-name .calan-eq { height: 11px; margin-right: 7px; vertical-align: -1px; }
+@media (max-width: 760px) {
+  .calan-eq { height: 13px; } .calan-eq i { width: 2.5px; } .is-calan > .pl-song-num .calan-eq { gap: 1.5px; }
+}
+/* Dokunmatikte "uzerine gelme" yok: calan satirda duraklat tusu gorunur olsun. */
+@media (hover: none) { .is-calan .music-play-mini { opacity: 1; background: rgba(0,0,0,.5) !important; border-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .is-oynuyor .calan-eq i { animation: none; transform: scaleY(.6); } .is-oynuyor .calan-eq i:nth-child(2) { transform: scaleY(1); } }
+/* Telefonda kapak, daralan kutusundan tasip basliga yapisiyordu. */
+@media (max-width: 760px) { .pl-song-info .music-cover-wrap .music-cover { width: 100% !important; height: 100% !important; } }
