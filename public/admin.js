@@ -437,7 +437,7 @@ function endAdminSession(message) {
 }
 
 async function adminApi(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json', 'X-Admin-Token': adminToken, ...(options.headers || {}) };
+  const headers = { ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), 'X-Admin-Token': adminToken, ...(options.headers || {}) };
   const res = await fetch('/api/admin' + path, { ...options, headers });
   const data = await res.json();
   if (!res.ok) {
@@ -1084,6 +1084,146 @@ async function renderAccountDeletions(main) {
   });
 }
 
+/* ===== Hikaye botlari: uyeligi ve profili olmayan, yalniz hikaye paylasan hesaplar ===== */
+function hikayeSekmeleri(main, secili) {
+  const serit = document.createElement('div');
+  serit.className = 'hb-sekmeler'; serit.setAttribute('role', 'tablist');
+  serit.innerHTML = [['uye', 'fa-circle-play', 'Üye hikayeleri'], ['bot', 'fa-robot', 'Hikaye botları']].map(([id, simge, ad]) => `<button type="button" role="tab" data-hb-sekme="${id}" aria-selected="${id === secili}"><i class="fas ${simge}"></i>${ad}</button>`).join('');
+  serit.addEventListener('click', event => {
+    const id = event.target.closest('[data-hb-sekme]')?.dataset.hbSekme;
+    if (id && id !== secili) (id === 'bot' ? renderHikayeBotlari : renderAdminStories)(main);
+  });
+  main.prepend(serit);
+}
+async function botGorseliYukle(dosya) {
+  if (!dosya?.type?.startsWith('image/')) throw new Error('Bir resim dosyası seç.');
+  const fd = new FormData(); fd.append('image', dosya);
+  return (await adminApi('/story-bots/upload', { method: 'POST', body: fd })).url;
+}
+function dosyaSectir(coklu) {
+  return new Promise(coz => {
+    const g = document.createElement('input');
+    g.type = 'file'; g.accept = 'image/*'; g.multiple = coklu;
+    g.addEventListener('change', () => coz([...(g.files || [])]), { once: true });
+    g.click();
+  });
+}
+async function renderHikayeBotlari(main) {
+  let botlar = [];
+  try { botlar = await adminApi('/story-bots'); } catch (error) { main.innerHTML = `<div class="form-error">${escHtml(error.message)}</div>`; hikayeSekmeleri(main, 'bot'); return; }
+  const sureYazi = b => b.bitti ? 'Süresi doldu' : b.expires_at ? `${formatDate(b.expires_at)} tarihine kadar` : 'Kalıcı';
+  main.innerHTML = `<div class="hb-ust"><div><h2>Hikaye botları</h2><p>Takip eden etmeyen herkesin hikaye sırasında, en başta görünürler. Profilleri yoktur, yanıt ve beğeni almazlar.</p></div>
+      <button type="button" class="btn btn-primary" id="hb-yeni"><i class="fas fa-plus"></i> Yeni bot</button></div>
+    <div class="hb-liste">${botlar.map((b, i) => `<article class="hb-kart${Number(b.is_active) && !b.bitti ? '' : ' is-kapali'}" data-bot="${b.id}">
+      <header><span class="hb-halka${Number(b.is_active) && !b.bitti ? ' is-acik' : ''}"><img src="${escHtml(b.avatar_url)}" alt="" /></span>
+        <div><strong>${escHtml(b.name)}</strong><small>@${escHtml(b.username)}</small></div>
+        <span class="hb-sira"><button type="button" data-hb="yukari" aria-label="Öne al"${i ? '' : ' disabled'}><i class="fas fa-arrow-up"></i></button><button type="button" data-hb="asagi" aria-label="Arkaya al"${i < botlar.length - 1 ? '' : ' disabled'}><i class="fas fa-arrow-down"></i></button></span></header>
+      <div class="hb-fotolar">${b.items.map(f => `<img src="${escHtml(f.media_url)}" alt="" loading="lazy" />`).join('')}</div>
+      <p class="hb-bilgi">${b.items.length} hikaye · ${b.items.reduce((n, f) => n + Number(f.view_count || 0), 0)} görüntülenme · ${escHtml(sureYazi(b))}</p>
+      <label class="hb-anahtar"><span>Aktif<small>Kapatınca hikaye sırasından kalkar</small></span><input type="checkbox" data-hb-ayar="is_active"${Number(b.is_active) ? ' checked' : ''} /></label>
+      <label class="hb-anahtar"><span>Hep yeni görünsün<small>İzleyenlerde de halkası renkli kalır</small></span><input type="checkbox" data-hb-ayar="always_new"${Number(b.always_new) ? ' checked' : ''} /></label>
+      <footer><button type="button" class="btn btn-outline" data-hb="duzenle"><i class="fas fa-pen"></i> Düzenle</button><button type="button" class="btn btn-outline hb-sil" data-hb="sil" aria-label="Botu sil"><i class="fas fa-trash-can"></i></button></footer></article>`).join('')
+      || '<div class="hb-bos"><i class="fas fa-robot"></i><strong>Henüz hikaye botu yok</strong><p>Profil resmi, isim ve hikaye fotoğraflarını ekle, bot hemen yayına girsin.</p></div>'}</div>`;
+  hikayeSekmeleri(main, 'bot');
+  $('#hb-yeni').onclick = () => hikayeBotuPenceresi(null, () => renderHikayeBotlari(main));
+  const liste = main.querySelector('.hb-liste');
+  const botu = el => botlar.find(b => String(b.id) === el.closest('[data-bot]')?.dataset.bot);
+  liste.addEventListener('change', async event => {
+    const ad = event.target.dataset.hbAyar, b = ad && botu(event.target);
+    if (!b) return;
+    event.target.disabled = true;
+    try {
+      await adminApi('/story-bots/' + b.id, { method: 'PUT', body: JSON.stringify({ [ad]: event.target.checked }) });
+      toast(ad === 'is_active' ? (event.target.checked ? 'Bot yayında' : 'Bot devre dışı') : 'Kaydedildi');
+    } catch (error) { toast(error.message, 'error'); }
+    renderHikayeBotlari(main);
+  });
+  liste.addEventListener('click', async event => {
+    const is = event.target.closest('[data-hb]')?.dataset.hb, b = is && botu(event.target);
+    if (!b) return;
+    if (is === 'duzenle') return hikayeBotuPenceresi(b, () => renderHikayeBotlari(main));
+    if (is === 'sil' && !await CigCigDialogs.confirm(`${b.name} botu ve hikayeleri silinsin mi? Geri alınamaz.`)) return;
+    try {
+      if (is === 'sil') { await adminApi('/story-bots/' + b.id, { method: 'DELETE' }); toast('Bot silindi'); }
+      else await adminApi('/story-bots/' + b.id, { method: 'PUT', body: JSON.stringify({ yon: is === 'yukari' ? -1 : 1 }) });
+      renderHikayeBotlari(main);
+    } catch (error) { toast(error.message, 'error'); }
+  });
+}
+function hikayeBotuPenceresi(bot, bitince) {
+  let avatar = bot?.avatar_url || '', mesgul = 0;
+  const fotolar = (bot?.items || []).map(f => ({ ...f }));
+  showModal(bot ? 'Botu düzenle' : 'Yeni hikaye botu', `<form class="hb-form" id="hb-form">
+    <div class="hb-kimlik"><button type="button" id="hb-avatar" aria-label="Profil resmi seç"></button>
+      <div><label>Görünen ad<input id="hb-ad" maxlength="50" value="${escHtml(bot?.name || '')}" placeholder="Örn. CigCig Haber" autocomplete="off" required /></label>
+        <label>Kullanıcı adı<input id="hb-kullanici" maxlength="30" value="${escHtml(bot?.username || '')}" placeholder="cigcighaber" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label></div></div>
+    <section><h3>Hikaye fotoğrafları</h3><div class="hb-izgara" id="hb-izgara"></div></section>
+    <section class="hb-sure"><h3>Ne kadar kalsın?</h3><div class="hb-secim">
+      <label><input type="radio" name="hb-sure" value="kalici"${bot?.expires_at ? '' : ' checked'} /><span>Hep kalıcı</span></label>
+      <label><input type="radio" name="hb-sure" value="sureli"${bot?.expires_at ? ' checked' : ''} /><span>Süreli</span></label></div>
+      <label id="hb-saat-kutu">${bot?.expires_at ? 'Şu andan itibaren kaç saat? (boş: süreyi değiştirme)' : 'Kaç saat?'}<input id="hb-saat" type="number" min="1" max="8760" step="1" inputmode="numeric" value="${bot?.expires_at ? '' : '24'}" /></label></section>
+    <label class="hb-anahtar"><span>Aktif<small>Hikaye sırasında görünsün</small></span><input type="checkbox" id="hb-aktif"${!bot || Number(bot.is_active) ? ' checked' : ''} /></label>
+    <label class="hb-anahtar"><span>Hep yeni görünsün<small>İzleyenlerde de halkası renkli kalır</small></span><input type="checkbox" id="hb-hepyeni"${Number(bot?.always_new) ? ' checked' : ''} /></label>
+    <p class="form-error" id="hb-hata"></p><button type="submit" class="btn btn-primary" id="hb-kaydet">${bot ? 'Kaydet' : 'Botu oluştur'}</button></form>`);
+  const hata = m => { $('#hb-hata').textContent = m || ''; };
+  const izgara = $('#hb-izgara');
+  const cizAvatar = () => { $('#hb-avatar').innerHTML = avatar ? `<img src="${escHtml(avatar)}" alt="" /><i class="fas fa-camera"></i>` : '<i class="fas fa-camera"></i><small>Resim</small>'; };
+  const cizFoto = () => {
+    izgara.innerHTML = fotolar.map((f, i) => `<figure data-i="${i}"><img src="${escHtml(f.media_url)}" alt="" /><b>${i + 1}</b>
+        <span><button type="button" data-f="geri" aria-label="Öne al"${i ? '' : ' disabled'}><i class="fas fa-chevron-left"></i></button><button type="button" data-f="sil" aria-label="Fotoğrafı sil"><i class="fas fa-trash-can"></i></button><button type="button" data-f="ileri" aria-label="Arkaya al"${i < fotolar.length - 1 ? '' : ' disabled'}><i class="fas fa-chevron-right"></i></button></span>
+        <input maxlength="180" value="${escHtml(f.caption || '')}" placeholder="Yazı (isteğe bağlı)" aria-label="${i + 1}. fotoğrafın yazısı" /></figure>`).join('')
+      + (mesgul ? `<div class="hb-yukleniyor"><i class="fas fa-spinner fa-spin"></i>${mesgul} yükleniyor</div>` : '')
+      + (fotolar.length + mesgul < 30 ? '<button type="button" class="hb-ekle" data-f="ekle"><i class="fas fa-plus"></i>Fotoğraf ekle</button>' : '');
+    $('#hb-kaydet').disabled = mesgul > 0;
+  };
+  const sureyiGoster = () => { $('#hb-saat-kutu').hidden = document.querySelector('[name="hb-sure"]:checked').value !== 'sureli'; };
+  document.querySelector('.hb-secim').addEventListener('change', sureyiGoster);
+  sureyiGoster(); cizAvatar(); cizFoto();
+  $('#hb-avatar').onclick = async () => {
+    const [dosya] = await dosyaSectir(false);
+    if (!dosya) return;
+    hata(); $('#hb-avatar').innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+    try { avatar = await botGorseliYukle(dosya); } catch (error) { hata(error.message); }
+    if ($('#hb-avatar')) cizAvatar();
+  };
+  izgara.addEventListener('input', event => { const i = event.target.closest('figure')?.dataset.i; if (i !== undefined) fotolar[i].caption = event.target.value; });
+  izgara.addEventListener('click', async event => {
+    const is = event.target.closest('[data-f]')?.dataset.f;
+    if (!is) return;
+    const i = Number(event.target.closest('figure')?.dataset.i);
+    if (is === 'ekle') {
+      const dosyalar = (await dosyaSectir(true)).slice(0, 30 - fotolar.length);
+      hata(); mesgul = dosyalar.length; cizFoto();
+      for (const dosya of dosyalar) {
+        try { fotolar.push({ media_url: await botGorseliYukle(dosya), caption: '' }); } catch (error) { hata(error.message); }
+        mesgul -= 1;
+        if (!izgara.isConnected) return;
+        cizFoto();
+      }
+      return;
+    }
+    if (is === 'sil') fotolar.splice(i, 1);
+    else { const j = i + (is === 'geri' ? -1 : 1); [fotolar[i], fotolar[j]] = [fotolar[j], fotolar[i]]; }
+    cizFoto();
+  });
+  $('#hb-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    hata();
+    if (!avatar) return hata('Profil resmi ekle.');
+    if (!fotolar.length) return hata('En az bir hikaye fotoğrafı ekle.');
+    const sureli = document.querySelector('[name="hb-sure"]:checked').value === 'sureli', saat = Number($('#hb-saat').value);
+    const koru = Boolean(sureli && bot?.expires_at && !$('#hb-saat').value);
+    if (sureli && !koru && !(saat >= 1)) return hata('Kaç saat kalacağını yaz.');
+    const dugme = $('#hb-kaydet'); dugme.disabled = true;
+    try {
+      await adminApi('/story-bots' + (bot ? '/' + bot.id : ''), { method: bot ? 'PUT' : 'POST', body: JSON.stringify({
+        name: $('#hb-ad').value, username: $('#hb-kullanici').value, avatar_url: avatar, items: fotolar.map(f => ({ id: f.id, media_url: f.media_url, caption: f.caption })),
+        hours: sureli ? saat : null, sureyi_koru: koru, is_active: $('#hb-aktif').checked, always_new: $('#hb-hepyeni').checked }) });
+      hideModal(); toast(bot ? 'Bot güncellendi' : 'Bot oluşturuldu'); bitince();
+    } catch (error) { hata(error.message); dugme.disabled = false; }
+  });
+}
+
 async function renderAdminStories(main) {
   let stories = [];
   try { stories = await adminApi('/stories'); } catch (error) { main.innerHTML = `<div class="form-error">${escHtml(error.message)}</div>`; return; }
@@ -1115,6 +1255,7 @@ async function renderAdminStories(main) {
       </div></td>
     </tr>`;
   }).join('')}</tbody></table></div></div>`;
+  hikayeSekmeleri(main, 'uye');
   main.querySelectorAll('.story-admin-viewers').forEach(button => button.onclick = async () => {
     try {
       const viewers = await adminApi('/stories/' + button.dataset.id + '/viewers');

@@ -210,6 +210,7 @@ function storySeenLocally(story) {
   return store.has(String(story.public_id || '')) || store.has(String(story.id || ''));
 }
 function storyLooksViewed(story) {
+  if (story?.always_new) return false; // "hep yeni" hikaye botu: halka hep renkli
   return story?.viewed === true || story?.viewed === 1 || story?.viewed === 'true' || storySeenLocally(story);
 }
 const seenDmIncomingNotifications = new Map();
@@ -367,13 +368,27 @@ function applyDefaultAvatar(url) {
       && altAvatar.getAttribute('src') !== defaultAvatarUrl
       && !altAvatar.classList.contains('avatar-fallback-logo')) {
     altAvatar.src = defaultAvatarUrl;
+    altAvatar.classList.add('varsayilan-foto');
   }
 }
 
+// Yer tutucu daireyi hep doldurur; %100'un ustu resmi iceri yaklastirir. Genis ya
+// da uzun resimlerde yuzde, kisa kenara gore hesaplanir.
+let varsayilanFotoYuzde = 100, varsayilanFotoOran = 1;
+function varsayilanFotoYaz() {
+  const kok = document.documentElement.style, o = varsayilanFotoOran, y = varsayilanFotoYuzde;
+  kok.setProperty('--default-avatar-size', o >= 1 ? `auto ${y}%` : `${y}% auto`);
+  // <img> olarak duran yer tutucular da ayni oranda icerden gorunsun.
+  kok.setProperty('--default-avatar-ic', `${((1 - 100 / y) * 50).toFixed(2)}%`);
+}
 function applyDefaultAvatarSize(value) {
   const parsed = Number(value);
-  const size = Number.isFinite(parsed) ? Math.min(200, Math.max(50, Math.round(parsed))) : 100;
-  document.documentElement.style.setProperty('--default-avatar-size', `${size}%`);
+  varsayilanFotoYuzde = Number.isFinite(parsed) ? Math.min(200, Math.max(100, Math.round(parsed))) : 100;
+  varsayilanFotoYaz();
+  if (!defaultAvatarUrl) return;
+  const i = new Image();
+  i.onload = () => { if (i.naturalHeight) { varsayilanFotoOran = i.naturalWidth / i.naturalHeight; varsayilanFotoYaz(); } };
+  i.src = defaultAvatarUrl;
 }
 
 // Ikinci arguman artik kullanicinin kendisi de olabilir; boylece "bannerı gizle"
@@ -456,7 +471,7 @@ function enhanceFilePickerInputs(root = document) {
   if (root instanceof HTMLInputElement && root.type === 'file') inputs.push(root);
   if (root.querySelectorAll) inputs.push(...root.querySelectorAll('input[type="file"]'));
   inputs.forEach(input => {
-    if (input.dataset.designedPicker === 'true' || input.hidden || input.closest(
+    if (input.dataset.designedPicker === 'true' || input.hidden || input.parentElement === document.body || input.closest(
       '.profile-avatar-file-picker,.profile-avatar-gallery-add,.social-compose-pick,.newspaper-upload-file,.profile-background-picker'
     )) return;
     const accept = String(input.accept || '').toLowerCase();
@@ -1283,10 +1298,10 @@ function mediaFilterChoicesMarkup(previewUrl, selected = 'none', hasMedia = Bool
 //    kuculdugu icin parmak ile fotograf farkli mesafe gidiyordu).
 //  - Fotograf cerceveden cikamaz; kenarda siyah bosluk kalmaz.
 //  - Cikti, kaynagin izin verdigi kadar buyuk (en cok 1024): buyutunce bozulmaz.
-function openAvatarCrop(file, onApply, onCancel) {
+function openAvatarCrop(file, onApply, onCancel, baslik = 'Profil Fotoğrafını Kırp') {
   if (!file || !file.type.startsWith('image/')) return;
   const url = URL.createObjectURL(file);
-  showModal('Profil Fotoğrafını Kırp', `<div class="avatar-cropper">
+  showModal(baslik, `<div class="avatar-cropper">
     <div class="avatar-crop-stage"><canvas id="avatar-crop-canvas" width="420" height="420"></canvas><div class="avatar-crop-mask"></div></div>
     <div class="avatar-crop-tools"><i class="fas fa-magnifying-glass-plus"></i><input id="avatar-crop-zoom" type="range" min="1" max="4" step="0.01" value="1" aria-label="Yakınlaştır" /></div>
     <div class="avatar-crop-actions"><button class="btn btn-outline" id="avatar-crop-cancel">Vazgeç</button><button class="btn btn-primary" id="avatar-crop-apply" disabled><i class="fas fa-check"></i> Uygula</button></div>
@@ -5345,7 +5360,7 @@ async function showMyGroupsModal() {
   showModal('Gruplarım', '<div class="loading-center"><div class="spinner"></div></div>');
   try {
     const groups = await api('/my-groups');
-    $('#modal-body').innerHTML = groups.length ? `<div class="my-groups-list">${groups.map(group => `<a href="/grup/${escHtml(group.slug)}" data-link class="my-group-item" onclick="hideModal()"><span class="my-group-icon">${group.logo_url ? `<img src="${escHtml(group.logo_url)}" alt="" />` : '<i class="fas fa-users"></i>'}</span><span><b>${escHtml(group.name)}</b><small>${group.member_count || 0} üye · Mesajlaş</small></span><i class="fas fa-chevron-right"></i></a>`).join('')}</div><button type="button" class="btn btn-primary my-groups-explore-btn" id="my-groups-explore"><i class="fas fa-compass"></i> Gruplara git</button>` : `<div class="empty-state"><i class="fas fa-users"></i><p>Hiçbir grupta değilsin, katılmak ister misin?</p><button type="button" class="btn btn-primary" id="my-groups-explore"><i class="fas fa-compass"></i> Gruplara git</button></div>`;
+    $('#modal-body').innerHTML = groups.length ? `<div class="my-groups-list">${groups.map(group => `<a href="/grup/${escHtml(group.slug)}" data-link class="my-group-item" onclick="hideModal()"><span class="my-group-icon">${grupKapagi(group) ? `<img src="${escHtml(grupKapagi(group))}" alt="" />` : '<i class="fas fa-users"></i>'}</span><span><b>${escHtml(group.name)}</b><small>${group.member_count || 0} üye · Mesajlaş</small></span><i class="fas fa-chevron-right"></i></a>`).join('')}</div><button type="button" class="btn btn-primary my-groups-explore-btn" id="my-groups-explore"><i class="fas fa-compass"></i> Gruplara git</button>` : `<div class="empty-state"><i class="fas fa-users"></i><p>Hiçbir grupta değilsin, katılmak ister misin?</p><button type="button" class="btn btn-primary" id="my-groups-explore"><i class="fas fa-compass"></i> Gruplara git</button></div>`;
     $('#my-groups-explore')?.addEventListener('click', () => { hideModal(); navigate('/gruplar'); });
   } catch (error) { $('#modal-body').innerHTML = `<div class="form-error">${escHtml(error.message)}</div>`; }
 }
@@ -10743,20 +10758,24 @@ function formatRemainingDuration(ms) {
   return `${minutes} dakika`;
 }
 
+// Grubun kapagi (kare) listelerde grubun resmidir. Eski gruplarda logo kullanilir.
+const grupKapagi = g => g?.cover_image || g?.logo_url || '';
+
 function groupCardHTML(g) {
   const visibility = g.visibility || (g.type === 'private' ? 'private' : g.invite_only ? 'invite' : 'public');
   if (visibility === 'private' && !g.is_member) return '';
-  const coverUrl = g.cover_image || g.banner_image || '';
+  const coverUrl = g.banner_image || g.cover_image || '';
+  const kapak = g.banner_image ? grupKapagi(g) : '';
   let typeBadge = `<span class="badge badge-green"><i class="fas fa-globe"></i> Herkese açık</span>`;
   if (visibility === 'invite') {
-    typeBadge = `<span class="badge badge-orange"><i class="fas fa-key"></i> Kod ile katılım</span>`;
+    typeBadge = `<span class="badge badge-orange"><i class="fas fa-user-check"></i> Onayla katılım</span>`;
   } else if (visibility === 'private') {
     typeBadge = `<span class="badge badge-red"><i class="fas fa-lock"></i> Gizli grup</span>`;
   }
   return `<div class="group-card" onclick="navigate('/grup/${escHtml(g.slug)}')">
     <div class="group-cover">
       ${coverUrl ? `<img src="${escHtml(coverUrl)}" alt="" />` : `<div class="group-cover-placeholder"><i class="fas fa-users"></i></div>`}
-      ${g.logo_url ? `<img class="group-card-logo" src="${escHtml(g.logo_url)}" alt="" />` : ''}
+      ${kapak ? `<img class="group-card-logo" src="${escHtml(kapak)}" alt="" />` : ''}
     </div>
     <div class="group-info">
       <div class="group-name">${escHtml(g.name)}</div>
@@ -10770,43 +10789,75 @@ function groupCardHTML(g) {
   </div>`;
 }
 
+const GRUP_GORUNURLUK = [
+  ['public', 'fa-globe', 'Herkese açık', 'Herkes grubu bulup direkt katılabilir'],
+  ['invite', 'fa-user-check', 'Herkese açık, onayla katılım', 'Herkes grubu görür; Katıl deyince sana istek gelir'],
+  ['private', 'fa-lock', 'Gizli grup', 'Listelerde görünmez, yalnızca davet koduyla katılım']
+];
 function groupVisibilityOptionsHTML(selectedVisibility, idPrefix) {
-  const isPrivate = selectedVisibility === 'private';
-  return `<div class="group-visibility-options" role="radiogroup" aria-label="Grup görünürlüğü">
-    <label class="group-visibility-option" for="${idPrefix}-public">
-      <input type="radio" name="group-visibility" id="${idPrefix}-public" value="public" ${!isPrivate ? 'checked' : ''} />
+  const secili = GRUP_GORUNURLUK.some(([deger]) => deger === selectedVisibility) ? selectedVisibility : 'public';
+  return `<div class="group-visibility-options" role="radiogroup" aria-label="Grup görünürlüğü">${GRUP_GORUNURLUK.map(([deger, simge, ad, aciklama]) => `
+    <label class="group-visibility-option" for="${idPrefix}-${deger}">
+      <input type="radio" name="group-visibility" id="${idPrefix}-${deger}" value="${deger}" ${deger === secili ? 'checked' : ''} />
       <span class="group-visibility-option-card">
-        <span class="group-visibility-option-icon"><i class="fas fa-globe" aria-hidden="true"></i></span>
-        <span class="group-visibility-option-copy"><strong>Herkese açık</strong><small>Herkes grubu bulup direkt katılabilir</small></span>
+        <span class="group-visibility-option-icon"><i class="fas ${simge}" aria-hidden="true"></i></span>
+        <span class="group-visibility-option-copy"><strong>${ad}</strong><small>${aciklama}</small></span>
         <span class="group-visibility-option-check"><i class="fas fa-check" aria-hidden="true"></i></span>
       </span>
-    </label>
-    <label class="group-visibility-option" for="${idPrefix}-private">
-      <input type="radio" name="group-visibility" id="${idPrefix}-private" value="private" ${isPrivate ? 'checked' : ''} />
-      <span class="group-visibility-option-card">
-        <span class="group-visibility-option-icon"><i class="fas fa-lock" aria-hidden="true"></i></span>
-        <span class="group-visibility-option-copy"><strong>Gizli grup</strong><small>Listelerde görünmez, yalnızca davet koduyla katılım</small></span>
-        <span class="group-visibility-option-check"><i class="fas fa-check" aria-hidden="true"></i></span>
-      </span>
-    </label>
+    </label>`).join('')}
   </div>`;
+}
+
+/* Grup banner'i ve kapagi tek alanda: genis banner ustte, kare kapak yaninda.
+ * Kapak kirpilir (mesaj listesinde kare durur); ikisi de tek dokunusla kaldirilir. */
+function grupGorselAlani(kap, { banner = '', kapak = '' } = {}) {
+  const durum = { banner: { url: banner }, kapak: { url: kapak } };
+  const adres = d => d.onizleme || d.url;
+  const ciz = () => {
+    const b = adres(durum.banner), k = adres(durum.kapak);
+    kap.innerHTML = `<div class="gg-banner${b ? ' is-dolu' : ''}">${b ? `<img class="cg-fixed-img" src="${escHtml(b)}" alt="" />` : ''}
+        <button type="button" data-gg="banner"><i class="fas fa-image"></i>${b ? 'Banner değiştir' : 'Banner ekle'}</button>
+        ${b ? '<button type="button" data-gg="banner-sil" aria-label="Banneri kaldır" title="Banneri kaldır"><i class="fas fa-trash-can"></i></button>' : ''}</div>
+      <div class="gg-alt"><button type="button" class="gg-kapak" data-gg="kapak" aria-label="Kapak seç">${k ? `<img class="cg-fixed-img" src="${escHtml(k)}" alt="" />` : '<i class="fas fa-people-group"></i>'}</button>
+        <div><strong>Grup kapağı</strong><small>Mesaj listesinde grubun resmi olur.</small>
+          <span><button type="button" data-gg="kapak">${k ? 'Değiştir' : 'Kapak seç'}</button>${k ? '<button type="button" data-gg="kapak-sil">Kapaksız duruma getir</button>' : ''}</span></div></div>`;
+  };
+  const birak = ad => { if (durum[ad].onizleme) URL.revokeObjectURL(durum[ad].onizleme); durum[ad] = { url: '' }; };
+  const koy = (ad, dosya) => { birak(ad); durum[ad] = { url: '', dosya, onizleme: URL.createObjectURL(dosya) }; ciz(); };
+  const sec = () => new Promise(coz => {
+    const g = document.createElement('input');
+    g.type = 'file'; g.accept = 'image/*';
+    g.addEventListener('change', () => coz(g.files?.[0] || null), { once: true });
+    g.click();
+  });
+  kap.addEventListener('click', async event => {
+    const is = event.target.closest('[data-gg]')?.dataset.gg;
+    if (!is) return;
+    if (is.endsWith('-sil')) { birak(is.replace('-sil', '')); ciz(); return; }
+    const dosya = await sec();
+    if (!dosya) return;
+    if (!dosya.type.startsWith('image/')) { toast('Bir resim seç.', 'error'); return; }
+    if (is === 'banner') { koy('banner', dosya); return; }
+    // Kirpma ekrani ayni pencereyi kullanir: formu yerinden alip isi bitince geri koy.
+    const govde = $('#modal-body'), baslik = $('#modal-title').textContent, form = [...govde.childNodes];
+    const geri = () => { $('#modal-title').textContent = baslik; govde.replaceChildren(...form); $('#modal-overlay').classList.remove('hidden'); };
+    openAvatarCrop(dosya, kirpik => { geri(); koy('kapak', kirpik); }, geri, 'Kapağı kırp');
+  });
+  ciz();
+  const yukle = async d => {
+    if (!d.dosya) return d.url;
+    const fd = new FormData(); fd.append('file', d.dosya);
+    d.url = (await apiForm('/upload', fd)).url; d.dosya = null;
+    return d.url;
+  };
+  return { kaydet: async () => ({ banner_image: await yukle(durum.banner), cover_image: await yukle(durum.kapak) }) };
 }
 
 function showNewGroupModal() {
   showModal('Yeni Grup', `
     <div class="form-group"><label>Grup Adı</label><input id="gr-name" type="text" /></div>
     <div class="form-group"><label>Açıklama</label><textarea id="gr-desc" rows="3"></textarea></div>
-    <div class="form-group"><label>Grup logosu (isteğe bağlı)</label><input type="file" id="gr-logo-file" accept="image/*" /><div id="gr-logo-preview" class="group-logo-preview"><i class="fas fa-users"></i><span>Logo eklenmedi</span></div></div>
-    <div class="form-group">
-      <label>Banner Resmi (opsiyonel)</label>
-      <input type="file" id="gr-banner-file" accept="image/*" style="margin-bottom:8px" />
-      <div id="gr-banner-preview" style="display:none"></div>
-    </div>
-    <div class="form-group">
-      <label>Kapak Resmi (opsiyonel)</label>
-      <input type="file" id="gr-cover-file" accept="image/*" style="margin-bottom:8px" />
-      <div id="gr-cover-preview" style="display:none"></div>
-    </div>
+    <div class="form-group"><label>Görseller</label><div class="gg" id="gr-gorsel"></div></div>
     <div class="form-group"><label>Grup görünürlüğü</label>${groupVisibilityOptionsHTML('public', 'gr-visibility')}</div>
     <div class="form-group">
       <label class="checkbox-label"><input type="checkbox" id="gr-chat" checked /> Sohbete izin ver</label>
@@ -10816,59 +10867,15 @@ function showNewGroupModal() {
     <div id="gr-error" class="form-error mt-4"></div>
   `);
 
-  $('#gr-banner-file').addEventListener('change', e => {
-    const file = e.target.files[0]; if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => {
-      const prev = $('#gr-banner-preview');
-      prev.outerHTML = `<img id="gr-banner-preview" src="${ev.target.result}" style="width:100%;max-height:120px;object-fit:cover;border-radius:8px" />`;
-    };
-    reader.readAsDataURL(file);
-  });
-
-  $('#gr-cover-file').addEventListener('change', e => {
-    const file = e.target.files[0]; if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => {
-      const prev = $('#gr-cover-preview');
-      prev.outerHTML = `<img id="gr-cover-preview" src="${ev.target.result}" style="width:100%;max-height:120px;object-fit:cover;border-radius:8px" />`;
-    };
-    reader.readAsDataURL(file);
-  });
-  $('#gr-logo-file').addEventListener('change', e => {
-    const file = e.target.files[0]; if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => { $('#gr-logo-preview').innerHTML = `<img src="${ev.target.result}" alt="Grup logosu önizleme" />`; };
-    reader.readAsDataURL(file);
-  });
+  const gorseller = grupGorselAlani($('#gr-gorsel'));
 
   $('#gr-submit').addEventListener('click', async () => {
     const name = $('#gr-name').value.trim();
     if (!name) { $('#gr-error').textContent = 'İsim zorunlu'; return; }
     try {
-      let banner_image = '';
-      let cover_image = '';
-      let logo_url = '';
-      const bannerFile = $('#gr-banner-file').files[0];
-      if (bannerFile) {
-        const fd = new FormData(); fd.append('file', bannerFile);
-        const r = await apiForm('/upload', fd);
-        banner_image = r.url;
-      }
-      const coverFile = $('#gr-cover-file').files[0];
-      if (coverFile) {
-        const fd = new FormData(); fd.append('file', coverFile);
-        const r = await apiForm('/upload', fd);
-        cover_image = r.url;
-      }
-      const logoFile = $('#gr-logo-file').files[0];
-      if (logoFile) {
-        const fd = new FormData(); fd.append('file', logoFile);
-        const r = await apiForm('/upload', fd);
-        logo_url = r.url;
-      }
+      const { banner_image, cover_image } = await gorseller.kaydet();
       const visibility = document.querySelector('input[name="group-visibility"]:checked')?.value || 'public';
-      const g = await api('/groups', { method: 'POST', body: JSON.stringify({ name, description: $('#gr-desc').value.trim(), cover_image, banner_image, logo_url, visibility, allow_chat: $('#gr-chat').checked, allow_photos: $('#gr-photos').checked }) });
+      const g = await api('/groups', { method: 'POST', body: JSON.stringify({ name, description: $('#gr-desc').value.trim(), cover_image, banner_image, visibility, allow_chat: $('#gr-chat').checked, allow_photos: $('#gr-photos').checked }) });
       toast('Grup oluşturuldu'); hideModal(); navigate('/grup/' + g.slug);
     } catch (e) { $('#gr-error').textContent = e.message; }
   });
@@ -10888,6 +10895,7 @@ async function renderGroupDetail(app, slug) {
     if (groupData.isMember || (groupData.joinRequestStatus?.approval && groupData.joinRequestStatus.status === 'pending')
       || (currentUser && Number(currentUser.id) === Number(groupData.group.owner_id))) {
       sunucu = await api('/group/' + groupSlugPath + '/sunucu');
+      sunucu.slug = groupData.group.slug;
       members = sunucu.members;
     }
   } catch (error) {
@@ -10925,8 +10933,8 @@ async function renderGroupDetail(app, slug) {
   const mutedRemainingText = isMuted ? formatRemainingDuration(mutedUntil.getTime() - Date.now()) : '';
   const canSend = !!currentUser && (isMember || isOwner || approvalPending) && Number(group.allow_chat) === 1 && !isMuted;
   let groupReplyToId = null;
-  const heroBanner = group.banner_image || group.cover_image || '';
-  const previewCover = group.cover_image || group.banner_image || '';
+  const heroBanner = group.banner_image || '';
+  const previewCover = group.banner_image || group.cover_image || '';
 
   // Üye olmayan kullanıcılar için önizleme sayfası göster
   if (!isMember && !isOwner && !approvalPending) {
@@ -10939,7 +10947,7 @@ async function renderGroupDetail(app, slug) {
         <h1 style="font-size:26px;font-weight:800;margin-bottom:10px">${escHtml(group.name)}</h1>
         ${group.description ? `<p style="color:var(--text-secondary);font-size:15px;margin-bottom:18px;line-height:1.65">${escHtml(group.description)}</p>` : ''}
         <div style="display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:24px;flex-wrap:wrap">
-          ${!isOpenGroup ? `<span class="badge badge-red"><i class="fas fa-lock"></i> Özel Grup</span>` : `<span class="badge badge-green"><i class="fas fa-globe"></i> Açık Grup</span>`}
+          ${visibility === 'invite' ? '<span class="badge badge-orange"><i class="fas fa-user-check"></i> Onayla katılım</span>' : !isOpenGroup ? `<span class="badge badge-red"><i class="fas fa-lock"></i> Gizli grup</span>` : `<span class="badge badge-green"><i class="fas fa-globe"></i> Açık Grup</span>`}
           <span style="font-size:13px;color:var(--text-muted)"><i class="fas fa-users" style="color:var(--accent-red)"></i> ${group.member_count} üye</span>
           <span style="font-size:13px;color:var(--text-muted)"><i class="fas fa-user-shield" style="color:var(--accent-red)"></i> ${escHtml(group.owner_name || '')}</span>
         </div>
@@ -10947,8 +10955,8 @@ async function renderGroupDetail(app, slug) {
           ? (isOpenGroup
               ? `<button class="btn btn-primary" id="join-preview-btn" style="min-width:160px;font-size:15px"><i class="fas fa-plus"></i> Katıl</button>`
               : hasPending
-                  ? `<button class="btn btn-outline" id="request-preview-btn" style="min-width:160px;font-size:15px;opacity:0.7" disabled><i class="fas fa-clock"></i> Bekliyor</button>`
-                  : `<button class="btn btn-primary" id="request-preview-btn" style="min-width:160px;font-size:15px"><i class="fas fa-paper-plane"></i> Katılma izni gönder</button>`)
+                  ? `<button class="btn btn-outline" id="request-preview-btn" style="min-width:160px;font-size:15px;opacity:0.7" disabled><i class="fas fa-clock"></i> İstek gönderildi</button>`
+                  : `<button class="btn btn-primary" id="request-preview-btn" style="min-width:160px;font-size:15px"><i class="fas fa-plus"></i> Katıl</button>`)
           : `<a href="/giris" data-link class="btn btn-primary" style="min-width:160px;font-size:15px"><i class="fas fa-sign-in-alt"></i> Giriş Yap</a>`}
         <div id="group-preview-error" class="form-error mt-4" style="text-align:center"></div>
       </div>
@@ -10973,18 +10981,19 @@ async function renderGroupDetail(app, slug) {
         reqBtn.disabled = true; reqBtn.innerHTML = '<div class="spinner" style="width:14px;height:14px;display:inline-block"></div>';
         try {
           await api('/group/' + slug + '/join-request', { method: 'POST' });
-          reqBtn.innerHTML = '<i class="fas fa-clock"></i> Bekliyor';
+          toast('Katılma isteğin grubun kurucusuna gönderildi.');
+          reqBtn.innerHTML = '<i class="fas fa-clock"></i> İstek gönderildi';
           reqBtn.classList.remove('btn-primary');
           reqBtn.classList.add('btn-outline');
           reqBtn.style.opacity = '0.7';
         } catch (e) {
           if (e.message && (e.message.includes('istek') || e.message.includes('üye'))) {
-            reqBtn.innerHTML = '<i class="fas fa-clock"></i> Bekliyor';
+            reqBtn.innerHTML = '<i class="fas fa-clock"></i> İstek gönderildi';
             reqBtn.classList.remove('btn-primary');
             reqBtn.classList.add('btn-outline');
             reqBtn.style.opacity = '0.7';
           } else {
-            reqBtn.disabled = false; reqBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Katılma izni gönder';
+            reqBtn.disabled = false; reqBtn.innerHTML = '<i class="fas fa-plus"></i> Katıl';
             $('#group-preview-error').textContent = e.message;
           }
         }
@@ -10998,7 +11007,8 @@ async function renderGroupDetail(app, slug) {
   let kayitliKanal = new URLSearchParams(location.search).get('kanal');
   if (!kayitliKanal) { try { kayitliKanal = localStorage.getItem(kanalAnahtari); } catch { /* depolama kapali */ } }
   const kanalBul = id => sunucu.channels.find(k => String(k.id) === String(id));
-  let aktifKanal = kanalBul(kayitliKanal) || sunucu.channels[0] || null;
+  const metinKanallari = () => sunucu.channels.filter(k => k.kind !== 'voice');
+  let aktifKanal = metinKanallari().find(k => String(k.id) === String(kayitliKanal)) || metinKanallari()[0] || null;
   const mesajYolu = (ek = '') => `/group/${slugYolu}/messages?channel_id=${aktifKanal?.id || ''}${ek}`;
   if (aktifKanal) {
     try { messages = await api(mesajYolu()); }
@@ -11006,7 +11016,7 @@ async function renderGroupDetail(app, slug) {
   }
   // Mesajlar gelene kadar baska sayfaya gecildiyse o sayfanin ustune yazma.
   if (location.pathname.split('/')[1] !== 'grup' || decodeURIComponent(location.pathname.split('/')[2] || '') !== slug) return;
-  const gorunurlukAdi = { public: 'Açık grup', invite: 'Davetli grup', private: 'Gizli grup' }[visibility] || 'Grup';
+  const gorunurlukAdi = { public: 'Açık grup', invite: 'Onayla katılım', private: 'Gizli grup' }[visibility] || 'Grup';
 
   app.innerHTML = `<div class="dg-sayfa group-detail-page">
     <div class="dg-layout" id="dg-layout">
@@ -11014,7 +11024,7 @@ async function renderGroupDetail(app, slug) {
         <div class="dg-sunucu${heroBanner ? ' has-kapak' : ''}">
           ${heroBanner ? `<img class="dg-sunucu-kapak cg-fixed-img" src="${escHtml(heroBanner)}" alt="" />` : ''}
           <button type="button" class="dg-sunucu-baslik" id="dg-menu-btn" aria-expanded="false" aria-controls="dg-menu">
-            ${group.logo_url ? `<img class="dg-sunucu-logo cg-fixed-img" src="${escHtml(group.logo_url)}" alt="" />` : ''}
+            ${grupKapagi(group) ? `<img class="dg-sunucu-logo cg-fixed-img" src="${escHtml(grupKapagi(group))}" alt="" />` : ''}
             <span class="dg-sunucu-yazi"><strong>${escHtml(group.name)}</strong><small id="dg-uye-sayisi">${gorunurlukAdi} · ${members.length || group.member_count} üye</small></span>
             <i class="fas fa-chevron-down" aria-hidden="true"></i>
           </button>
@@ -11031,6 +11041,7 @@ async function renderGroupDetail(app, slug) {
           ${isMember && !isOwner ? '<button type="button" class="is-danger" id="leave-btn"><i class="fas fa-right-from-bracket"></i>Gruptan ayrıl</button>' : ''}
         </div>
         <nav class="dg-rail-body" id="dg-kanallar"></nav>
+        <div class="dg-ses-yuva is-ray" data-grup="${escHtml(group.slug)}"></div>
         <a class="dg-geri" href="/gruplar" data-link><i class="fas fa-arrow-left"></i>Tüm gruplar</a>
       </aside>
       <section class="dg-center">
@@ -11038,11 +11049,13 @@ async function renderGroupDetail(app, slug) {
           <a class="dg-ikon dg-geri-tus" id="dg-geri-tus" href="/gruplar" data-link aria-label="Geri dön"><i class="fas fa-arrow-left"></i></a>
           <button type="button" class="dg-ikon dg-cekmece" id="dg-kanallar-ac" aria-label="Kanalları aç"><i class="fas fa-bars"></i><b class="dg-nokta" id="dg-baska-okunmamis" hidden></b></button>
           <h1 class="dg-center-title" id="dg-kanal-baslik"></h1>
-          ${isMember || isOwner ? `<button type="button" class="dg-ikon dg-ara" id="group-call-btn" data-group-slug="${escHtml(group.slug)}" data-group-id="${escHtml(String(group.id))}" aria-label="Sesli sohbet" title="Sesli sohbet"><i class="fas fa-phone"></i></button>` : ''}
+          ${isMember || isOwner ? `<button type="button" class="dg-ikon dg-ara" id="group-call-btn" data-group-slug="${escHtml(group.slug)}" data-group-id="${escHtml(String(group.id))}" aria-label="Sesli sohbet" title="Sesli sohbet"><i class="fas fa-volume-high"></i><b id="dg-ses-sayi" hidden></b></button>` : ''}
           <button type="button" class="dg-ikon" id="dg-arama" aria-label="Kanalda ara" title="Kanalda ara"><i class="fas fa-magnifying-glass"></i></button>
           <button type="button" class="dg-ikon" id="dg-sabitler" aria-label="Sabitlenen mesajlar" title="Sabitlenen mesajlar"><i class="fas fa-thumbtack"></i></button>
           ${approvalPending ? '' : '<button type="button" class="dg-ikon" id="dg-uyeler-ac" aria-label="Üyeler" title="Üyeler"><i class="fas fa-user-group"></i></button>'}
         </header>
+        <div class="dg-ses-yuva is-orta" data-grup="${escHtml(group.slug)}"></div>
+        <button type="button" class="dg-ses-davet" id="dg-ses-davet" hidden></button>
         <div class="chat-container dg-chat">
           <div id="load-more-msgs-wrap" hidden><button class="btn btn-outline btn-sm" id="load-more-msgs"><i class="fas fa-history"></i> Önceki Mesajlar</button></div>
           <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
@@ -11125,7 +11138,7 @@ async function renderGroupDetail(app, slug) {
       : isMuted ? `<i class="fas fa-volume-xmark"></i> Susturuldun. Kalan süre: ${escHtml(mutedRemainingText)}`
       : '<i class="fas fa-bullhorn"></i> Bu kanala yalnızca yöneticiler yazabilir.';
     const alan = $('#chat-input');
-    if (alan) alan.placeholder = `#${aktifKanal?.name || ''} kanalına yaz`;
+    if (alan) alan.placeholder = `${aktifKanal?.name || ''} kanalına yaz`;
   };
   let aktifler = new Set();
   const uyeleriCiz = () => {
@@ -11142,12 +11155,14 @@ async function renderGroupDetail(app, slug) {
       const yeni = await api('/group/' + slugYolu + '/sunucu');
       if (!duzen.isConnected) return;
       const arkadaslar = new Set(members.filter(m => m.is_friend).map(m => String(m.user_id)));
-      sunucu = yeni;
+      const kapaliKategoriler = sunucu.kapaliKategoriler;
+      sunucu = Object.assign(yeni, { slug: group.slug, kapaliKategoriler });
       members = yeni.members.map(m => ({ ...m, is_friend: arkadaslar.has(String(m.user_id)) }));
       const ayni = aktifKanal && kanalBul(aktifKanal.id);
       if (ayni) { ayni.unread = 0; aktifKanal = ayni; kanallariCiz(); }
-      else await kanalAc(sunucu.channels[0]?.id);
+      else await kanalAc(metinKanallari()[0]?.id);
       uyeleriCiz();
+      sesiCiz();
     } catch (error) { console.error('[grup] düzen tazelenemedi:', error.message); }
   };
   let kanalAc = async () => {};
@@ -11314,22 +11329,47 @@ async function renderGroupDetail(app, slug) {
 
   // Önceki mesajları yükle
   const groupCallButton = $('#group-call-btn');
-  const sesliSohbet = () => window.CigCigCall?.startGroup(group.slug);
-  // Suren bir sesli sohbet varsa kanal listesinde katilanlar gorunur.
-  const sesiTazele = () => {
-    if (!groupCallButton || !window.CigCigCall) return;
-    window.CigCigCall.activeGroup(group.id).then(result => {
-      if (!duzen.isConnected) return;
-      const katilan = result?.active ? (result.call?.participants || []).map(p => p.user) : [];
-      const imza = katilan.map(k => k?.id).join();
-      if ((sunucu.ses || []).map(k => k?.id).join() === imza && sunucu.ses) return;
-      sunucu.ses = katilan;
-      groupCallButton.classList.toggle('is-live', katilan.length > 0);
-      kanallariCiz();
-    }).catch(() => {});
+  const odayaGir = oda => { cekmece(''); window.CigCigCall?.joinRoom(group.slug, oda); };
+  const benimOdam = () => { const o = window.CigCigCall?.room?.(); return o && o.slug === group.slug ? o : null; };
+  const odaAdi = oda => (Number(oda) ? kanalBul(oda)?.name : '') || 'Sesli sohbet';
+  // Seste kim var: baslik sayaci ve telefondaki "katil" seridi.
+  const sesiCiz = () => {
+    const dolu = Object.entries(sunucu.ses || {}).filter(([, k]) => k.length);
+    const toplam = dolu.reduce((n, [, k]) => n + k.length, 0);
+    const icerde = benimOdam();
+    if (groupCallButton) {
+      groupCallButton.classList.toggle('is-live', toplam > 0);
+      const sayi = $('#dg-ses-sayi'); sayi.hidden = !toplam; sayi.textContent = toplam;
+    }
+    const serit = $('#dg-ses-davet');
+    const [oda, kisiler] = dolu.sort((a, b) => b[1].length - a[1].length)[0] || [];
+    serit.hidden = Boolean(icerde) || !kisiler || !groupCallButton;
+    if (serit.hidden) return;
+    serit.dataset.oda = oda;
+    serit.innerHTML = `<span class="dg-ses-yuzler">${kisiler.slice(0, 3).map(k => avatarImg(k, 'dg-ses-avatar')).join('')}</span>
+      <span class="dg-ses-kim"><b>${escHtml(odaAdi(oda))}</b><small>${escHtml(kisiler.slice(0, 2).map(k => k.nickname || k.username).join(', '))}${kisiler.length > 2 ? ` ve ${kisiler.length - 2} kişi` : ''} seste</small></span><em>Katıl</em>`;
   };
-  groupCallButton?.addEventListener('click', sesliSohbet);
-  sesiTazele();
+  groupCallButton?.addEventListener('click', () => {
+    const icerde = benimOdam();
+    if (icerde) return odayaGir(icerde.odaId); // odanin tam ekrani acilir
+    if (sunucu.channels.some(k => k.kind === 'voice') && window.matchMedia('(max-width: 1023px)').matches) return cekmece('kanallar');
+    odayaGir(0);
+  });
+  $('#dg-ses-davet').addEventListener('click', event => odayaGir(event.currentTarget.dataset.oda));
+  sesiCiz();
+  const sesOlayi = () => { if (!duzen.isConnected) { window.removeEventListener('cigcig:call-state', sesOlayi); window.removeEventListener('cigcig:ses-konusan', konusanOlayi); return; } sesiCiz(); };
+  const konusanOlayi = olay => {
+    if (!duzen.isConnected) return sesOlayi();
+    const kim = new Set(benimOdam() ? olay.detail : []);
+    duzen.querySelectorAll('.dg-ses-kisi').forEach(k => k.classList.toggle('is-konusuyor', kim.has(k.dataset.kisi)));
+  };
+  window.addEventListener('cigcig:call-state', sesOlayi);
+  window.addEventListener('cigcig:ses-konusan', konusanOlayi);
+  // Sureler: liste yeniden cizilmez, yalniz yazilar degisir.
+  const sureSaati = setInterval(() => {
+    if (!duzen.isConnected) return clearInterval(sureSaati);
+    if (!document.hidden) duzen.querySelectorAll('[data-ses-giris]').forEach(el => { const m = window.CigCigCall?.sure(el.dataset.sesGiris) || ''; if (el.textContent !== m) el.textContent = m; });
+  }, 20000);
   $('#load-more-msgs')?.addEventListener('click', async () => {
     if (!messages.length) return;
     const btn = $('#load-more-msgs');
@@ -11538,6 +11578,7 @@ async function renderGroupDetail(app, slug) {
   // Baska cihazdan gelen duzenleme, silme, sabitleme ve kanal degisiklikleri.
   const olayiIsle = olay => {
     if (olay.tur === 'duzen') return sunucuyuTazele();
+    if (olay.tur === 'ses') { (sunucu.ses = sunucu.ses || {})[olay.oda] = olay.kisiler; kanallariCiz(); sesiCiz(); return; }
     if (String(olay.channelId) !== String(aktifKanal?.id)) return;
     if (olay.tur === 'yaziyor') return yaziyorOlayi(olay);
     const mesaj = messages.find(m => String(m.id) === String(olay.messageId));
@@ -11599,7 +11640,6 @@ async function renderGroupDetail(app, slug) {
     chatPollInterval = setInterval(() => {
       if (document.hidden) return;
       refreshGroupMessages({ slug: group.slug });
-      sesiTazele();
     }, 15000);
   }
   const gorunurOldu = () => {
@@ -11630,38 +11670,51 @@ async function renderGroupDetail(app, slug) {
   };
   const secenekler = (liste, secili) => liste.map(([deger, ad]) => `<option value="${escHtml(String(deger))}"${String(deger) === String(secili) ? ' selected' : ''}>${escHtml(ad)}</option>`).join('');
 
-  const kanalPenceresi = (kanal, kategoriId = '') => {
+  const kanalPenceresi = (kanal, kategoriId = '', tur = 'text') => {
     const ana = Number(kanal?.is_default) === 1;
+    const sesli = kanal ? kanal.kind === 'voice' : tur === 'voice';
     showModal(kanal ? 'Kanalı düzenle' : 'Kanal oluştur', `<form class="dg-form" id="dg-kanal-form">
-      <label>Kanal adı<input id="dg-k-ad" maxlength="40" value="${escHtml(kanal?.name || '')}" placeholder="yeni-kanal" autocomplete="off" required /></label>
-      <label>Konu<input id="dg-k-konu" maxlength="200" value="${escHtml(kanal?.description || '')}" placeholder="Bu kanalda ne konuşuluyor?" autocomplete="off" /></label>
-      ${sunucu.categories.length ? `<label>Kategori<select id="dg-k-kategori">${secenekler([['', 'Kategorisiz'], ...sunucu.categories.map(k => [k.id, k.name])], kanal ? kanal.category_id || '' : kategoriId)}</select></label>` : ''}
-      ${ana ? '' : `<label>Kim görebilir?<select id="dg-k-gorur">${secenekler([['all', 'Tüm üyeler'], ['moderators', 'Yalnızca yöneticiler'], ...(sunucu.onay.acik || kanal?.visibility === 'approval_only' ? [['approval_only', 'Onay bekleyenler ve yöneticiler']] : [])], kanal?.visibility || 'all')}</select></label>`}
-      <label>Kim yazabilir?<select id="dg-k-yazar">${secenekler([[1, 'Görebilen herkes'], [0, 'Yalnızca yöneticiler (duyuru)']], kanal ? kanal.can_write : 1)}</select></label>
-      <label>Yavaş mod<select id="dg-k-yavas">${secenekler([[0, 'Kapalı'], [5, '5 saniye'], [10, '10 saniye'], [30, '30 saniye'], [60, '1 dakika'], [300, '5 dakika'], [900, '15 dakika']], kanal?.slow_mode_seconds || 0)}</select></label>
+      ${kanal ? '' : `<div class="dg-tur" role="radiogroup" aria-label="Kanal türü">${[['text', 'fa-hashtag', 'Metin'], ['voice', 'fa-volume-high', 'Ses']].map(([d, i, ad]) => `<label><input type="radio" name="dg-k-tur" value="${d}"${(d === 'voice') === sesli ? ' checked' : ''} /><span><i class="fas ${i}"></i>${ad}</span></label>`).join('')}</div>`}
+      <label>Kanal adı<input id="dg-k-ad" maxlength="60" value="${escHtml(kanal?.name || '')}" placeholder="Örn. Genel Sohbet" autocomplete="off" required /></label>
+      <div class="dg-simge" id="dg-simge"></div>
+      <label data-metin>Konu<input id="dg-k-konu" maxlength="200" value="${escHtml(kanal?.description || '')}" placeholder="Bu kanalda ne konuşuluyor?" autocomplete="off" /></label>
+      ${sunucu.categories.length ? `<label data-metin>Kategori<select id="dg-k-kategori">${secenekler([['', 'Kategorisiz'], ...sunucu.categories.map(k => [k.id, k.name])], kanal ? kanal.category_id || '' : kategoriId)}</select></label>` : ''}
+      ${ana ? '' : `<label>${sesli && kanal ? 'Kim girebilir?' : 'Kim görebilir?'}<select id="dg-k-gorur">${secenekler([['all', 'Tüm üyeler'], ['moderators', 'Yalnızca yöneticiler'], ...(!sesli && (sunucu.onay.acik || kanal?.visibility === 'approval_only') ? [['approval_only', 'Onay bekleyenler ve yöneticiler']] : [])], kanal?.visibility || 'all')}</select></label>`}
+      <label data-metin>Kim yazabilir?<select id="dg-k-yazar">${secenekler([[1, 'Görebilen herkes'], [0, 'Yalnızca yöneticiler (duyuru)']], kanal ? kanal.can_write : 1)}</select></label>
+      <label data-metin>Yavaş mod<select id="dg-k-yavas">${secenekler([[0, 'Kapalı'], [5, '5 saniye'], [10, '10 saniye'], [30, '30 saniye'], [60, '1 dakika'], [300, '5 dakika'], [900, '15 dakika']], kanal?.slow_mode_seconds || 0)}</select></label>
       <div class="dg-form-tuslar">${kanal && !ana ? '<button type="button" class="btn btn-outline is-danger" id="dg-k-sil">Kanalı sil</button>' : ''}
         <button type="submit" class="btn btn-primary">${kanal ? 'Kaydet' : 'Oluştur'}</button></div>
     </form>`);
+    const seciliTur = () => (kanal ? (sesli ? 'voice' : 'text') : document.querySelector('[name="dg-k-tur"]:checked').value);
+    const simge = kanalSimgeSecici($('#dg-simge'), Number(kanal?.icon_ozel) ? kanal.icon : '', () => (seciliTur() === 'voice' ? 'fas fa-volume-high' : 'fas fa-hashtag'));
+    const turuUygula = () => { document.querySelectorAll('#dg-kanal-form [data-metin]').forEach(el => { el.hidden = seciliTur() === 'voice'; }); simge.ciz(); };
+    document.querySelector('.dg-tur')?.addEventListener('change', turuUygula);
+    turuUygula();
     $('#dg-kanal-form').addEventListener('submit', event => {
       event.preventDefault();
-      const veri = { name: $('#dg-k-ad').value, description: $('#dg-k-konu').value, can_write: Number($('#dg-k-yazar').value), slow_mode_seconds: Number($('#dg-k-yavas').value) };
-      if ($('#dg-k-kategori')) veri.category_id = Number($('#dg-k-kategori').value) || null;
+      if (simge.hatali()) { toast('Böyle bir simge yok. Listeden seç ya da adını düzelt.', 'error'); return; }
+      const veri = { name: $('#dg-k-ad').value, icon: simge.deger() };
+      if (!kanal) veri.channel_kind = seciliTur();
+      if (seciliTur() !== 'voice') {
+        Object.assign(veri, { description: $('#dg-k-konu').value, can_write: Number($('#dg-k-yazar').value), slow_mode_seconds: Number($('#dg-k-yavas').value) });
+        if ($('#dg-k-kategori')) veri.category_id = Number($('#dg-k-kategori').value) || null;
+      }
       if ($('#dg-k-gorur')) veri.visibility = $('#dg-k-gorur').value;
       islem(event.submitter || event.target.querySelector('[type=submit]'), async () => {
         const sonuc = await api(kanal ? `/group/${slugYolu}/channel/${kanal.id}` : `/group/${slugYolu}/channels`, { method: kanal ? 'PUT' : 'POST', body: JSON.stringify(veri) });
-        if (!kanal) { await sunucuyuTazele(); await kanalAc(sonuc.id); }
+        if (!kanal && veri.channel_kind !== 'voice') { await sunucuyuTazele(); await kanalAc(sonuc.id); }
       }, kanal ? 'Kanal güncellendi' : 'Kanal oluşturuldu');
     });
     $('#dg-k-sil')?.addEventListener('click', async event => {
       const dugme = event.currentTarget;
-      if (!await CigCigDialogs.confirm(`#${kanal.name} kanalı içindeki tüm mesajlarla birlikte silinsin mi?`)) return;
+      if (!await CigCigDialogs.confirm(kanal.kind === 'voice' ? `${kanal.name} ses odası silinsin mi?` : `${kanal.name} kanalı içindeki tüm mesajlarla birlikte silinsin mi?`)) return;
       islem(dugme, () => api(`/group/${slugYolu}/channel/${kanal.id}`, { method: 'DELETE' }), 'Kanal silindi');
     });
   };
 
   const kategoriPenceresi = kategori => {
     showModal(kategori ? 'Kategoriyi düzenle' : 'Kategori oluştur', `<form class="dg-form" id="dg-kategori-form">
-      <label>Kategori adı<input id="dg-kt-ad" maxlength="40" value="${escHtml(kategori?.name || '')}" placeholder="Örn. Sohbet" autocomplete="off" required /></label>
+      <label>Kategori adı<input id="dg-kt-ad" maxlength="60" value="${escHtml(kategori?.name || '')}" placeholder="Örn. Sohbet" autocomplete="off" required /></label>
       <div class="dg-form-tuslar">${kategori ? '<button type="button" class="btn btn-outline is-danger" id="dg-kt-sil">Kategoriyi sil</button>' : ''}<button type="submit" class="btn btn-primary">${kategori ? 'Kaydet' : 'Oluştur'}</button></div>
     </form>`);
     $('#dg-kategori-form').addEventListener('submit', event => {
@@ -11712,7 +11765,7 @@ async function renderGroupDetail(app, slug) {
     const ayar = event.target.closest('[data-kanal-ayar]');
     if (ayar) return kanalPenceresi(kanalBul(ayar.dataset.kanalAyar));
     const ekle = event.target.closest('[data-kanal-ekle]');
-    if (ekle) return kanalPenceresi(null, ekle.dataset.kanalEkle);
+    if (ekle) return kanalPenceresi(null, ekle.dataset.kanalEkle, ekle.dataset.tur);
     const kategoriAyar = event.target.closest('[data-kategori-ayar]');
     if (kategoriAyar) return kategoriPenceresi(sunucu.categories.find(k => String(k.id) === kategoriAyar.dataset.kategoriAyar));
     const baslik = event.target.closest('[data-katla]');
@@ -11722,7 +11775,8 @@ async function renderGroupDetail(app, slug) {
       if (kapali.has(anahtar)) kapali.delete(anahtar); else kapali.add(anahtar);
       return kanallariCiz();
     }
-    if (event.target.closest('[data-ses]')) return sesliSohbet();
+    const ses = event.target.closest('[data-ses]');
+    if (ses) return odayaGir(ses.dataset.ses);
     const kanal = event.target.closest('[data-kanal]');
     if (kanal) kanalAc(kanal.dataset.kanal);
   });
@@ -11730,7 +11784,11 @@ async function renderGroupDetail(app, slug) {
   $('#dg-kategori-ekle')?.addEventListener('click', () => kategoriPenceresi(null));
 
   $('#dg-bilgi-btn').addEventListener('click', () => {
-    showModal(group.name, `<div class="dg-form">${group.description ? `<p class="dg-aciklama">${escHtml(group.description)}</p>` : ''}
+    const kapak = grupKapagi(group);
+    showModal('Grup hakkında', `<div class="dg-form"><div class="dg-kunye${heroBanner ? ' has-banner' : ''}">
+        ${heroBanner ? `<img class="dg-kunye-banner cg-fixed-img" src="${escHtml(heroBanner)}" alt="" />` : ''}
+        <span class="dg-kunye-kapak">${kapak ? `<img class="cg-fixed-img" src="${escHtml(kapak)}" alt="" />` : '<i class="fas fa-people-group"></i>'}</span><h2>${escHtml(group.name)}</h2></div>
+      ${group.description ? `<p class="dg-aciklama">${escHtml(group.description)}</p>` : ''}
       <dl class="dg-bilgi"><div><dt>Üye</dt><dd>${members.length || group.member_count}</dd></div><div><dt>Kurucu</dt><dd>${escHtml(group.owner_name || 'Silinmiş kullanıcı')}</dd></div>
       <div><dt>Görünürlük</dt><dd>${gorunurlukAdi}</dd></div><div><dt>Kuruluş</dt><dd>${formatDate(group.created_at)}</dd></div></dl></div>`);
   });
@@ -11751,7 +11809,7 @@ async function renderGroupDetail(app, slug) {
   });
   $('#dg-arama').addEventListener('click', () => {
     if (!aktifKanal) return;
-    showModal(`#${aktifKanal.name} içinde ara`, '<div class="dg-form"><input id="dg-ara-q" type="search" placeholder="Mesajlarda ara" autocomplete="off" aria-label="Mesajlarda ara" /><div class="dg-sabit-liste" id="dg-ara-sonuc"><p class="dg-empty-note">En az iki harf yaz.</p></div></div>');
+    showModal(`${aktifKanal.name} içinde ara`, '<div class="dg-form"><input id="dg-ara-q" type="search" placeholder="Mesajlarda ara" autocomplete="off" aria-label="Mesajlarda ara" /><div class="dg-sabit-liste" id="dg-ara-sonuc"><p class="dg-empty-note">En az iki harf yaz.</p></div></div>');
     const kutu = $('#dg-ara-sonuc'); let zaman = null;
     $('#dg-ara-q').focus();
     $('#dg-ara-q').addEventListener('input', event => {
@@ -12160,7 +12218,7 @@ async function renderGroupDetail(app, slug) {
     if (!resimler?.length && msg.image_url) resimler = [msg.image_url];
     const satir = (tur, hedef, ad, alt, yuz) => `<button type="button" data-tur="${tur}" data-hedef="${escHtml(String(hedef))}" data-ara="${escHtml(ad.toLocaleLowerCase('tr-TR'))}">${yuz}<span>${escHtml(ad)}<small>${escHtml(alt)}</small></span><b>Gönder</b></button>`;
     const kanalSatirlari = sunucu.channels.filter(k => k.yazabilir && k !== aktifKanal).map(k => satir('kanal', `${group.slug}|${k.id}`, `#${k.name}`, group.name, `<i class="${escHtml(k.icon)} dg-ilet-ikon"></i>`));
-    const grupSatirlari = gruplar.filter(g => g.slug !== group.slug && Number(g.allow_chat) === 1).map(g => satir('kanal', `${g.slug}|`, g.name, 'Grup', g.logo_url ? `<img class="dg-istek-avatar av-foto" src="${escHtml(g.logo_url)}" alt="" />` : '<i class="fas fa-users dg-ilet-ikon"></i>'));
+    const grupSatirlari = gruplar.filter(g => g.slug !== group.slug && Number(g.allow_chat) === 1).map(g => satir('kanal', `${g.slug}|`, g.name, 'Grup', grupKapagi(g) ? `<img class="dg-istek-avatar av-foto" src="${escHtml(grupKapagi(g))}" alt="" />` : '<i class="fas fa-users dg-ilet-ikon"></i>'));
     const kisiSatirlari = kisiler.map(k => satir('kisi', k.other_username, k.other_nickname || k.other_username, '@' + k.other_username, avatarImg({ avatar: k.other_avatar, avatar_removed: k.other_avatar_removed }, 'dg-istek-avatar')));
     showModal('Mesajı ilet', `<div class="dg-form"><input id="dg-ilet-ara" type="search" placeholder="Kişi, grup ya da kanal ara" aria-label="Ara" autocomplete="off" /><div class="dg-ilet">${[...kanalSatirlari, ...kisiSatirlari, ...grupSatirlari].join('') || '<p class="dg-empty-note">İletecek bir sohbet yok.</p>'}</div></div>`);
     $('#dg-ilet-ara').addEventListener('input', event => {
@@ -12449,64 +12507,24 @@ async function renderGroupDetail(app, slug) {
     showModal('Grup Ayarları', `
       <div class="form-group"><label>Grup Adı</label><input id="gs-name" type="text" value="${escHtml(group.name)}" /></div>
       <div class="form-group"><label>Açıklama</label><textarea id="gs-desc" rows="3">${escHtml(group.description || '')}</textarea></div>
-      <div class="form-group">
-        <label>Banner Resmi</label>
-        <input type="file" id="gs-banner-file" accept="image/*" style="margin-bottom:8px" />
-        ${group.banner_image || group.cover_image ? `<img id="gs-banner-preview" src="${escHtml(group.banner_image || group.cover_image)}" style="width:100%;max-height:120px;object-fit:cover;border-radius:8px" />` : `<div id="gs-banner-preview" style="display:none"></div>`}
-      </div>
-      <div class="form-group">
-        <label>Kapak Resmi</label>
-        <input type="file" id="gs-cover-file" accept="image/*" style="margin-bottom:8px" />
-        ${group.cover_image ? `<img id="gs-cover-preview" src="${escHtml(group.cover_image)}" style="width:100%;max-height:120px;object-fit:cover;border-radius:8px" />` : `<div id="gs-cover-preview" style="display:none"></div>`}
-      </div>
+      <div class="form-group"><label>Görseller</label><div class="gg" id="gs-gorsel"></div></div>
       <div class="form-group"><label>Grup görünürlüğü</label>${groupVisibilityOptionsHTML(visibility, 'gs-visibility')}</div>
       <div class="form-group">
         <label class="checkbox-label"><input type="checkbox" id="gs-chat" ${group.allow_chat ? 'checked' : ''} /> Sohbet</label>
         <label class="checkbox-label" style="margin-top:8px"><input type="checkbox" id="gs-photos" ${group.allow_photos ? 'checked' : ''} /> Fotoğraf</label>
       </div>
-      <button class="btn btn-primary" id="gs-submit" style="width:100%">Kaydet</button>
-      <button class="btn btn-danger" id="gs-delete" style="width:100%;margin-top:8px">Grubu Sil</button>
+      <button type="button" class="btn btn-primary btn-tam" id="gs-submit">Kaydet</button>
+      <button type="button" class="btn-tam btn-sil" id="gs-delete"><i class="fas fa-trash-can"></i>Grubu sil</button>
       <div id="gs-error" class="form-error mt-4"></div>
     `);
 
-    $('#gs-banner-file').addEventListener('change', e => {
-      const file = e.target.files[0]; if (!file) return;
-      const reader = new FileReader();
-      reader.onload = ev => {
-        const prev = $('#gs-banner-preview');
-        prev.outerHTML = `<img id="gs-banner-preview" src="${ev.target.result}" style="width:100%;max-height:120px;object-fit:cover;border-radius:8px" />`;
-      };
-      reader.readAsDataURL(file);
-    });
-
-    $('#gs-cover-file').addEventListener('change', e => {
-      const file = e.target.files[0]; if (!file) return;
-      const reader = new FileReader();
-      reader.onload = ev => {
-        const prev = $('#gs-cover-preview');
-        prev.outerHTML = `<img id="gs-cover-preview" src="${ev.target.result}" style="width:100%;max-height:120px;object-fit:cover;border-radius:8px" />`;
-      };
-      reader.readAsDataURL(file);
-    });
+    const gorseller = grupGorselAlani($('#gs-gorsel'), { banner: group.banner_image || '', kapak: grupKapagi(group) });
 
     $('#gs-submit').addEventListener('click', async () => {
       try {
-        let banner_image = group.banner_image || '';
-        let cover_image = group.cover_image || '';
-        const bannerFile = $('#gs-banner-file').files[0];
-        if (bannerFile) {
-          const fd = new FormData(); fd.append('file', bannerFile);
-          const r = await apiForm('/upload', fd);
-          banner_image = r.url;
-        }
-        const coverFile = $('#gs-cover-file').files[0];
-        if (coverFile) {
-          const fd = new FormData(); fd.append('file', coverFile);
-          const r = await apiForm('/upload', fd);
-          cover_image = r.url;
-        }
+        const { banner_image, cover_image } = await gorseller.kaydet();
         const visibility = document.querySelector('input[name="group-visibility"]:checked')?.value || 'public';
-        await api('/group/' + slug, { method: 'PUT', body: JSON.stringify({ name: $('#gs-name').value.trim(), description: $('#gs-desc').value.trim(), cover_image, banner_image, visibility, allow_chat: $('#gs-chat').checked, allow_photos: $('#gs-photos').checked }) });
+        await api('/group/' + slug, { method: 'PUT', body: JSON.stringify({ name: $('#gs-name').value.trim(), description: $('#gs-desc').value.trim(), cover_image, banner_image, logo_url: '', visibility, allow_chat: $('#gs-chat').checked, allow_photos: $('#gs-photos').checked }) });
         toast('Grup güncellendi'); hideModal(); renderRoute(location.pathname);
       } catch (e) { $('#gs-error').textContent = e.message; }
     });
@@ -12609,13 +12627,66 @@ function grupKanalListesiHTML(sunucu, aktifKanal, sesVar) {
       ${yonet ? `<button type="button" class="dg-kucuk" data-kanal-ekle="${id}" aria-label="${escHtml(ad)} içine kanal ekle"><i class="fas fa-plus"></i></button>` : ''}</header>${gorunen.map(satir).join('')}</section>`;
   };
   const kimlikler = new Set(sunucu.categories.map(k => String(k.id)));
-  const ses = sunucu.ses || [];
-  return bolum('', 'Metin kanalları', sunucu.channels.filter(k => !kimlikler.has(String(k.category_id))))
-    + sunucu.categories.map(kt => [kt, sunucu.channels.filter(k => String(k.category_id) === String(kt.id))])
+  const metin = sunucu.channels.filter(k => k.kind !== 'voice');
+  const odam = window.CigCigCall?.room?.();
+  const konusan = new Set(odam?.slug === sunucu.slug ? window.CigCigCall.speaking() : []);
+  const oda = (id, ad, simge, kanal) => {
+    const kisiler = sunucu.ses?.[id] || [];
+    const icerde = odam?.slug === sunucu.slug && Number(odam.odaId) === Number(id);
+    return `<div class="dg-kanal dg-oda${kisiler.length ? ' is-canli' : ''}${icerde ? ' is-icerde' : ''}"><button type="button" data-ses="${id}" aria-label="${escHtml(ad)} ses odası${icerde ? ', içindesin' : ', gir'}"><i class="${escHtml(simge)}" aria-hidden="true"></i><span>${escHtml(ad)}</span>${kisiler.length ? `<b class="dg-canli">${kisiler.length}</b>` : ''}</button>
+      ${kanal && yonet ? `<button type="button" class="dg-kanal-ayar" data-kanal-ayar="${id}" aria-label="${escHtml(ad)} odasını düzenle"><i class="fas fa-gear"></i></button>` : ''}</div>
+      ${kisiler.map(k => `<div class="dg-ses-kisi${konusan.has(String(k.id)) ? ' is-konusuyor' : ''}" data-kisi="${escHtml(String(k.id))}">${avatarImg(k, 'dg-ses-avatar')}<span>${escHtml(k.nickname || k.username || '')}</span>${k.deaf ? '<i class="fas fa-headphones is-kapali" title="Sesi kapalı"></i>' : k.muted ? '<i class="fas fa-microphone-slash" title="Mikrofonu kapalı"></i>' : ''}<small data-ses-giris="${escHtml(k.giris || '')}" title="Seste geçen süre">${window.CigCigCall?.sure(k.giris) || ''}</small></div>`).join('')}`;
+  };
+  return bolum('', 'Metin kanalları', metin.filter(k => !kimlikler.has(String(k.category_id))))
+    + sunucu.categories.map(kt => [kt, metin.filter(k => String(k.category_id) === String(kt.id))])
       .filter(([, kanallar]) => kanallar.length || yonet).map(([kt, kanallar]) => bolum(kt.id, kt.name, kanallar)).join('')
-    + (sesVar ? `<section class="dg-kategori"><header><span class="dg-kategori-ad">Ses</span></header>
-      <div class="dg-kanal${ses.length ? ' is-canli' : ''}"><button type="button" data-ses><i class="fas fa-volume-high" aria-hidden="true"></i><span>Sesli sohbet</span>${ses.length ? `<b class="dg-canli">${ses.length}</b>` : ''}</button></div>
-      ${ses.map(k => `<div class="dg-ses-kisi">${avatarImg(k || {}, 'dg-ses-avatar')}<span>${escHtml(k?.nickname || k?.username || '')}</span></div>`).join('')}</section>` : '');
+    + (sesVar ? `<section class="dg-kategori dg-ses-bolum"><header><span class="dg-kategori-ad">Ses kanalları</span>${yonet ? '<button type="button" class="dg-kucuk" data-kanal-ekle="" data-tur="voice" aria-label="Ses kanalı ekle"><i class="fas fa-plus"></i></button>' : ''}</header>
+      ${oda(0, 'Sesli sohbet', 'fas fa-volume-high')}${sunucu.channels.filter(k => k.kind === 'voice').map(k => oda(k.id, k.name, k.icon, k)).join('')}</section>` : '');
+}
+
+/* Kanal simgesi: varsayilan (#), hazir simgeler ya da elle yazilan Font Awesome adi. */
+const KANAL_SIMGELERI = 'comments message bullhorn star heart fire bolt crown trophy gamepad dice music headphones microphone film video camera image palette pen book book-open graduation-cap code laptop-code robot bug wrench gear shield-halved lock key gift cake-candles mug-hot pizza-slice futbol basketball dumbbell car plane earth-europe map-location-dot house cat dog paw leaf sun moon snowflake ghost skull rocket chart-line coins cart-shopping newspaper calendar circle-question lightbulb handshake users eye'.split(' ');
+function simgeAdiCoz(ham) {
+  const m = String(ham || '').toLowerCase().match(/(?:\b(fas|far|fab|fa-solid|fa-regular|fa-brands)\b[\s\S]*?)?\bfa-(?!solid|regular|brands)([a-z0-9-]+)/) || String(ham || '').trim().toLowerCase().match(/^()([a-z0-9][a-z0-9-]*)$/);
+  if (!m) return '';
+  return `${{ far: 'far', 'fa-regular': 'far', fab: 'fab', 'fa-brands': 'fab' }[m[1]] || 'fas'} fa-${m[2]}`;
+}
+function kanalSimgeSecici(kap, secili, varsayilan) {
+  let deger = secili || '', hata = false;
+  const varMi = sinif => {
+    const i = document.createElement('i'); i.className = sinif; i.style.cssText = 'position:absolute;visibility:hidden';
+    document.body.append(i);
+    const icerik = getComputedStyle(i, '::before').content;
+    i.remove();
+    return Boolean(icerik) && icerik !== 'none' && icerik !== 'normal' && icerik !== '""';
+  };
+  kap.innerHTML = `<span class="dg-simge-ad">Kanal simgesi</span>
+    <div class="dg-simge-sec" role="radiogroup" aria-label="Simge türü"><button type="button" data-tip="varsayilan"><i></i>Varsayılan</button><button type="button" data-tip="ozel"><i></i>Kendi simgem</button></div>
+    <div class="dg-simge-kutu" hidden><div class="dg-simgeler">${KANAL_SIMGELERI.map(ad => `<button type="button" data-simge="fas fa-${ad}" aria-label="${ad}"><i class="fas fa-${ad}"></i></button>`).join('')}</div>
+      <input type="text" placeholder="Simge adı yaz: fas fa-dragon" aria-label="Font Awesome simge adı" autocomplete="off" autocapitalize="none" spellcheck="false" /><small></small></div>`;
+  const kutu = kap.querySelector('.dg-simge-kutu'), giris = kap.querySelector('input'), not = kap.querySelector('small');
+  let ozel = Boolean(deger);
+  const ciz = () => {
+    kutu.hidden = !ozel;
+    const [v, o] = kap.querySelectorAll('.dg-simge-sec button');
+    v.classList.toggle('is-secili', !ozel); o.classList.toggle('is-secili', ozel);
+    v.firstElementChild.className = varsayilan(); o.firstElementChild.className = deger || 'fas fa-icons';
+    kap.querySelectorAll('[data-simge]').forEach(b => b.classList.toggle('is-secili', b.dataset.simge === deger));
+    not.textContent = hata ? 'Böyle bir simge yok.' : '';
+  };
+  if (deger) giris.value = deger;
+  kap.addEventListener('click', event => {
+    const tip = event.target.closest('[data-tip]')?.dataset.tip, simge = event.target.closest('[data-simge]')?.dataset.simge;
+    if (tip) { ozel = tip === 'ozel'; ciz(); }
+    else if (simge) { deger = simge; giris.value = simge; hata = false; ciz(); }
+  });
+  giris.addEventListener('input', () => {
+    const cozulen = simgeAdiCoz(giris.value);
+    hata = Boolean(giris.value.trim()) && (!cozulen || !varMi(cozulen));
+    deger = hata ? '' : cozulen;
+    ciz();
+  });
+  return { ciz, deger: () => (ozel ? deger : ''), hatali: () => ozel && hata };
 }
 
 function grupUyeRolu(uye, roller) {
@@ -19733,6 +19804,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
   const dmStoryByUsername = new Map();
   const isStoryViewed = story => storyLooksViewed(story);
   dmStories.forEach(story => {
+    if (story.is_bot) return;
     const key = String(story.username || '').toLowerCase();
     if (!key) return;
     const previous = dmStoryByUsername.get(key);
@@ -19745,7 +19817,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
     if (isGroup) {
       const muted = Number(c.inbox_mute_forever) === 1 || (c.inbox_muted_until && new Date(c.inbox_muted_until) > new Date());
       return `<div class="dm-conv-item dm-group-conv${muted ? ' dm-conv-muted' : ''}" data-is-group="1" data-group-slug="${escHtml(c.slug)}" data-search-name="${escHtml(c.name || '')}">
-        <span class="dm-group-avatar" aria-hidden="true">${c.logo_url ? `<img src="${escHtml(c.logo_url)}" alt="" />` : '<i class="fas fa-people-group"></i>'}</span>
+        <span class="dm-group-avatar" aria-hidden="true">${grupKapagi(c) ? `<img class="cg-fixed-img" src="${escHtml(grupKapagi(c))}" alt="" />` : '<i class="fas fa-people-group"></i>'}</span>
         <div class="dm-conv-info">
           <div class="dm-conv-name-row"><span class="dm-conv-name"><strong>${escHtml(c.name || 'Grup')}</strong></span>${muted ? '<i class="fas fa-bell-slash dm-conv-mute-icon" title="Grup sessizde"></i>' : ''}</div>
           <div class="dm-conv-last">${escHtml((c.last_message || 'Grup sohbeti').substring(0, 40))}</div>
@@ -20523,25 +20595,15 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
         dmClearIconUnlock(); // şifre değişmiş olabilir, normal akışa dön
       }
     }
-    showModal('Kilitli Sohbetler', `<div class="dm-unlock-screen"><i class="fas fa-lock"></i><p>Kilitli sohbetleri görmek için Sohbet Kilidi ayarlarında belirlediğin kilit simgesi şifresini gir.</p><input id="dm-global-unlock-pass" type="password" placeholder="Kilit simgesi şifresi" autocomplete="off" autocapitalize="none" spellcheck="false" readonly onfocus="this.removeAttribute('readonly')" /><button class="btn btn-primary" id="dm-global-unlock-btn"><i class="fas fa-unlock"></i> Kilidi Aç</button><button type="button" class="dm-forgot-link" id="dm-global-forgot">Şifremi unuttum</button><div id="dm-global-unlock-error" class="form-error"></div></div>`);
-    $('#dm-global-forgot')?.addEventListener('click', () => showChatLockForgotPrompt('icon', () => {
-      hideModal();
-      navigate('/mesajlar');
-    }));
-    $('#dm-global-unlock-btn')?.addEventListener('click', async () => {
-      const button = $('#dm-global-unlock-btn');
-      const password = $('#dm-global-unlock-pass')?.value || '';
-      button.disabled = true;
-      try {
+    kilitEkrani({
+      baslik: 'Kilitli sohbetler', aciklama: 'Kilit simgesi şifreni yaz, sohbetler kendiliğinden açılır.',
+      dene: async password => {
         hiddenConvs = await api('/conversations/unlock', { method: 'POST', body: JSON.stringify({ password }) });
         dmIconUnlockCode = password;
         dmIconUnlockedAt = Date.now();
-        hideModal();
         revealHiddenPanel();
-      } catch (error) {
-        $('#dm-global-unlock-error').textContent = error.message || 'Şifre yanlış';
-        button.disabled = false;
-      }
+      },
+      unuttum: () => showChatLockForgotPrompt('icon', () => { hideModal(); navigate('/mesajlar'); })
     });
   });
 
@@ -20606,6 +20668,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
     if (freshStories.status === 'fulfilled' && Array.isArray(freshStories.value)) {
       dmStoryByUsername.clear();
       freshStories.value.forEach(story => {
+        if (story.is_bot) return;
         const key = String(story.username || '').toLowerCase();
         if (!key) return;
         const previous = dmStoryByUsername.get(key);
@@ -20782,34 +20845,24 @@ async function renderDMChat(username) {
         ${!dmLockSettings.icon_unlock_enabled
           ? `<p class="settings-help">Kilit simgesiyle açma kapalı. Sohbet Kilidi ayarlarında etkinleştirdiysen mesaj listesindeki arama kodunu kullan.</p>`
           : hasPassword
-          ? `<div style="margin-top:16px;display:flex;gap:8px;width:100%;max-width:280px;position:relative">
-               <input id="dm-unlock-pass" type="password" placeholder="Şifre" style="flex:1;padding:9px 40px 9px 12px;background:var(--bg-card2);border:1px solid var(--border);border-radius:8px;color:var(--text-primary);font-size:14px" />
-               <button type="button" id="dm-unlock-pass-toggle" tabindex="-1" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-muted);cursor:pointer;padding:4px;font-size:14px">
-                 <i class="fas fa-eye" id="dm-unlock-pass-icon"></i>
-               </button>
-               <button class="btn btn-primary" id="dm-unlock-btn" style="flex-shrink:0">Aç</button>
-             </div>`
+          ? `<div class="kilit-alan" id="dm-unlock-alan"></div>`
           : `<button class="btn btn-primary" style="margin-top:14px" id="dm-unlock-btn">Kilidi Aç</button>`}
         <div id="dm-unlock-err" style="color:var(--accent-red2);font-size:12px;margin-top:8px"></div>
 
       </div>
     </div>`;
     document.getElementById('dm-mobile-back-btn')?.addEventListener('click', () => navigate('/mesajlar'));
-    const dmUnlockPassInput = document.getElementById('dm-unlock-pass');
-    const dmUnlockPassToggle = document.getElementById('dm-unlock-pass-toggle');
-    const dmUnlockPassIcon = document.getElementById('dm-unlock-pass-icon');
-    attachPasswordToggle(dmUnlockPassInput, dmUnlockPassToggle, dmUnlockPassIcon);
-    document.getElementById('dm-unlock-btn')?.addEventListener('click', async () => {
-      const pass = document.getElementById('dm-unlock-pass')?.value || '';
-      try {
-        await api(`/conversation/${encodeURIComponent(username)}/unhide`, { method: 'POST', body: JSON.stringify({ password: pass }) });
-        dmTemporaryUnlocks.set(
-          String(username).toLocaleLowerCase('tr-TR'),
-          lockType === 'account' ? { accountCode: pass } : { password: pass }
-        );
-        renderDMChat(username);
-      } catch (e) { document.getElementById('dm-unlock-err').textContent = e.message; }
-    });
+    const kilidiAc = async pass => {
+      await api(`/conversation/${encodeURIComponent(username)}/unhide`, { method: 'POST', body: JSON.stringify({ password: pass }) });
+      dmTemporaryUnlocks.set(
+        String(username).toLocaleLowerCase('tr-TR'),
+        lockType === 'account' ? { accountCode: pass } : { password: pass }
+      );
+      renderDMChat(username);
+    };
+    const kilitAlani = document.getElementById('dm-unlock-alan');
+    if (kilitAlani) kilitGirisi(kilitAlani, kilidiAc);
+    document.getElementById('dm-unlock-btn')?.addEventListener('click', () => kilidiAc('').catch(e => { document.getElementById('dm-unlock-err').textContent = e.message; }));
     const layout = document.querySelector('.dm-layout');
     if (layout) layout.classList.add('dm-mobile-chat-open');
     return;
@@ -24695,7 +24748,7 @@ function aktifArkadaslariIzle(app, arkadaslar) {
     kutu.innerHTML = aktifler.length ? `<h2>Şu an aktif <span>${aktifler.length}</span></h2>
       <div class="aktifler-serit">${aktifler.map(f => `<a href="/mesajlar/${encodeURIComponent(f.other_username)}" data-link title="${escHtml(f.other_nickname || f.other_username)} ile mesajlaş">
         <span class="dm-presence-avatar arkadas-yuz">${avatarImg({ avatar: f.other_avatar, avatar_removed: f.other_avatar_removed }, 'avatar-md')}<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span></span>
-        <b>${escHtml(f.other_nickname || f.other_username)}${redVerificationIconHTML(f.other_is_red_verified)}</b></a>`).join('')}</div>` : '';
+        <b><span class="tikli-ad">${escHtml(f.other_nickname || f.other_username)}</span>${redVerificationIconHTML(f.other_is_red_verified)}</b></a>`).join('')}</div>` : '';
   };
   yenile();
   aktifArkadasSaati = setInterval(yenile, 15000);
@@ -27944,6 +27997,56 @@ function calmaCihazCubuguCiz() {
   tus.setAttribute('aria-label', tus.title);
 }
 
+// Mini oynaticinin "daha fazla" sayfasi: telefonda sigmayan her islev burada.
+async function oynaticiMenusu(song, slug) {
+  document.querySelector('.mo-sayfa')?.remove();
+  const var_ = id => { const d = document.getElementById(id); return d && !d.disabled && !d.hidden; };
+  const kapak = document.querySelector('#global-music-player .gplayer-cover');
+  const satir = (is, simge, ad, ek = '') => `<button type="button" class="ig-sheet-row" data-mo="${is}"${ek}><i class="${simge}"></i><span>${ad}</span></button>`;
+  const kap = document.createElement('div');
+  kap.className = 'ig-sheet mo-sayfa';
+  kap.innerHTML = `<div class="ig-sheet-backdrop"></div><section class="ig-sheet-panel" role="dialog" aria-modal="true" aria-label="Şarkı seçenekleri"><span class="ig-sheet-grabber"></span>
+    <div class="mo-ust">${kapak?.tagName === 'IMG' ? `<img class="cg-fixed-img" src="${escHtml(kapak.getAttribute('src'))}" alt="" />` : '<span><i class="fas fa-music"></i></span>'}<div><strong>${escHtml(song?.title || '')}</strong><small>${escHtml(song?.artist_name || '')}</small></div></div>
+    ${currentUser && song?.id ? satir('begen', 'far fa-heart', 'Beğen', ' aria-pressed="false"') : ''}
+    ${var_('gp-add-playlist') ? satir('liste', 'fas fa-plus', 'Playliste ekle') : ''}
+    ${var_('gp-lyrics-toggle') ? satir('soz', 'fas fa-align-left', 'Şarkı sözleri') : ''}
+    ${slug ? satir('sayfa', 'fas fa-music', 'Şarkı sayfası') + satir('paylas', 'far fa-paper-plane', 'Paylaş') : ''}
+    ${var_('gp-cihaz') ? satir('cihaz', 'fas fa-display', 'Cihazlar') : ''}
+    ${var_('gp-listen-together') ? satir('ortak', 'fas fa-tower-broadcast', 'Birlikte dinle') : ''}
+    ${var_('gp-close') ? satir('kapat', 'fas fa-xmark', 'Oynatıcıyı kapat') : ''}</section>`;
+  document.body.append(kap);
+  requestAnimationFrame(() => kap.classList.add('is-open'));
+  const bitir = () => { document.removeEventListener('keydown', tus); kap.classList.remove('is-open'); setTimeout(() => kap.remove(), 220); };
+  const tus = e => { if (e.key === 'Escape') bitir(); };
+  document.addEventListener('keydown', tus);
+  const begen = kap.querySelector('[data-mo="begen"]');
+  const begeniYaz = acik => { begen.setAttribute('aria-pressed', String(acik)); begen.querySelector('i').className = `${acik ? 'fas' : 'far'} fa-heart`; begen.querySelector('span').textContent = acik ? 'Beğenildi' : 'Beğen'; };
+  if (begen) api('/music/feedback/' + song.id).then(d => begeniYaz(!!d.like)).catch(() => {});
+  kap.addEventListener('click', async event => {
+    if (event.target.closest('.ig-sheet-backdrop')) return bitir();
+    const is = event.target.closest('[data-mo]')?.dataset.mo;
+    if (!is) return;
+    if (is === 'begen') {
+      const ac = begen.getAttribute('aria-pressed') !== 'true';
+      begeniYaz(ac);
+      try { await muzikSessizPost('/music/feedback', { song_id: song.id, kind: 'like', on: ac }); }
+      catch (error) { begeniYaz(!ac); toast(error.message || 'Kaydedilemedi.', 'error'); }
+      return;
+    }
+    bitir();
+    if (is === 'liste') document.getElementById('gp-add-playlist')?.click();
+    else if (is === 'soz') { window.CigCigNowPlaying?.open(); if (!document.getElementById('gp-now')?.classList.contains('show-lyrics')) document.getElementById('gpn-soz-tus')?.click(); }
+    else if (is === 'sayfa') navigate('/muzik/' + encodeURIComponent(slug));
+    else if (is === 'cihaz') calmaCihazPaneliAc();
+    else if (is === 'ortak') document.getElementById('gp-listen-together')?.click();
+    else if (is === 'kapat') document.getElementById('gp-close')?.click();
+    else if (is === 'paylas') {
+      const url = `${location.origin}/muzik/${encodeURIComponent(slug)}`;
+      try { if (navigator.share) await navigator.share({ title: song?.title || 'CigCig', url }); else { await navigator.clipboard.writeText(url); toast('Bağlantı kopyalandı'); } } catch { /* vazgecildi */ }
+    }
+  });
+}
+
 function calmaCihazPaneliAc() {
   const C = CigCigCalma;
   const cihazlar = C.cihazlar || [];
@@ -28147,13 +28250,30 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       </div>
       ${currentUser && song?.id ? `<button class="gplayer-btn gplayer-add-playlist" id="gp-add-playlist" type="button" data-song-id="${escHtml(song.id)}" title="Playliste ekle" aria-label="Şarkıyı playliste ekle"><i class="fas fa-plus"></i></button>` : ''}
       <button class="gplayer-btn gplayer-lyrics-toggle" id="gp-lyrics-toggle" type="button" title="Şarkı sözlerini aç" aria-label="Şarkı sözlerini aç" disabled><i class="fas fa-align-left"></i></button>
+      <button class="gplayer-btn gplayer-daha" id="gp-daha" type="button" title="Daha fazla" aria-label="Daha fazla"><i class="fas fa-ellipsis"></i></button>
       ${inListeningRoom ? '' : '<button class="gplayer-close" id="gp-close" type="button" title="Oynatıcıyı kapat" aria-label="Oynatıcıyı kapat"><i class="fas fa-times"></i></button>'}
     </div>
     <div class="gplayer-lyrics-panel" id="gp-lyrics-panel">
       <div id="gp-lyrics-content"></div>
     </div>`;
   player.style.display = 'block';
-  player.querySelector('.gplayer-info')?.addEventListener('click', () => window.CigCigNowPlaying?.open());
+  const bilgi = player.querySelector('.gplayer-info');
+  let kaydirma = null, kaydirildi = false;
+  // Telefonda kapagi saga/sola kaydirmak sarki degistirir; dokunmak tam ekrani acar.
+  bilgi?.addEventListener('touchstart', e => { kaydirildi = false; kaydirma = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
+  bilgi?.addEventListener('touchmove', e => {
+    if (!kaydirma) return;
+    const dx = e.touches[0].clientX - kaydirma.x, dy = e.touches[0].clientY - kaydirma.y;
+    if (Math.abs(dy) > 24 && Math.abs(dy) > Math.abs(dx)) { kaydirma = null; bilgi.style.transform = ''; return; }
+    if (Math.abs(dx) > 8) { kaydirildi = true; bilgi.style.transform = `translateX(${Math.max(-70, Math.min(70, dx))}px)`; bilgi.style.opacity = String(1 - Math.min(0.6, Math.abs(dx) / 140)); }
+  }, { passive: true });
+  ['touchend', 'touchcancel'].forEach(o => bilgi?.addEventListener(o, e => {
+    const dx = kaydirma && o === 'touchend' ? e.changedTouches[0].clientX - kaydirma.x : 0;
+    kaydirma = null; bilgi.style.transform = ''; bilgi.style.opacity = '';
+    if (Math.abs(dx) > 60) document.getElementById(dx < 0 ? 'gp-next' : 'gp-prev')?.click();
+  }));
+  bilgi?.addEventListener('click', () => { if (kaydirildi) { kaydirildi = false; return; } window.CigCigNowPlaying?.open(); });
+  document.getElementById('gp-daha')?.addEventListener('click', () => oynaticiMenusu(song, slug));
   document.getElementById('gp-listen-together')?.addEventListener('click', () => createListeningRoomFromSong(song));
   document.getElementById('gp-add-playlist')?.addEventListener('click', event => {
     event.stopPropagation();
@@ -29449,7 +29569,7 @@ async function loadStoriesBar(container) {
     stories.forEach(story => {
       const key = String(story.user_id);
       let group = groupsByUser.get(key);
-      if (!group) { group = { user_id: story.user_id, username: story.username, avatar: story.avatar, avatar_removed: story.avatar_removed, is_red_verified: story.is_red_verified, red_verified_at: story.red_verified_at, stories: [] }; groupsByUser.set(key, group); }
+      if (!group) { group = { user_id: story.user_id, is_bot: story.is_bot, nickname: story.nickname, username: story.username, avatar: story.avatar, avatar_removed: story.avatar_removed, is_red_verified: story.is_red_verified, red_verified_at: story.red_verified_at, stories: [] }; groupsByUser.set(key, group); }
       group.stories.push(story);
     });
     const groupedStories = [...groupsByUser.values()];
@@ -29457,14 +29577,14 @@ async function loadStoriesBar(container) {
     const ownUserId = currentUser?.id;
     const visibleGroups = groupedStories;
     visibleGroups.sort((a, b) => {
-      const aViewed = a.stories.every(story => story.viewed);
-      const bViewed = b.stories.every(story => story.viewed);
+      const aViewed = a.stories.every(storyLooksViewed);
+      const bViewed = b.stories.every(storyLooksViewed);
       return Number(aViewed) - Number(bViewed);
     });
     if (!visibleGroups.length && !currentUser) { container.innerHTML = ''; return; }
     const ownGroup = visibleGroups.find(group => group.user_id === ownUserId);
     const otherGroups = visibleGroups.filter(group => group.user_id !== ownUserId);
-    container.innerHTML = `<div class="stories-strip"><div class="stories-scroll">${currentUser ? `<div class="story-own-wrap ${ownGroup ? 'has-story' : 'no-story'} ${ownGroup && ownGroup.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}"><button type="button" class="story-user story-own" data-story-group="-1"><span class="story-ring">${currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="av-foto story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}</span><small>Hikayen</small></button><button type="button" class="story-add-corner" id="story-add-btn" aria-label="Hikaye ekle"><i class="fas fa-plus"></i></button></div>` : ''}${otherGroups.map((group, index) => `<button type="button" class="story-user ${group.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? ' is-close-friends' : ''}" data-story-group="${index}"><span class="story-ring">${group.avatar && !group.avatar_removed ? `<img src="${escHtml(group.avatar)}" class="av-foto story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? '<i class="fas fa-star story-close-mark" title="Yakın arkadaşlara özel"></i>' : ''}</span><small>${escHtml(group.username)}${redVerificationIconHTML(group.is_red_verified, group.red_verified_at)}</small></button>`).join('')}</div></div>`;
+    container.innerHTML = `<div class="stories-strip"><div class="stories-scroll">${currentUser ? `<div class="story-own-wrap ${ownGroup ? 'has-story' : 'no-story'} ${ownGroup && ownGroup.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}"><button type="button" class="story-user story-own" data-story-group="-1"><span class="story-ring">${currentUser.avatar && !currentUser.avatar_removed ? `<img src="${escHtml(currentUser.avatar)}" class="av-foto story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}</span><small>Hikayen</small></button><button type="button" class="story-add-corner" id="story-add-btn" aria-label="Hikaye ekle"><i class="fas fa-plus"></i></button></div>` : ''}${otherGroups.map((group, index) => `<button type="button" class="story-user ${group.stories.every(story => storyLooksViewed(story)) ? 'viewed' : ''}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? ' is-close-friends' : ''}" data-story-group="${index}"><span class="story-ring">${group.avatar && !group.avatar_removed ? `<img src="${escHtml(group.avatar)}" class="av-foto story-avatar-media" alt="" />` : '<i class="fas fa-user"></i>'}${group.stories.some(story => Number(story.close_friends_only) === 1 || story.close_friends_only === true) ? '<i class="fas fa-star story-close-mark" title="Yakın arkadaşlara özel"></i>' : ''}</span><small>${escHtml(group.is_bot ? group.nickname : group.username)}${redVerificationIconHTML(group.is_red_verified, group.red_verified_at)}</small></button>`).join('')}</div></div>`;
     const openGroup = index => {
       const group = groupedStories[index];
       let storyIndex = group.stories.findIndex(story => !storyLooksViewed(story));
@@ -29546,7 +29666,7 @@ async function loadStoriesBar(container) {
     };
     container.querySelectorAll('[data-story-group]').forEach(button => button.addEventListener('click', () => {
       const group = button.dataset.storyGroup === '-1' ? ownGroup : otherGroups[Number(button.dataset.storyGroup)];
-      const story = group?.stories?.find(item => !item.viewed) || group?.stories?.[0];
+      const story = group?.stories?.find(item => !storyLooksViewed(item)) || group?.stories?.[0];
       if (story) navigate('/hikaye/' + encodeURIComponent(story.public_id || story.id));
     }));
     container.querySelector('#story-add-btn')?.addEventListener('click', showStoryUploadModal);
@@ -30119,7 +30239,7 @@ async function renderStoryRoute(app, storyId) {
       // Görülmemiş hikayesi olan kişiler önce gelir; açılan kişi başta olacak şekilde sırala
       const startGroup = storyGroups.find(group => group.stories.some(item => String(item.id) === String(story.id) || item.public_id === story.public_id));
       const ordered = [startGroup, ...storyGroups.filter(group => group !== startGroup)
-        .sort((a, b) => Number(a.stories.every(item => item.viewed)) - Number(b.stories.every(item => item.viewed)))].filter(Boolean);
+        .sort((a, b) => Number(a.stories.every(storyLooksViewed)) - Number(b.stories.every(storyLooksViewed)))].filter(Boolean);
       const startIndex = Math.max(0, startGroup.stories.findIndex(item => String(item.id) === String(story.id) || item.public_id === story.public_id));
       window.CigCigStories.open({
         groups: ordered,
@@ -34968,6 +35088,75 @@ function showDmRemoveLockPrompt(username) {
 }
 
 // scope: 'icon' -> yalnızca simgeden açılanlar, 'all' -> her şey sıfırlanır
+/* Sifre alani: yazmayi birakinca kendisi dener, dogruysa hemen acilir.
+ * Yanlis denemeler, yazmaya devam edilirken gosterilmez. */
+function kilitGirisi(kap, dene) {
+  kap.innerHTML = `<div class="kilit-giris"><input type="password" placeholder="Şifre" aria-label="Kilit şifresi" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" />
+    <button type="button" aria-label="Şifreyi göster"><i class="fas fa-eye"></i></button></div><p class="kilit-durum" role="status" aria-live="polite"></p>`;
+  const giris = kap.querySelector('input'), goz = kap.querySelector('button'), durum = kap.querySelector('p');
+  let saat = null, uyari = null, sira = 0, bitti = false, son = null;
+  const calistir = async () => {
+    clearTimeout(saat);
+    const sifre = giris.value;
+    if (!sifre || bitti || sifre === son) return;
+    son = sifre;
+    const bu = ++sira;
+    try {
+      await dene(sifre);
+      bitti = true;
+    } catch (error) {
+      if (bu !== sira || giris.value !== sifre) return;
+      const yanlis = !error.status || error.status === 403;
+      if (!yanlis) son = null;
+      clearTimeout(uyari);
+      uyari = setTimeout(() => {
+        if (giris.value !== sifre || !kap.isConnected) return;
+        durum.textContent = yanlis ? 'Şifre yanlış' : (error.message || 'Şu an denenemedi');
+        kap.classList.remove('is-yanlis'); void kap.offsetWidth; kap.classList.add('is-yanlis');
+      }, 500);
+    }
+  };
+  giris.addEventListener('input', () => {
+    durum.textContent = ''; kap.classList.remove('is-yanlis');
+    clearTimeout(saat); clearTimeout(uyari);
+    if (giris.value) saat = setTimeout(calistir, giris.value.length < 4 ? 900 : 380);
+  });
+  giris.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); calistir(); } });
+  goz.addEventListener('click', () => {
+    const gizli = giris.type === 'password';
+    giris.type = gizli ? 'text' : 'password';
+    goz.firstElementChild.className = `fas fa-eye${gizli ? '-slash' : ''}`;
+    goz.setAttribute('aria-label', gizli ? 'Şifreyi gizle' : 'Şifreyi göster');
+    giris.focus();
+  });
+  return giris;
+}
+function kilitEkrani({ baslik, aciklama, dene, unuttum }) {
+  document.querySelector('.kilit')?.remove();
+  const onceki = document.activeElement;
+  const k = document.createElement('div');
+  k.className = 'kilit';
+  k.setAttribute('role', 'dialog'); k.setAttribute('aria-modal', 'true'); k.setAttribute('aria-label', baslik);
+  k.innerHTML = `<div class="kilit-kart"><button type="button" class="kilit-kapat" aria-label="Kapat"><i class="fas fa-xmark"></i></button>
+    <span class="kilit-simge"><i class="fas fa-lock"></i></span><h2>${escHtml(baslik)}</h2><p>${escHtml(aciklama)}</p>
+    <div class="kilit-alan"></div>${unuttum ? '<button type="button" class="kilit-unuttum">Şifremi unuttum</button>' : ''}</div>`;
+  document.body.append(k);
+  const kapat = () => { document.removeEventListener('keydown', tus); window.removeEventListener('popstate', kapat); k.classList.add('is-kapaniyor'); setTimeout(() => k.remove(), 180); onceki?.focus?.(); };
+  const tus = event => { if (event.key === 'Escape') kapat(); };
+  document.addEventListener('keydown', tus);
+  window.addEventListener('popstate', kapat);
+  k.addEventListener('click', event => {
+    if (event.target === k || event.target.closest('.kilit-kapat')) kapat();
+    else if (event.target.closest('.kilit-unuttum')) { kapat(); unuttum(); }
+  });
+  kilitGirisi(k.querySelector('.kilit-alan'), async sifre => {
+    await dene(sifre);
+    k.classList.add('is-acildi');
+    k.querySelector('.kilit-simge i').className = 'fas fa-lock-open';
+    setTimeout(kapat, 260);
+  }).focus();
+}
+
 async function showChatLockForgotPrompt(scope = 'all', onDone = null) {
   let state = { separate_icon_code: false, icon_count: 0, search_count: 0 };
   try { state = { ...state, ...(await api('/me/chat-lock')) }; } catch { /* varsayılan */ }

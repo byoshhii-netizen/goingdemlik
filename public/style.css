@@ -7279,7 +7279,6 @@ body.reals-page .reals-right-actions .reals-action-btn .count {
   }
   #global-music-player:not(.music-ad-player) .gplayer-info > div { flex: 1; min-width: 0; }
   #global-music-player:not(.music-ad-player) .gplayer-controls { grid-area: controls; justify-content: center; gap: 1px; }
-  #global-music-player:not(.music-ad-player) .gplayer-controls > :not(#gp-play):not(#gp-shuffle):not(#gp-auto-shuffle) { display: none !important; }
   #global-music-player:not(.music-ad-player) .gplayer-controls #gp-shuffle,
   #global-music-player:not(.music-ad-player) .gplayer-controls #gp-auto-shuffle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 32px; padding: 0; font-size: 12px; }
   #global-music-player:not(.music-ad-player) .gplayer-controls #gp-shuffle,

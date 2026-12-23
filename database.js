@@ -2191,6 +2191,23 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    // Hikaye botlari: yoneticinin olusturdugu, uyeligi ve profili olmayan hikaye hesaplari.
+    `CREATE TABLE IF NOT EXISTS story_bots (
+      id BIGSERIAL PRIMARY KEY,
+      name TEXT NOT NULL, username TEXT NOT NULL, avatar_url TEXT NOT NULL DEFAULT '',
+      is_active SMALLINT NOT NULL DEFAULT 1, always_new SMALLINT NOT NULL DEFAULT 0,
+      expires_at TIMESTAMP, position INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(), updated_at TIMESTAMP NOT NULL DEFAULT NOW())`,
+    `CREATE TABLE IF NOT EXISTS story_bot_items (
+      id BIGSERIAL PRIMARY KEY,
+      bot_id BIGINT NOT NULL REFERENCES story_bots(id) ON DELETE CASCADE,
+      media_url TEXT NOT NULL, caption TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0,
+      view_count INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL DEFAULT NOW())`,
+    "CREATE INDEX IF NOT EXISTS idx_story_bot_items_bot ON story_bot_items(bot_id, position)",
+    `CREATE TABLE IF NOT EXISTS story_bot_views (
+      item_id BIGINT NOT NULL REFERENCES story_bot_items(id) ON DELETE CASCADE,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      viewed_at TIMESTAMP NOT NULL DEFAULT NOW(), PRIMARY KEY (item_id, user_id))`,
     // Gruplar: her mesaj bir kanala ait. Eski mesajlar varsayilan kanala baglanir.
     "ALTER TABLE group_members ADD COLUMN IF NOT EXISTS inbox_muted_until TIMESTAMP",
     "ALTER TABLE group_members ADD COLUMN IF NOT EXISTS inbox_mute_forever SMALLINT NOT NULL DEFAULT 0",
@@ -2198,8 +2215,10 @@ async function initDb() {
     "ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS is_pinned SMALLINT NOT NULL DEFAULT 0",
     "ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMP",
     "ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS deleted_for_all SMALLINT NOT NULL DEFAULT 0",
-    `UPDATE group_channels c SET name='genel' WHERE c.is_default=1 AND c.name='kanal'
-      AND NOT EXISTS (SELECT 1 FROM group_channels d WHERE d.group_id=c.group_id AND d.name='genel')`,
+    // Kanal ve kategori adlari serbest: ayni ad da olabilir.
+    "ALTER TABLE group_channels DROP CONSTRAINT IF EXISTS group_channels_group_id_name_key",
+    "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS channel_kind TEXT NOT NULL DEFAULT 'text'",
+    "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS icon_ozel SMALLINT NOT NULL DEFAULT 0",
     `UPDATE group_channels SET is_default=1 WHERE id IN (
        SELECT MIN(c.id) FROM group_channels c GROUP BY c.group_id HAVING MAX(COALESCE(c.is_default,0))=0)`,
     // Kanal mesajlari eskiden ayri bir tablodaydi; oraya yazilmis bir sey varsa kaybolmasin.
@@ -2505,6 +2524,7 @@ async function initDb() {
     "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS channel_kind TEXT NOT NULL DEFAULT 'text'",
     "ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS slow_mode_seconds INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE group_channel_categories DROP CONSTRAINT IF EXISTS group_channel_categories_group_id_name_key",
     // Roller: renk, sira, uye listesinde one cikarma ve yetkiler
     `CREATE TABLE IF NOT EXISTS group_roles (
       id BIGSERIAL PRIMARY KEY,

@@ -1373,7 +1373,47 @@ io.on('connection', socket => {
 const CALL_MAX_PARTICIPANTS = Math.min(12, Math.max(2, Number(process.env.CALL_MAX_PARTICIPANTS || 8)));
 const CALL_RING_TIMEOUT_MS = 45000;
 const activeCalls = new Map(); // callId -> call
-const activeGroupCalls = new Map(); // groupId -> callId
+const activeGroupCalls = new Map(); // "groupId:odaId" -> callId (odaId 0: grubun ana ses odasi)
+const ODA_KISI_SINIRI = Math.min(25, Math.max(2, Number(process.env.VOICE_ROOM_MAX || 15)));
+
+/* Ses odasi: Discord'daki gibi girilip cikilir, kimseyi aramaz. Baglantisi kisa
+ * sure kopan kisi geri donunce "ne kadardir seste" suresi sifirlanmaz. */
+const sesMolasi = new Map(); // "groupId:odaId:userId" -> { giris, an }
+const odaAnahtari = call => `${call.groupId}:${call.odaId || 0}`;
+function odadakiler(call) {
+  return [...call.participants.values()].map(p => ({ id: Number(p.user.id), username: p.user.username, nickname: p.user.nickname, avatar: p.user.avatar, giris: p.giris, muted: !!p.muted, deaf: !!p.deaf }));
+}
+function grupSesDurumu(e) {
+  const cikti = {};
+  for (const [anahtar, callId] of activeGroupCalls) {
+    const [grupId, oda] = anahtar.split(':');
+    const call = activeCalls.get(callId);
+    if (grupId !== String(e.group.id) || !call?.participants.size) continue;
+    if (call.gorunurluk === 'moderators' && !kanalGorunur(e, { visibility: 'moderators' })) continue;
+    cikti[oda] = odadakiler(call);
+  }
+  return cikti;
+}
+function odayiYayinla(call) {
+  clearTimeout(call.yayinSaati);
+  call.yayinSaati = setTimeout(async () => {
+    try {
+      const alicilar = await kanalAlicilari({ id: call.groupId, owner_id: call.ownerId }, { visibility: call.gorunurluk || 'all' });
+      if (alicilar.length) io.to(alicilar.map(a => `user:${a.user_id}`)).emit('group:channel-update', { slug: call.groupSlug, tur: 'ses', oda: call.odaId || 0, kisiler: activeCalls.has(call.id) ? odadakiler(call) : [] });
+    } catch (error) { console.error('[ses odası]', error.message); }
+  }, 60);
+}
+function sestenCikar(grupId, userId) {
+  for (const call of [...activeCalls.values()]) {
+    if (call.type !== 'group' || String(call.groupId) !== String(grupId)) continue;
+    for (const p of [...call.participants.values()]) {
+      if (String(p.user.id) !== String(userId)) continue;
+      io.to(p.socketId).emit('call:ended', { callId: call.id, reason: 'removed' });
+      const s = io.sockets.sockets.get(p.socketId);
+      if (s) leaveCall(s, call.id, 'left');
+    }
+  }
+}
 
 function callPublicUser(user) {
   return {
@@ -1390,10 +1430,12 @@ function callSnapshot(call) {
     groupId: call.groupId || null,
     groupName: call.groupName || '',
     groupSlug: call.groupSlug || '',
+    odaId: call.odaId || 0,
+    odaAdi: call.odaAdi || '',
     startedAt: call.startedAt,
     connectedAt: call.connectedAt,
     caller: call.caller,
-    participants: [...call.participants.values()].map(p => ({ socketId: p.socketId, user: p.user, muted: !!p.muted }))
+    participants: [...call.participants.values()].map(p => ({ socketId: p.socketId, user: p.user, muted: !!p.muted, deaf: !!p.deaf, giris: p.giris || null }))
   };
 }
 // Birebir arama bitince sohbete bir arama kaydi dusurur (Instagram'daki gibi):
@@ -1467,15 +1509,21 @@ function endCall(call, reason = 'ended') {
   clearTimeout(call.ringTimer);
   activeCalls.delete(call.id);
   if (call.type === 'direct') logDirectCallEvent(call, reason);
-  if (call.groupId && activeGroupCalls.get(String(call.groupId)) === call.id) activeGroupCalls.delete(String(call.groupId));
-  const rooms = new Set([...call.invitedUserIds].map(id => `user:${id}`));
+  if (call.groupId && activeGroupCalls.get(odaAnahtari(call)) === call.id) { activeGroupCalls.delete(odaAnahtari(call)); odayiYayinla(call); }
+  const rooms = new Set(call.type === 'group' ? [] : [...call.invitedUserIds].map(id => `user:${id}`));
   for (const participant of call.participants.values()) rooms.add(participant.socketId);
-  io.to([...rooms]).emit('call:ended', { callId: call.id, reason });
+  if (rooms.size) io.to([...rooms]).emit('call:ended', { callId: call.id, reason });
 }
 function leaveCall(socket, callId, reason = 'left') {
   const call = activeCalls.get(callId);
   if (!call || !call.participants.has(socket.id)) return;
+  const ayrilan = call.participants.get(socket.id);
   call.participants.delete(socket.id);
+  if (call.type === 'group') {
+    if (reason === 'disconnect') sesMolasi.set(`${odaAnahtari(call)}:${ayrilan.user.id}`, { giris: ayrilan.giris, an: Date.now() });
+    if (sesMolasi.size > 500) for (const [k, v] of sesMolasi) if (Date.now() - v.an > 60000) sesMolasi.delete(k);
+    odayiYayinla(call);
+  }
   socket.data.calls?.delete(callId);
   for (const participant of call.participants.values()) {
     io.to(participant.socketId).emit('call:participant-left', { callId, socketId: socket.id, userId: socket.data.user.id });
@@ -1544,26 +1592,28 @@ function registerCallHandlers(socket) {
         return reply(ack, { ok: true, call: callSnapshot(call), iceServers: callIceServers(), peer: callPublicUser(target) });
       }
       if (groupSlug) {
-        const { rows: groups } = await query('SELECT id,name,slug,owner_id FROM groups WHERE slug=$1', [groupSlug]);
-        const group = groups[0];
-        if (!group) return reply(ack, { error: 'Grup bulunamadı' });
-        const { rows: members } = await query('SELECT user_id FROM group_members WHERE group_id=$1', [group.id]);
-        const memberIds = new Set(members.map(row => String(row.user_id)));
-        if (group.owner_id) memberIds.add(String(group.owner_id));
-        if (!memberIds.has(String(user.id))) return reply(ack, { error: 'Bu grubun üyesi değilsin' });
-        let call = activeCalls.get(activeGroupCalls.get(String(group.id)));
+        const e = await grupErisimi(groupSlug, user);
+        if (!e || (e.group.moderation_status && e.group.moderation_status !== 'active')) return reply(ack, { error: 'Grup bulunamadı' });
+        const { group } = e;
+        if (!e.member && !e.isOwner) return reply(ack, { error: 'Bu grubun üyesi değilsin' });
+        if (await getActiveGroupMemberRestriction(group.id, user.id)) return reply(ack, { error: 'Bu gruba erişimin yasaklandı' });
+        const oda = Number(payload?.odaId) || 0;
+        const kanal = oda ? await grupKanali(group, oda) : null;
+        if (oda && (!kanal || kanal.channel_kind !== 'voice' || !kanalGorunur(e, kanal))) return reply(ack, { error: 'Bu ses odasına giremezsin' });
+        let call = activeCalls.get(activeGroupCalls.get(`${group.id}:${oda}`));
         if (!call) {
           call = {
-            id: randomUUID(), type: 'group', groupId: group.id, groupName: group.name, groupSlug: group.slug,
+            id: randomUUID(), type: 'group', groupId: group.id, groupName: group.name, groupSlug: group.slug, ownerId: group.owner_id,
+            odaId: oda, odaAdi: kanal?.name || 'Sesli sohbet', gorunurluk: kanal?.visibility || 'all',
             caller: callPublicUser(user), startedAt: new Date().toISOString(), connectedAt: null,
-            invitedUserIds: memberIds, participants: new Map(), ringTimer: null
+            invitedUserIds: new Set(), participants: new Map(), ringTimer: null
           };
           activeCalls.set(call.id, call);
-          activeGroupCalls.set(String(group.id), call.id);
-          for (const memberId of memberIds) {
-            if (memberId !== String(user.id)) io.to(`user:${memberId}`).emit('call:incoming', callSnapshot(call));
-          }
+          activeGroupCalls.set(`${group.id}:${oda}`, call.id);
+          // Mikrofon izni verilmeyip vazgecilirse bos oda kalmasin.
+          call.ringTimer = setTimeout(() => { if (activeCalls.has(call.id) && !call.participants.size) endCall(call, 'cancelled'); }, 20000);
         }
+        call.invitedUserIds.add(String(user.id));
         return reply(ack, { ok: true, call: callSnapshot(call), iceServers: callIceServers(), join: true });
       }
       return reply(ack, { error: 'Aranacak kişi veya grup gerekli' });
@@ -1577,18 +1627,38 @@ function registerCallHandlers(socket) {
     const call = activeCalls.get(String(payload?.callId || ''));
     if (!call) return reply(ack, { error: 'Arama sona ermiş' });
     if (!call.invitedUserIds.has(String(user.id))) return reply(ack, { error: 'Bu aramaya katılamazsın' });
-    if (call.participants.size >= CALL_MAX_PARTICIPANTS && !call.participants.has(socket.id)) return reply(ack, { error: 'Arama dolu' });
+    const sinir = call.type === 'group' ? ODA_KISI_SINIRI : CALL_MAX_PARTICIPANTS;
+    const zatenIcerde = [...call.participants.values()].some(p => String(p.user.id) === String(user.id));
+    if (call.participants.size >= sinir && !zatenIcerde) return reply(ack, { error: call.type === 'group' ? `Oda dolu (en fazla ${sinir} kişi)` : 'Arama dolu' });
+    let giris = new Date().toISOString();
+    if (call.type === 'group') {
+      const mola = sesMolasi.get(`${odaAnahtari(call)}:${user.id}`), eski = [...call.participants.values()].find(p => String(p.user.id) === String(user.id));
+      if (eski) giris = eski.giris; else if (mola && Date.now() - mola.an < 60000) giris = mola.giris;
+      sesMolasi.delete(`${odaAnahtari(call)}:${user.id}`);
+      // Bir kisi ayni anda tek odada olur.
+      for (const baska of [...activeCalls.values()]) {
+        if (baska.type !== 'group' || baska.id === call.id) continue;
+        for (const p of [...baska.participants.values()]) {
+          if (String(p.user.id) !== String(user.id)) continue;
+          io.to(p.socketId).emit('call:ended', { callId: baska.id, reason: 'moved' });
+          const s = io.sockets.sockets.get(p.socketId);
+          if (s) leaveCall(s, baska.id, 'left');
+        }
+      }
+    }
     // Aynı kullanıcının başka bir cihazı zaten bağlıysa onu çıkar (tek cihaz).
     for (const participant of [...call.participants.values()]) {
       if (String(participant.user.id) === String(user.id) && participant.socketId !== socket.id) {
-        io.to(participant.socketId).emit('call:ended', { callId: call.id, reason: 'answered-elsewhere' });
+        io.to(participant.socketId).emit('call:ended', { callId: call.id, reason: call.type === 'group' ? 'moved' : 'answered-elsewhere' });
         const otherSocket = io.sockets.sockets.get(participant.socketId);
-        if (otherSocket) leaveCall(otherSocket, call.id, 'left');
+        if (otherSocket && call.participants.size > 1) leaveCall(otherSocket, call.id, 'left');
+        else { call.participants.delete(participant.socketId); otherSocket?.data.calls?.delete(call.id); }
       }
     }
     const existing = [...call.participants.values()];
-    call.participants.set(socket.id, { socketId: socket.id, user: callPublicUser(user), muted: false });
+    call.participants.set(socket.id, { socketId: socket.id, user: callPublicUser(user), muted: !!payload?.muted, deaf: !!payload?.deaf, giris });
     socket.data.calls.add(call.id);
+    if (call.type === 'group') { clearTimeout(call.ringTimer); odayiYayinla(call); }
     if (!call.connectedAt && call.participants.size >= 2) {
       call.connectedAt = new Date().toISOString();
       clearTimeout(call.ringTimer);
@@ -1597,7 +1667,7 @@ function registerCallHandlers(socket) {
     socket.to(`user:${user.id}`).emit('call:answered-elsewhere', { callId: call.id });
     for (const participant of existing) {
       io.to(participant.socketId).emit('call:participant-joined', {
-        callId: call.id, socketId: socket.id, user: callPublicUser(user), connectedAt: call.connectedAt
+        callId: call.id, socketId: socket.id, user: callPublicUser(user), connectedAt: call.connectedAt, giris, muted: !!payload?.muted
       });
     }
     reply(ack, { ok: true, call: callSnapshot(call), iceServers: callIceServers() });
@@ -1627,17 +1697,19 @@ function registerCallHandlers(socket) {
   socket.on('call:mute', payload => {
     const call = activeCalls.get(String(payload?.callId || ''));
     const participant = call?.participants.get(socket.id);
-    if (!participant) return;
-    participant.muted = !!payload?.muted;
+    if (!participant || !allow()) return;
+    participant.muted = !!payload.muted;
+    participant.deaf = !!payload.deaf;
     for (const other of call.participants.values()) {
-      if (other.socketId !== socket.id) io.to(other.socketId).emit('call:mute', { callId: call.id, socketId: socket.id, muted: participant.muted });
+      if (other.socketId !== socket.id) io.to(other.socketId).emit('call:mute', { callId: call.id, socketId: socket.id, muted: participant.muted, deaf: participant.deaf });
     }
+    if (call.type === 'group') odayiYayinla(call);
   });
 
   socket.on('call:leave', payload => leaveCall(socket, String(payload?.callId || ''), 'left'));
 
   socket.on('call:active-group', (payload, ack) => {
-    const callId = activeGroupCalls.get(String(payload?.groupId || ''));
+    const callId = activeGroupCalls.get(`${payload?.groupId || ''}:0`);
     const call = callId && activeCalls.get(callId);
     if (!call || !call.invitedUserIds.has(String(user.id))) return reply(ack, { active: false });
     reply(ack, { active: true, call: callSnapshot(call) });
@@ -6294,11 +6366,11 @@ const kanalYazilir = (e, kanal) => Boolean(Number(e.group.allow_chat)) && kanalG
   && (e.isOwner || e.isMod || e.izin.manage_channels || Number(kanal.can_write) === 1);
 
 async function varsayilanKanal(group) {
-  const bul = () => query('SELECT * FROM group_channels WHERE group_id=$1 ORDER BY is_default DESC, id ASC LIMIT 1', [group.id]);
+  const bul = () => query("SELECT * FROM group_channels WHERE group_id=$1 AND COALESCE(channel_kind,'text')<>'voice' ORDER BY is_default DESC, id ASC LIMIT 1", [group.id]);
   let { rows } = await bul();
   if (rows.length) return rows[0];
   await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by)
-    VALUES ($1,'genel','fas fa-hashtag',1,1,$2) ON CONFLICT (group_id, name) DO NOTHING`, [group.id, group.owner_id]);
+    SELECT $1::bigint,'genel','fas fa-hashtag',1,1,$2::bigint WHERE NOT EXISTS (SELECT 1 FROM group_channels WHERE group_id=$1 AND COALESCE(channel_kind,'text')<>'voice')`, [group.id, group.owner_id]);
   ({ rows } = await bul());
   return rows[0];
 }
@@ -6430,7 +6502,7 @@ app.post('/api/groups', authMiddleware, async (req, res) => {
     const realSlug = makeSlug(name, id);
     await query('UPDATE groups SET slug=$1 WHERE id=$2', [realSlug, id]);
     await query('INSERT INTO group_members (group_id,user_id,role) VALUES ($1,$2,$3)', [id, req.user.id, 'owner']);
-    await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by) VALUES ($1, 'genel', 'fas fa-hashtag', 1, 1, $2) ON CONFLICT (group_id, name) DO NOTHING`, [id, req.user.id]);
+    await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by) VALUES ($1, 'genel', 'fas fa-hashtag', 1, 1, $2)`, [id, req.user.id]);
     // Varsayilan roller: kurucu renkli ve uye listesinde one cikar.
     try {
       const { rows: kurucuRol } = await query(
@@ -6558,6 +6630,7 @@ app.post('/api/group/:slug/leave', authMiddleware, async (req, res) => {
   if (!ex.length) return res.status(400).json({ error: 'Üye değilsiniz' });
   await query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
   await query('DELETE FROM group_member_roles WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
+  sestenCikar(group.id, req.user.id);
   await query('UPDATE groups SET member_count=GREATEST(0,member_count-1) WHERE id=$1', [group.id]);
   res.json({ ok: true });
 });
@@ -6639,6 +6712,8 @@ app.post('/api/group/:slug/join-request', authMiddleware, async (req, res) => {
   if (existing.length) return res.status(400).json({ error: 'Zaten istek gönderilmiş' });
   try {
     await query('INSERT INTO group_join_requests (group_id, user_id, status) VALUES ($1, $2, $3)', [group.id, req.user.id, 'pending']);
+    await query('INSERT INTO notifications (user_id, type, actor_username, actor_avatar, title, body, link) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [group.owner_id, 'group_join_request', req.user.username, req.user.avatar || '', group.name, `@${req.user.username} "${group.name}" grubuna katılmak istiyor.`, `/grup/${group.slug}`]).catch(() => {});
     res.json({ ok: true });
   } catch (e) {
     if (String(e.message).includes('idx_group_join_requests_pending_unique') || String(e.message).includes('group_join_requests')) {
@@ -6683,6 +6758,9 @@ app.post('/api/group/:slug/join-request/:requestId/respond', authMiddleware, asy
     await query('INSERT INTO group_members (group_id, user_id, role) VALUES ($1, $2, $3)', [group.id, request.user_id, 'member']);
     await query('UPDATE groups SET member_count=member_count+1 WHERE id=$1', [group.id]);
     await query('UPDATE group_join_requests SET status=$1, reviewed_at=NOW(), reviewed_by=$2 WHERE id=$3', ['approved', req.user.id, request.id]);
+    await query('INSERT INTO notifications (user_id, type, actor_username, actor_avatar, title, body, link) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [request.user_id, 'group_join_approved', req.user.username, req.user.avatar || '', group.name, `"${group.name}" grubuna katılma isteğin kabul edildi.`, `/grup/${group.slug}`]).catch(() => {});
+    await grupDuzeniDegisti(group);
   } else if (action === 'reject') {
     await query('UPDATE group_join_requests SET status=$1, rejection_reason=$2, reviewed_at=NOW(), reviewed_by=$3 WHERE id=$4', 
       ['rejected', rejectionReason || '', req.user.id, request.id]);
@@ -6997,6 +7075,7 @@ app.post('/api/group/:slug/ban/:userId', authMiddleware, async (req, res) => {
   await query(`INSERT INTO group_member_restrictions (group_id,user_id,restriction_type,reason,created_by)
     VALUES ($1,$2,'ban',$3,$4)
     ON CONFLICT (group_id,user_id,restriction_type) DO UPDATE SET reason=EXCLUDED.reason, created_by=EXCLUDED.created_by, created_at=NOW(), revoked_at=NULL`, [group.id, userId, reason, req.user.id]);
+  sestenCikar(group.id, userId);
   res.json({ ok: true });
 });
 
@@ -7044,6 +7123,7 @@ app.post('/api/group/:slug/kick/:userId', authMiddleware, async (req, res) => {
   const result = await query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, userId]);
   if (!result.rowCount) return res.status(404).json({ error: 'Üye bulunamadı' });
   await query('DELETE FROM group_member_roles WHERE group_id=$1 AND user_id=$2', [group.id, userId]);
+  sestenCikar(group.id, userId);
   await query('UPDATE groups SET member_count=GREATEST(0,member_count-1) WHERE id=$1', [group.id]);
   res.json({ ok: true });
 });
@@ -9332,8 +9412,140 @@ app.get('/api/stories', optionalAuth, async (req, res) => {
       SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=s.user_id AND f.status='accepted'))
     ORDER BY (CASE WHEN s.user_id=$1 THEN 0 WHEN EXISTS(
       SELECT 1 FROM follows f2 WHERE f2.follower_id=$1 AND f2.following_id=s.user_id AND f2.status='accepted') THEN 1 ELSE 2 END), s.created_at DESC`, [viewerId]);
-  res.json(rows);
+  // Hikaye botlari takipten bagimsiz, herkeste ve en basta gorunur.
+  const botlar = await hikayeBotlari(viewerId).catch(error => { console.error('[hikaye botu]', error.message); return []; });
+  res.json([...botlar, ...rows]);
 });
+
+/* ===== HİKAYE BOTLARI =====
+ * Uyelik degildir: profili, takipcisi, mesaj kutusu yoktur. Kimlikler sayisal
+ * hikaye kimlikleriyle karismasin diye "bot-<bot>-<gorsel>" bicimindedir. */
+const BOT_HIKAYE = /^bot-(\d{1,15})-(\d{1,15})$/;
+const botHikayesi = row => ({
+  id: `bot-${row.bot_id}-${row.id}`, public_id: `bot-${row.bot_id}-${row.id}`, user_id: `bot-${row.bot_id}`,
+  is_bot: true, always_new: Number(row.always_new) === 1, viewed: Number(row.always_new) !== 1 && row.viewed === true,
+  username: row.username, nickname: row.name, avatar: row.avatar_url, avatar_removed: 0,
+  media_url: row.media_url, media_type: 'image', caption: row.caption, media_filter: 'none',
+  created_at: Number(row.always_new) === 1 ? new Date() : row.created_at,
+  liked: false, like_count: 0, reply_count: 0, is_owner: 0, close_friends_only: 0, is_private: 0
+});
+const BOT_SELECT = `SELECT i.id, i.bot_id, i.media_url, i.caption, i.created_at, b.name, b.username, b.avatar_url, b.always_new,
+    EXISTS(SELECT 1 FROM story_bot_views v WHERE v.item_id=i.id AND v.user_id=$1) AS viewed
+  FROM story_bot_items i JOIN story_bots b ON b.id=i.bot_id
+  WHERE b.is_active=1 AND (b.expires_at IS NULL OR b.expires_at > NOW())`;
+async function hikayeBotlari(viewerId) {
+  const { rows } = await query(`${BOT_SELECT} ORDER BY b.position ASC, b.id ASC, i.position ASC, i.id ASC`, [viewerId]);
+  // Ekran, ayni kisinin hikayelerini tarihe gore dizer: yonetimde verilen sira bozulmasin.
+  return rows.map((row, sira) => { const h = botHikayesi(row); h.created_at = new Date(new Date(h.created_at).getTime() + sira); return h; });
+}
+app.get('/api/stories/:id', optionalAuth, async (req, res, next) => {
+  const b = req.params.id.match(BOT_HIKAYE);
+  if (!b) return next();
+  const { rows } = await query(`${BOT_SELECT} AND i.id=$2 AND i.bot_id=$3`, [req.user?.id || 0, b[2], b[1]]);
+  if (!rows.length) return res.status(404).json({ error: 'Hikaye bulunamadı' });
+  res.json(botHikayesi(rows[0]));
+});
+app.post('/api/stories/:id/:islem', optionalAuth, async (req, res, next) => {
+  const b = req.params.id.match(BOT_HIKAYE);
+  if (!b) return next();
+  if (req.params.islem !== 'view') return res.status(403).json({ error: req.params.islem === 'replies' ? 'Bu hesap yanıt almıyor.' : 'Bu hesapta bu işlem yapılamaz.' });
+  let ilk = !req.user?.id;
+  if (req.user?.id) {
+    const { rowCount } = await query(`INSERT INTO story_bot_views (item_id,user_id) SELECT id,$2 FROM story_bot_items WHERE id=$1 AND bot_id=$3 ON CONFLICT DO NOTHING`, [b[2], req.user.id, b[1]]);
+    ilk = rowCount > 0;
+  }
+  if (ilk) await query('UPDATE story_bot_items SET view_count=view_count+1 WHERE id=$1 AND bot_id=$2', [b[2], b[1]]);
+  res.json({ ok: true });
+});
+
+const botYetkisi = (req, res, next) => adminMiddleware(req, res, () => {
+  if (req.adminUser?.isSuperAdmin || hasAdminPermission(req.adminUser?.permissions, 'can_suspend_content')) return next();
+  return res.status(403).json({ error: 'Hikaye botlarını yönetme yetkin yok.' });
+});
+const botIsle = isle => (req, res) => isle(req, res).catch(error => {
+  if (!error.kod) console.error('[hikaye botu]', error.message);
+  res.status(error.kod || 500).json({ error: error.kod ? error.message : 'İşlem tamamlanamadı.' });
+});
+const botHata = (kod, mesaj) => Object.assign(new Error(mesaj), { kod });
+async function botOku(id = null) {
+  const { rows } = await query(`SELECT b.*, (b.expires_at IS NOT NULL AND b.expires_at <= NOW()) AS bitti,
+      COALESCE((SELECT json_agg(json_build_object('id',i.id,'media_url',i.media_url,'caption',i.caption,'view_count',i.view_count) ORDER BY i.position,i.id)
+        FROM story_bot_items i WHERE i.bot_id=b.id),'[]'::json) AS items
+    FROM story_bots b WHERE ($1::bigint IS NULL OR b.id=$1) ORDER BY b.position, b.id`, [id]);
+  return rows;
+}
+async function botGovdesi(govde, id) {
+  const adres = v => { const u = String(v || '').trim(); return u.length <= 2048 && (/^https:\/\//.test(u) || /^\/uploads\//.test(u)) ? u : ''; };
+  const b = { name: String(govde.name || '').trim().slice(0, 50), username: String(govde.username || '').trim().replace(/^@+/, '').slice(0, 30), avatar_url: adres(govde.avatar_url) };
+  if (!b.name) throw botHata(400, 'Görünen ad gerekli.');
+  if (!/^[\p{L}\p{N}._-]{2,30}$/u.test(b.username)) throw botHata(400, 'Kullanıcı adı 2-30 karakter olmalı; harf, rakam, nokta, alt çizgi ve tire kullanılabilir.');
+  if (!b.avatar_url) throw botHata(400, 'Profil resmi gerekli.');
+  // Gercek bir uyenin adiyla hikaye cikarsa ziyaretci onu o uye sanir.
+  const { rows: uye } = await query('SELECT 1 FROM users WHERE LOWER(username)=LOWER($1) LIMIT 1', [b.username]);
+  if (uye.length) throw botHata(409, 'Bu kullanıcı adı bir üyeye ait. Başka bir ad seç.');
+  const { rows: ayni } = await query('SELECT 1 FROM story_bots WHERE LOWER(username)=LOWER($1) AND id<>$2 LIMIT 1', [b.username, id || 0]);
+  if (ayni.length) throw botHata(409, 'Bu kullanıcı adında başka bir bot var.');
+  b.items = (Array.isArray(govde.items) ? govde.items : []).slice(0, 30)
+    .map(i => ({ id: Number(i?.id) || 0, media_url: adres(i?.media_url), caption: String(i?.caption || '').trim().slice(0, 180) })).filter(i => i.media_url);
+  if (!b.items.length) throw botHata(400, 'En az bir hikaye fotoğrafı ekle.');
+  const saat = Number(govde.hours);
+  b.saat = Number.isFinite(saat) && saat >= 1 ? Math.min(8760, Math.round(saat)) : null; // bos: hep kalici
+  b.is_active = govde.is_active === false ? 0 : 1;
+  b.always_new = govde.always_new === true ? 1 : 0;
+  return b;
+}
+async function botFotolariYaz(botId, items) {
+  const { rows: eski } = await query('SELECT id FROM story_bot_items WHERE bot_id=$1', [botId]);
+  const kalan = new Set(items.map(i => String(i.id)));
+  const silinecek = eski.map(e => String(e.id)).filter(id => !kalan.has(id));
+  if (silinecek.length) await query('DELETE FROM story_bot_items WHERE bot_id=$1 AND id=ANY($2::bigint[])', [botId, silinecek]);
+  for (const [sira, i] of items.entries()) {
+    const { rowCount } = i.id ? await query('UPDATE story_bot_items SET caption=$1, position=$2 WHERE id=$3 AND bot_id=$4', [i.caption, sira, i.id, botId]) : { rowCount: 0 };
+    if (!rowCount) await query('INSERT INTO story_bot_items (bot_id,media_url,caption,position) VALUES ($1,$2,$3,$4)', [botId, i.media_url, i.caption, sira]);
+  }
+}
+app.get('/api/admin/story-bots', botYetkisi, botIsle(async (req, res) => res.json(await botOku())));
+app.post('/api/admin/story-bots/upload', botYetkisi, upload.single('image'), botIsle(async (req, res) => {
+  if (!req.file?.mimetype?.startsWith('image/')) throw botHata(400, 'Bir resim dosyası seç.');
+  res.json({ url: await handleUpload(req.file) });
+}));
+app.post('/api/admin/story-bots', botYetkisi, botIsle(async (req, res) => {
+  const b = await botGovdesi(req.body || {}, 0);
+  const { rows } = await query(`INSERT INTO story_bots (name,username,avatar_url,is_active,always_new,expires_at,position)
+    SELECT $1,$2,$3,$4,$5,CASE WHEN $6::int IS NULL THEN NULL ELSE NOW() + $6::int * INTERVAL '1 hour' END, COALESCE(MAX(position),0)+1 FROM story_bots RETURNING id`,
+  [b.name, b.username, b.avatar_url, b.is_active, b.always_new, b.saat]);
+  await botFotolariYaz(rows[0].id, b.items);
+  await logAction(req.adminUser.username, 'story_bot_create', b.username);
+  res.json((await botOku(rows[0].id))[0]);
+}));
+app.put('/api/admin/story-bots/:id', botYetkisi, botIsle(async (req, res) => {
+  const [eski] = await botOku(Number(req.params.id) || 0);
+  if (!eski) throw botHata(404, 'Bot bulunamadı.');
+  const g = req.body || {};
+  // Listedeki anahtarlar yalniz kendi alanini gonderir.
+  if (g.name === undefined) {
+    if (typeof g.is_active === 'boolean') await query('UPDATE story_bots SET is_active=$1, updated_at=NOW() WHERE id=$2', [g.is_active ? 1 : 0, eski.id]);
+    if (typeof g.always_new === 'boolean') await query('UPDATE story_bots SET always_new=$1, updated_at=NOW() WHERE id=$2', [g.always_new ? 1 : 0, eski.id]);
+    if (g.yon === -1 || g.yon === 1) {
+      const liste = await botOku(), i = liste.findIndex(b => b.id === eski.id), j = i + g.yon;
+      if (j >= 0 && j < liste.length) { [liste[i], liste[j]] = [liste[j], liste[i]]; for (const [sira, b] of liste.entries()) await query('UPDATE story_bots SET position=$1 WHERE id=$2', [sira + 1, b.id]); }
+    }
+  } else {
+    const b = await botGovdesi(g, eski.id);
+    await query(`UPDATE story_bots SET name=$1, username=$2, avatar_url=$3, is_active=$4, always_new=$5, updated_at=NOW(),
+        expires_at=CASE WHEN $6::boolean THEN expires_at WHEN $7::int IS NULL THEN NULL ELSE NOW() + $7::int * INTERVAL '1 hour' END WHERE id=$8`,
+    [b.name, b.username, b.avatar_url, b.is_active, b.always_new, g.sureyi_koru === true, b.saat, eski.id]);
+    await botFotolariYaz(eski.id, b.items);
+  }
+  await logAction(req.adminUser.username, 'story_bot_update', eski.username);
+  res.json((await botOku(eski.id))[0]);
+}));
+app.delete('/api/admin/story-bots/:id', botYetkisi, botIsle(async (req, res) => {
+  const { rows } = await query('DELETE FROM story_bots WHERE id=$1 RETURNING username', [Number(req.params.id) || 0]);
+  if (!rows.length) throw botHata(404, 'Bot bulunamadı.');
+  await logAction(req.adminUser.username, 'story_bot_delete', rows[0].username);
+  res.json({ ok: true });
+}));
 
 app.get('/api/stories/:id', optionalAuth, async (req, res) => {
   await ensureStoryVisibilitySchema();
@@ -18560,7 +18772,7 @@ app.get('/api/conversation/:username', authMiddleware, async (req, res) => {
   if (searchCodeIsValid || conversationCodeIsValid || conversationPasswordIsValid) {
     isHidden = false;
   }
-  if (isHidden) return res.json({ conv, other, messages: [], isHidden: true, hasPassword: !!hiddenPass });
+  if (isHidden) return res.json({ conv, other, messages: [], isHidden: true, hasPassword: !!hiddenPass, lockType: hiddenPass === DM_ACCOUNT_LOCK_SENTINEL ? 'account' : 'password' });
   const requestedLimit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 100, 1), 100);
   const offset = Math.min(Math.max(Number.parseInt(req.query.offset, 10) || 0, 0), 10000);
   const afterId = Math.max(Number.parseInt(req.query.after_id, 10) || 0, 0);
@@ -22088,13 +22300,14 @@ initDb().then(() => {
           id: kanal.id, name: kanal.name, icon: kanal.icon || 'fas fa-hashtag', description: kanal.description || '',
           is_default: Number(kanal.is_default) || 0, category_id: kanal.category_id, position: kanal.position,
           visibility: kanal.visibility || 'all', can_write: Number(kanal.can_write) || 0,
-          slow_mode_seconds: Number(kanal.slow_mode_seconds) || 0,
+          slow_mode_seconds: Number(kanal.slow_mode_seconds) || 0, kind: kanal.channel_kind === 'voice' ? 'voice' : 'text', icon_ozel: Number(kanal.icon_ozel) || 0,
           yazabilir: kanalYazilir(e, kanal), unread: sayilar.get(String(kanal.id)) || 0
         })),
         categories: kategoriler.rows,
         members: uyeler.rows,
         roles: roller.rows,
         izin: e.izin, isOwner: e.isOwner, isMod: e.isMod, isPending: e.isPending,
+        ses: grupSesDurumu(e),
         onay: { acik: Number(onay.rows[0]?.is_enabled) === 1, bekleyen: yonetir ? bekleyen.rows[0].sayi : 0 }
       });
     }));
@@ -22108,9 +22321,9 @@ initDb().then(() => {
       res.json(rows.filter(kanal => kanalGorunur(e, kanal)));
     }));
 
-    // Discord'daki gibi: kucuk harf, bosluk yerine tire.
-    const kanalAdi = ham => String(ham || '').trim().toLocaleLowerCase('tr-TR')
-      .replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '').replace(/-{2,}/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    // Ad serbesttir: buyuk/kucuk harf, bosluk, Turkce harf, emoji. Yalnizca gorunmez denetim karakterleri atilir.
+    const kanalAdi = ham => String(ham || '').replace(/[\u0000-\u001f\u007f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const simgeGecerli = v => /^fa[srb]? fa-[a-z0-9-]{1,40}$/.test(String(v || ''));
 
     const kanalAyarlari = async (govde, grupId) => {
       const ayar = {};
@@ -22132,7 +22345,11 @@ initDb().then(() => {
           if (!rows.length) return { hata: 'Kategori bulunamadı.' };
         }
       }
-      if (ayar.visibility === 'moderators') ayar.icon = 'fas fa-lock';
+      // Bos simge "kendiliginden sec" demektir (#, duyuru, kilit); secilen simge her durumda korunur.
+      if (govde.icon !== undefined) ayar.icon_ozel = simgeGecerli(govde.icon) ? 1 : 0;
+      if (ayar.icon_ozel ?? Number(govde.icon_ozel)) { if (ayar.icon_ozel) ayar.icon = govde.icon; }
+      else if (govde.channel_kind === 'voice') ayar.icon = ayar.visibility === 'moderators' ? 'fas fa-lock' : 'fas fa-volume-high';
+      else if (ayar.visibility === 'moderators') ayar.icon = 'fas fa-lock';
       else if (ayar.visibility === 'approval_only') ayar.icon = 'fas fa-user-clock';
       else if (ayar.can_write === 0) ayar.icon = 'fas fa-bullhorn';
       else if (ayar.visibility !== undefined || ayar.can_write !== undefined) ayar.icon = 'fas fa-hashtag';
@@ -22142,15 +22359,16 @@ initDb().then(() => {
     app.post('/api/group/:slug/channels', authMiddleware, guvenli(async (req, res) => {
       const e = await grupKapisi(req, res, 'manage_channels');
       if (!e) return;
-      const { hata, ayar } = await kanalAyarlari({ can_write: 1, visibility: 'all', ...req.body, name: req.body?.name || '' }, e.group.id);
+      const tur = req.body?.channel_kind === 'voice' ? 'voice' : 'text';
+      const { hata, ayar } = await kanalAyarlari({ can_write: 1, visibility: 'all', ...req.body, icon_ozel: 0, channel_kind: tur, name: req.body?.name || '' }, e.group.id);
       if (hata) return res.status(400).json({ error: hata });
       const { rows: durum } = await query('SELECT COUNT(*)::int AS adet, COALESCE(MAX(position),0)+1 AS sira FROM group_channels WHERE group_id=$1', [e.group.id]);
       if (durum[0].adet >= 100) return res.status(400).json({ error: 'Bir grupta en fazla 100 kanal olabilir.' });
       const { rows } = await query(
-        `INSERT INTO group_channels (group_id, name, icon, description, can_write, visibility, slow_mode_seconds, category_id, position, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        `INSERT INTO group_channels (group_id, name, icon, description, can_write, visibility, slow_mode_seconds, category_id, position, created_by, channel_kind, icon_ozel)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
         [e.group.id, ayar.name, ayar.icon, ayar.description || '', ayar.can_write, ayar.visibility,
-          ayar.slow_mode_seconds || 0, ayar.category_id || null, durum[0].sira, req.user.id]);
+          ayar.slow_mode_seconds || 0, ayar.category_id || null, durum[0].sira, req.user.id, tur, ayar.icon_ozel || 0]);
       await grupDuzeniDegisti(e.group);
       res.json(rows[0]);
     }));
@@ -22160,7 +22378,7 @@ initDb().then(() => {
       if (!e) return;
       const kanal = await grupKanali(e.group, req.params.channelId);
       if (!kanal) return res.status(404).json({ error: 'Kanal bulunamadı' });
-      const { hata, ayar } = await kanalAyarlari({ can_write: kanal.can_write, visibility: kanal.visibility || 'all', ...req.body }, e.group.id);
+      const { hata, ayar } = await kanalAyarlari({ can_write: kanal.can_write, visibility: kanal.visibility || 'all', ...req.body, icon_ozel: kanal.icon_ozel, channel_kind: kanal.channel_kind }, e.group.id);
       if (hata) return res.status(400).json({ error: hata });
       if (Number(kanal.is_default) === 1 && ayar.visibility !== 'all') return res.status(400).json({ error: 'Ana kanal herkese açık kalmalı.' });
       const alanlar = Object.keys(ayar);
@@ -22179,6 +22397,8 @@ initDb().then(() => {
       if (Number(kanal.is_default) === 1) return res.status(400).json({ error: 'Ana kanal silinemez.' });
       await query('DELETE FROM group_channel_reads WHERE channel_id=$1', [kanal.id]);
       await query('DELETE FROM group_channels WHERE id=$1', [kanal.id]);
+      const oda = activeCalls.get(activeGroupCalls.get(`${e.group.id}:${kanal.id}`));
+      if (oda) endCall(oda, 'room-closed');
       await grupDuzeniDegisti(e.group);
       res.json({ ok: true });
     }));
@@ -22201,7 +22421,7 @@ initDb().then(() => {
     app.post('/api/group/:slug/categories', authMiddleware, guvenli(async (req, res) => {
       const e = await grupKapisi(req, res, 'manage_channels');
       if (!e) return;
-      const ad = String(req.body?.name || '').trim().slice(0, 40);
+      const ad = kanalAdi(req.body?.name);
       if (!ad) return res.status(400).json({ error: 'Kategori adı gerekli.' });
       const { rows } = await query(
         `INSERT INTO group_channel_categories (group_id, name, position)
@@ -22213,7 +22433,7 @@ initDb().then(() => {
     app.put('/api/group/:slug/categories/:categoryId', authMiddleware, guvenli(async (req, res) => {
       const e = await grupKapisi(req, res, 'manage_channels');
       if (!e) return;
-      const ad = String(req.body?.name || '').trim().slice(0, 40);
+      const ad = kanalAdi(req.body?.name);
       if (!ad) return res.status(400).json({ error: 'Kategori adı gerekli.' });
       const { rows } = await query('UPDATE group_channel_categories SET name=$1 WHERE id=$2 AND group_id=$3 RETURNING *', [ad, Number(req.params.categoryId) || 0, e.group.id]);
       if (!rows.length) return res.status(404).json({ error: 'Kategori bulunamadı.' });
@@ -22335,8 +22555,8 @@ initDb().then(() => {
         // Onay sistemi etkinleştiriliyorsa, onay kanalını otomatik oluştur
         if (result.rows[0].is_enabled) {
           const channelCheck = await query(
-            'SELECT * FROM group_channels WHERE group_id = $1 AND name = $2',
-            [groupId, 'onay']
+            "SELECT * FROM group_channels WHERE group_id = $1 AND visibility = 'approval_only'",
+            [groupId]
           );
           if (!channelCheck.rows.length) {
             await query(

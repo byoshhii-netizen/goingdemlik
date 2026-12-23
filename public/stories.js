@@ -91,7 +91,7 @@
     stopMedia();
     // Kendi hikayemiz görülmüş sayılmaz
     const viewer = typeof currentUser !== 'undefined' ? currentUser : null;
-    if (!(viewer && String(viewer.id) === String(story.user_id))) story.viewed = true;
+    if (!story.always_new && !(viewer && String(viewer.id) === String(story.user_id))) story.viewed = true;
     const isVideo = story.media_type === 'video';
     const filter = g('mediaFilterCss') ? mediaFilterCss(story.media_filter) : 'none';
     const src = isVideo && g('getVideoPlaybackUrl') ? getVideoPlaybackUrl(story.media_url) : story.media_url;
@@ -112,10 +112,10 @@
       <header class="igs-head">
         <div class="igs-progress">${group.stories.map((_, i) => `<span class="${i < state.storyIndex ? 'is-done' : ''}"><i${i === state.storyIndex ? ' class="is-current"' : ''}></i></span>`).join('')}</div>
         <div class="igs-user">
-          <a class="igs-user-link" href="/profil/${encodeURIComponent(story.username || '')}" data-link>
+          <${story.is_bot ? 'button type="button" class="igs-user-link" data-act="profilsiz"' : `a class="igs-user-link" href="/profil/${encodeURIComponent(story.username || '')}" data-link`}>
             ${story.avatar && !story.avatar_removed ? `<img class="igs-avatar" src="${esc(story.avatar)}" alt="" />` : '<span class="igs-avatar igs-avatar-ph"><i class="fas fa-user"></i></span>'}
-            <strong>${esc(story.username || '')}</strong>${tick}
-          </a>
+            ${story.is_bot ? `<span class="igs-iki"><strong>${esc(story.nickname || story.username || '')}</strong><small>@${esc(story.username || '')}</small></span>` : `<strong>${esc(story.username || '')}</strong>${tick}`}
+          </${story.is_bot ? 'button' : 'a'}>
           <time>${esc(relTime(story.created_at))}</time>
           ${closeFriends ? '<span class="igs-cf-badge" title="Yakın Arkadaşlar" aria-label="Yakın Arkadaşlar"><i class="fas fa-star"></i></span>' : ''}
           <span class="igs-head-actions">
@@ -134,7 +134,7 @@
           ? `<button type="button" class="igs-viewers" data-act="viewers"><i class="far fa-eye"></i><span>${Number(story.total_views) || 0} görüntülenme</span></button>
              <button type="button" class="igs-icon" data-act="delete" aria-label="Sil"><i class="far fa-trash-can"></i></button>`
           : `<form class="igs-reply"><input type="text" maxlength="500" placeholder="${esc(story.username ? `${story.username} kullanıcısına yanıt ver…` : 'Mesaj gönder…')}" enterkeyhint="send" /></form>
-             <button type="button" class="igs-icon igs-like${story.liked ? ' is-on' : ''}" data-act="like" aria-label="Beğen"><i class="${story.liked ? 'fas' : 'far'} fa-heart"></i></button>
+             ${story.is_bot ? '' : `<button type="button" class="igs-icon igs-like${story.liked ? ' is-on' : ''}" data-act="like" aria-label="Beğen"><i class="${story.liked ? 'fas' : 'far'} fa-heart"></i></button>`}
              <button type="button" class="igs-icon" data-act="share" aria-label="Paylaş"><i class="far fa-paper-plane"></i></button>`}
       </footer>
       <div class="igs-tap igs-tap-prev"></div><div class="igs-tap igs-tap-next"></div>`;
@@ -357,14 +357,14 @@
       if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy)) { switchGroup(dx < 0 ? 1 : -1); return; }
       if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return;
       const now = performance.now();
-      if (!isOwner && now - lastTapAt < 300) { spawnHeart(card); like(story, card, true); lastTapAt = 0; return; }
+      if (!isOwner && !story.is_bot && now - lastTapAt < 300) { spawnHeart(card); like(story, card, true); lastTapAt = 0; return; }
       lastTapAt = now;
       const rect = card.getBoundingClientRect();
       const x = event.clientX - rect.left;
       setTimeout(() => {
         if (lastTapAt !== now || !state || state.card !== card) return;
         if (x < rect.width * 0.32) prev(); else next();
-      }, isOwner ? 0 : 260);
+      }, isOwner || story.is_bot ? 0 : 260);
     };
     card.addEventListener('pointerdown', onDown);
     card.addEventListener('pointermove', onMove, { passive: true });
@@ -377,6 +377,7 @@
       if (!act) return;
       event.stopPropagation();
       if (act === 'close') close();
+      else if (act === 'profilsiz') g('toast')?.('Bu hesabın profili yok.');
       else if (act === 'pause') setPaused(!state.paused);
       else if (act === 'mute') {
         state.muted = !state.muted;
@@ -412,6 +413,7 @@
       event.preventDefault();
       const content = input.value.trim();
       if (!content) return;
+      if (story.is_bot) { input.value = ''; input.blur(); g('toast')?.('Bu hesap yanıt almıyor.', 'error'); return; }
       if (typeof currentUser === 'undefined' || !currentUser) { g('toast')?.('Yanıtlamak için giriş yap.', 'error'); return; }
       input.disabled = true;
       try {
@@ -432,7 +434,7 @@
       <span class="ig-sheet-grabber"></span>
       <button type="button" class="ig-sheet-row" data-x="share"><i class="far fa-paper-plane"></i>Paylaş</button>
       <button type="button" class="ig-sheet-row" data-x="copy"><i class="fas fa-link"></i>Bağlantıyı kopyala</button>
-      ${isOwner ? '<button type="button" class="ig-sheet-row" data-x="edit"><i class="fas fa-pen"></i>Düzenle</button><button type="button" class="ig-sheet-row" data-x="viewers"><i class="far fa-eye"></i>Görenler</button>' : `<button type="button" class="ig-sheet-row" data-x="profile"><i class="far fa-user"></i>@${esc(story.username || '')} profili</button>`}
+      ${isOwner ? '<button type="button" class="ig-sheet-row" data-x="edit"><i class="fas fa-pen"></i>Düzenle</button><button type="button" class="ig-sheet-row" data-x="viewers"><i class="far fa-eye"></i>Görenler</button>' : story.is_bot ? '' : `<button type="button" class="ig-sheet-row" data-x="profile"><i class="far fa-user"></i>@${esc(story.username || '')} profili</button>`}
       <button type="button" class="ig-sheet-row is-muted" data-x="cancel">Vazgeç</button>
     </section>`;
     document.body.appendChild(sheet);
