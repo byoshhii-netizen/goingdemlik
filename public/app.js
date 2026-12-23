@@ -1860,8 +1860,91 @@ const SarkiSozleri = (() => {
       g.src = kapak;
     });
   }
-  return { al, kur, birak, goster, varMi, varsayilan, pencere, renk, govdeHTML, kaynakNotu };
+  // Kucuk sahneler icin: calarken secilecek kaynagin zamanli satirlari.
+  const liste = v => parcalar(v?.[varsayilan(v)]);
+  return { al, liste, kur, birak, goster, varMi, varsayilan, pencere, renk, govdeHTML, kaynakNotu };
 })();
+
+/* Kucuk soz sahneleri: notlar ve hikayeler. Sarkinin zamanli sozlerini, verilen
+ * saate gore satir satir (ya da kelime kelime) gosterir. */
+// Sarki secicilerde liste ilk 100 sarkiyla sinirli; aranan ad tum arsivde aransin.
+function sarkiAramasi(songs, yenile) {
+  let saat = null, sira = 0;
+  return aranan => {
+    clearTimeout(saat);
+    const q = String(aranan || '').trim(), bu = ++sira;
+    if (q.length < 2) return;
+    saat = setTimeout(async () => {
+      const gelen = await api('/songs?limit=30&q=' + encodeURIComponent(q)).catch(() => []);
+      if (bu !== sira || !Array.isArray(gelen)) return;
+      const eldeki = new Set(songs.map(x => String(x.id))), yeni = gelen.filter(x => !eldeki.has(String(x.id)));
+      if (yeni.length) { songs.push(...yeni); yenile(); }
+    }, 250);
+  };
+}
+const SozSahnesi = (() => {
+  const STILLER = [['klasik', 'Klasik'], ['karaoke', 'Karaoke'], ['daktilo', 'Daktilo'], ['vurgu', 'Vurgu'], ['kutu', 'Kutu']];
+  const RENKLER = ['#ffffff', '#111111', '#ffd93b', '#ff5a7a', '#4ade80', '#5ab8ff', '#c79bff'];
+  const sahneler = new Set();
+  let saat = null;
+  // Zamanli soz yoksa bos liste doner.
+  const yukle = slug => (slug ? SarkiSozleri.al(slug).then(SarkiSozleri.liste) : Promise.resolve([]));
+  // Ses calmiyorken (mesaj listesindeki notlar gibi) 30 saniyelik kesit kendi kendine doner.
+  const donen = bas => (Number(bas) || 0) + (Date.now() / 1000) % 30;
+  const kesitteVar = (liste, bas) => liste.some(p => p.end > bas && p.start < bas + 30);
+
+  function kur(el, { liste, stil = 'klasik', zaman }) {
+    birak(el);
+    const d = { el, liste, stil, zaman, anahtar: null, kelimeler: null };
+    el.__sahne = d;
+    el.dataset.sozStil = stil;
+    sahneler.add(d);
+    adim(d);
+    if (!saat) saat = setInterval(() => {
+      sahneler.forEach(x => { if (x.el.isConnected) adim(x); else sahneler.delete(x); });
+      if (!sahneler.size) { clearInterval(saat); saat = null; }
+    }, 80);
+  }
+  function birak(el) { if (el?.__sahne) { sahneler.delete(el.__sahne); el.__sahne = null; delete el.dataset.sozStil; } }
+
+  function adim(d) {
+    const t = (Number(d.zaman()) || 0) + 0.12, L = d.liste;
+    let i = -1;
+    for (let a = 0, b = L.length - 1; a <= b;) { const o = (a + b) >> 1; if (L[o].start <= t) { i = o; a = o + 1; } else b = o - 1; }
+    const p = L[i], sonraki = L[i + 1];
+    // Uzun sessizlik: eski satir ekranda asili kalmasin.
+    const ara = !p || (t > p.end + 0.5 && (!sonraki || sonraki.start - p.end > 3));
+    const anahtar = `${i}|${ara ? 1 : 0}`;
+    const kelimeli = !ara && (d.stil === 'karaoke' || d.stil === 'daktilo' || d.stil === 'vurgu');
+    if (anahtar !== d.anahtar) {
+      d.anahtar = anahtar; d.kelimeler = null; d.sayi = -1;
+      if (ara && d.stil !== 'klasik') d.el.innerHTML = '<span class="ss-satir ss-nota">♪</span>';
+      else if (kelimeli) {
+        d.el.innerHTML = `<span class="ss-satir">${p.text.trim().split(/\s+/).map(k => `<i>${escHtml(k)}</i>`).join(' ')}</span>`;
+        d.kelimeler = [...d.el.querySelectorAll('i')];
+        // Kelimenin yanma ani, harf sayisina gore satirin suresine yayilir.
+        const harf = d.kelimeler.map(k => k.textContent.length + 1), top = harf.reduce((n, h) => n + h, 0);
+        const sure = Math.min(Math.max(0.4, p.end - p.start), top * 0.13 + 0.8) * 0.9;
+        let gecen = 0; d.anlar = harf.map(h => { const an = p.start + gecen / top * sure; gecen += h; return an; });
+      } else if (d.stil === 'klasik') {
+        d.el.innerHTML = `${ara ? '<span class="ss-satir ss-nota">♪</span>' : `<span class="ss-satir">${escHtml(p.text)}</span>`}${L.slice(i + 1, i + 3).map(x => `<span class="ss-satir is-sonra">${escHtml(x.text)}</span>`).join('')}`;
+      } else d.el.innerHTML = `<span class="ss-satir">${escHtml(p.text)}</span>`;
+    }
+    if (!d.kelimeler) return;
+    const n = d.anlar.filter(an => an <= t).length;
+    if (n === d.sayi) return;
+    d.sayi = n;
+    d.kelimeler.forEach((k, s) => { k.classList.toggle('is-oldu', s < n); k.classList.toggle('is-simdi', s === Math.max(0, n - 1)); });
+  }
+  const etiketStili = e => `--soz-x:${Number(e.x)}%;--soz-y:${Number(e.y)}%;--soz-boy:${Number(e.boyut)};--soz-yazi:${/^#[0-9a-f]{6}$/i.test(e.renk || '') ? e.renk : '#ffffff'};--soz-ters:${sozTersRengi(e.renk)}`;
+  // Kutu stilinde yazi, zemin renginin uzerinde okunmali.
+  function sozTersRengi(renk) {
+    const m = /^#([0-9a-f]{6})$/i.exec(renk || '#ffffff'), n = parseInt(m ? m[1] : 'ffffff', 16);
+    return ((n >> 16) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114) > 140 ? '#111111' : '#ffffff';
+  }
+  return { STILLER, RENKLER, yukle, kur, birak, donen, kesitteVar, etiketStili };
+})();
+window.SozSahnesi = SozSahnesi;
 
 function apiFormWithTimeout(path, formData, timeout = 120000, onProgress = null) {
   return new Promise((resolve, reject) => {
@@ -2849,6 +2932,7 @@ function isPublicGuestRoute(path) {
 }
 
 window.addEventListener('popstate', () => {
+  if (window.CigCigNowPlaying?.geri?.()) return; // geri tusu once tam ekran oynaticiyi kapatir
   const path = location.pathname + location.search;
   if (activeBookPageEditor && path !== activeBookPageEditor.route) {
     void confirmBookPageEditorExit().then(confirmed => {
@@ -14807,7 +14891,7 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
   showModal('', `<div class="profile-note-viewer" style="--dm-note-color:${noteColor}">
     <span class="profile-note-glow" aria-hidden="true"></span>
     <div class="profile-note-viewer-profile"><span class="profile-note-viewer-avatar${hasUsableAvatar(profileUser) ? '' : ' avatar-placeholder'}">${avatar}</span><span><strong>${escHtml(displayName)}</strong><small>@${escHtml(username)}</small></span></div>
-    <p class="profile-note-viewer-content">${escHtml(note.content || '')}</p>
+    ${note.content || !note.song_slug ? `<p class="profile-note-viewer-content">${escHtml(note.content || '')}</p>` : '<div class="profile-note-soz" id="profile-note-soz" hidden></div>'}
     ${Number(note.close_friends_only) === 1 || note.close_friends_only === true ? '<span class="profile-note-close-badge"><i class="fas fa-star" aria-hidden="true"></i> Yakın arkadaşlara özel</span>' : ''}
     ${note.created_at ? `<small class="profile-note-shared-at">Paylaşıldı · ${escHtml(formatDmNoteTime(note.created_at))}</small>` : ''}
     ${song}
@@ -14818,6 +14902,15 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
     ${isOwnNote ? '<button type="button" class="profile-note-delete" id="profile-note-delete"><i class="fas fa-trash"></i> Notu sil</button>' : ''}
   </div>`, 'profile-note-viewer-modal');
   document.getElementById('modal')?.style.setProperty('--dm-note-color', noteColor);
+  const notSozu = document.getElementById('profile-note-soz');
+  if (notSozu) {
+    const bas = Number(note.song_start_seconds) || 0;
+    SozSahnesi.yukle(note.song_slug).then(liste => {
+      if (!notSozu.isConnected || !SozSahnesi.kesitteVar(liste, bas)) return;
+      notSozu.hidden = false;
+      SozSahnesi.kur(notSozu, { liste, stil: 'klasik', zaman: () => { const a = window.__profileNoteAudio; return a && a.currentTime > 0 ? a.currentTime : bas; } });
+    }).catch(() => {});
+  }
   document.getElementById('profile-note-like')?.addEventListener('click', async event => {
     const button = event.currentTarget;
     if (button.disabled) return;
@@ -20072,6 +20165,9 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
         ? `<img class="av-foto dm-note-liker-avatar" src="${escHtml(liker.avatar)}" alt="${escHtml(liker.nickname || liker.username)}" />`
         : `<span class="dm-note-liker-avatar is-placeholder" aria-label="${escHtml(liker.nickname || liker.username)}"><i class="fas fa-user"></i></span>`).join('')}</span>`
       : '';
+    // Yazi varsa yazi; yoksa sarkinin secilen yerindeki sozler akar.
+    const notBalonu = note => note.content ? `<span class="dm-note-preview">${escHtml(note.content)}</span>`
+      : note.song_slug ? `<span class="dm-note-preview dm-note-soz" data-soz="${escHtml(note.song_slug)}" data-bas="${Number(note.song_start_seconds) || 0}" hidden></span>` : '';
     const noteButton = (note, own = false) => {
       const avatar = hasUsableAvatar(note) ? `<img class="av-foto" src="${escHtml(note.avatar)}" alt="" />` : '<i class="fas fa-user"></i>';
       const label = own ? 'Notun' : (note.nickname || note.username || 'Kullanıcı');
@@ -20079,7 +20175,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
       const closeFriendsNote = Number(note.close_friends_only) === 1 || note.close_friends_only === true;
       return `<button type="button" class="dm-note-card${own ? ' is-own' : ''}${closeFriendsNote ? ' is-close-friends' : ''}" data-note-user="${escHtml(note.username || '')}" aria-label="${escHtml(label)} notu" style="--dm-note-color:${escHtml(/^#[0-9a-f]{6}$/i.test(note.background_color || '') ? note.background_color : '#242731')}">
         ${note.song_title ? `<span class="dm-note-song-title"><i class="fas fa-music" aria-hidden="true"></i><span>${escHtml(note.song_title)}</span></span>` : ''}
-        ${note.content ? `<span class="dm-note-preview">${escHtml(note.content)}</span>` : ''}
+        ${notBalonu(note)}
         <span class="dm-note-avatar">${avatar}${note.song_id ? '<i class="fas fa-music dm-note-music-mark"></i>' : ''}${closeFriendsNote ? '<i class="fas fa-star dm-note-close-mark" title="Yakın arkadaşlara özel"></i>' : ''}</span>
         <span class="dm-note-label">${escHtml(own ? 'Notun' : (note.nickname || note.username || 'Not'))}</span>
         ${noteLikersHTML(recentLikers)}
@@ -20087,11 +20183,19 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
     };
     strip.innerHTML = `<button type="button" class="dm-note-card dm-note-create${ownNote ? ' has-note' : ''}" id="dm-note-create" style="--dm-note-color:${escHtml(/^#[0-9a-f]{6}$/i.test(ownNote?.background_color || '') ? ownNote.background_color : '#242731')}" aria-label="${ownNote ? 'Notunu düzenle' : 'Not ekle'}">
       ${ownNote?.song_title ? `<span class="dm-note-song-title"><i class="fas fa-music" aria-hidden="true"></i><span>${escHtml(ownNote.song_title)}</span></span>` : ''}
-      ${ownNote?.content ? `<span class="dm-note-preview">${escHtml(ownNote.content)}</span>` : ''}
+      ${ownNote ? notBalonu(ownNote) : ''}
       <span class="dm-note-avatar">${ownNote && hasUsableAvatar(currentUser) ? `<img class="av-foto" src="${escHtml(currentUser.avatar)}" alt="" />` : '<i class="fas fa-plus"></i>'}${ownNote?.song_id ? '<i class="fas fa-music dm-note-music-mark"></i>' : ''}</span>
       <span class="dm-note-label">${ownNote ? 'Notun' : 'Not ekle'}</span>
       ${noteLikersHTML(ownRecentLikers)}
     </button>${otherNotes.map(note => noteButton(note)).join('')}`;
+    strip.querySelectorAll('.dm-note-soz').forEach(el => {
+      const bas = Number(el.dataset.bas) || 0;
+      SozSahnesi.yukle(el.dataset.soz).then(liste => {
+        if (!el.isConnected || !SozSahnesi.kesitteVar(liste, bas)) return;
+        el.hidden = false;
+        SozSahnesi.kur(el, { liste, stil: 'not', zaman: () => SozSahnesi.donen(bas) });
+      }).catch(() => {});
+    });
     strip.querySelector('#dm-note-create')?.addEventListener('click', () => {
       if (!ownNote) return openDmNoteEditor();
       openProfileNoteViewer(ownNote, ownNote, async () => {
@@ -20278,10 +20382,22 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
       }));
     };
     renderSongs();
-    search.addEventListener('input', renderSongs);
+    const arsivdeAra = sarkiAramasi(songs, () => { if (search.isConnected) renderSongs(); });
+    search.addEventListener('input', () => { renderSongs(); arsivdeAra(search.value); });
     const updateNotePreview = () => {
       count.textContent = String(content.value.length);
-      document.getElementById('dm-note-preview-content').textContent = content.value.trim() || chosenSong?.title || 'Notun burada görünecek';
+      const kutu = document.getElementById('dm-note-preview-content');
+      const yazi = content.value.trim(), sarki = chosenSong;
+      if (!yazi && sarki?.slug && kutu.__sahne && kutu.dataset.sarki === sarki.slug) return;
+      SozSahnesi.birak(kutu);
+      kutu.dataset.sarki = sarki?.slug || '';
+      kutu.textContent = yazi || sarki?.title || 'Notun burada görünecek';
+      if (yazi || !sarki?.slug) return;
+      SozSahnesi.yukle(sarki.slug).then(liste => {
+        if (!kutu.isConnected || chosenSong !== sarki || content.value.trim() || !liste.length) return;
+        const bas = () => Number(startInput.value) || 0;
+        SozSahnesi.kur(kutu, { liste, stil: 'not', zaman: () => (previewAudio && !previewAudio.paused ? previewAudio.currentTime : SozSahnesi.donen(bas())) });
+      }).catch(() => {});
     };
     const sanitizeDmNoteColor = value => {
       const channels = /^#([0-9a-f]{6})$/i.exec(value)?.[1];
@@ -29528,11 +29644,11 @@ async function shareStory(story) {
 }
 
 async function showStoryEditModal(story, refresh) {
-  showModal('Hikayeyi düzenle', `<div class="form-group"><label>Açıklama</label><input id="edit-story-caption" maxlength="180" value="${escHtml(story.caption || '')}" /></div><div class="form-group"><label>Yayında kalma süresi</label><select id="edit-story-duration"><option value="5" ${Number(story.duration_hours) === 5 ? 'selected' : ''}>5 saat</option><option value="10" ${Number(story.duration_hours) === 10 ? 'selected' : ''}>10 saat</option><option value="24" ${Number(story.duration_hours) === 24 ? 'selected' : ''}>24 saat</option></select></div><div class="form-group"><label>Filtre</label><select id="edit-story-filter">${mediaFilterOptions(story.media_filter || 'none')}</select></div><div class="form-group"><label>Müzik</label><select id="edit-story-song"><option value="">Müzik yok</option></select><input id="edit-story-start" type="range" min="0" max="600" value="${Number(story.song_start_seconds) || 0}" step="1" style="width:100%;margin-top:10px" /><div class="media-time-row"><span>Müziğin başlayacağı an</span><b id="edit-story-time">0:00</b></div></div><button class="btn btn-primary" id="edit-story-save" style="width:100%">Kaydet</button><div id="edit-story-error" class="form-error mt-4"></div>`);
+  showModal('Hikayeyi düzenle', `<div class="form-group"><label>Açıklama</label><input id="edit-story-caption" maxlength="180" value="${escHtml(story.caption || '')}" /></div><div class="form-group"><label>Yayında kalma süresi</label><select id="edit-story-duration"><option value="5" ${Number(story.duration_hours) === 5 ? 'selected' : ''}>5 saat</option><option value="10" ${Number(story.duration_hours) === 10 ? 'selected' : ''}>10 saat</option><option value="24" ${Number(story.duration_hours) === 24 ? 'selected' : ''}>24 saat</option></select></div><div class="form-group"><label>Filtre</label><select id="edit-story-filter">${mediaFilterOptions(story.media_filter || 'none')}</select></div><div class="form-group"><label>Müzik</label><select id="edit-story-song"><option value="">Müzik yok</option></select><input id="edit-story-start" type="range" min="0" max="600" value="${Number(story.song_start_seconds) || 0}" step="1" style="width:100%;margin-top:10px" /><div class="media-time-row"><span>Müziğin başlayacağı an</span><b id="edit-story-time">0:00</b></div></div><div class="form-group"><label>Şarkı sözleri</label><select id="edit-story-soz"><option value="">Sözsüz</option>${SozSahnesi.STILLER.map(([id, ad]) => `<option value="${id}" ${story.lyrics_sticker?.stil === id ? 'selected' : ''}>${ad}</option>`).join('')}</select></div><button class="btn btn-primary" id="edit-story-save" style="width:100%">Kaydet</button><div id="edit-story-error" class="form-error mt-4"></div>`);
   $('#edit-story-start').oninput = event => { const seconds = Number(event.target.value) || 0; $('#edit-story-time').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'); };
   $('#edit-story-start').dispatchEvent(new Event('input'));
   try { const songs = await api('/songs'); $('#edit-story-song').innerHTML += songs.map(song => `<option value="${song.id}" ${String(song.id) === String(story.song_id) ? 'selected' : ''}>${escHtml(song.title)} · ${escHtml(song.artist_name || '')}</option>`).join(''); } catch {}
-  $('#edit-story-save').onclick = async () => { try { await api('/stories/' + (story.public_id || story.id), { method: 'PUT', body: JSON.stringify({ caption: $('#edit-story-caption').value.trim(), duration_hours: $('#edit-story-duration').value, media_filter: $('#edit-story-filter').value, song_id: $('#edit-story-song').value || null, song_start_seconds: $('#edit-story-start').value }) }); storyRouteStoriesCacheAt = 0; hideModal(); toast('Hikaye güncellendi'); refresh?.(); } catch (error) { $('#edit-story-error').textContent = error.message; } };
+  $('#edit-story-save').onclick = async () => { try { await api('/stories/' + (story.public_id || story.id), { method: 'PUT', body: JSON.stringify({ caption: $('#edit-story-caption').value.trim(), duration_hours: $('#edit-story-duration').value, media_filter: $('#edit-story-filter').value, song_id: $('#edit-story-song').value || null, song_start_seconds: $('#edit-story-start').value, lyrics_sticker: $('#edit-story-soz').value ? { ...(story.lyrics_sticker || {}), stil: $('#edit-story-soz').value } : null }) }); storyRouteStoriesCacheAt = 0; hideModal(); toast('Hikaye güncellendi'); refresh?.(); } catch (error) { $('#edit-story-error').textContent = error.message; } };
 }
 
 async function showStoryViewers(story) {
@@ -29704,6 +29820,10 @@ function showStoryUploadModal() {
         <summary><i class="fas fa-music"></i> İsteğe bağlı müzik ve başlangıç noktası</summary>
         <div class="social-compose-advanced-fields">
           <div class="form-group"><label>Müzik ekle</label><input id="story-song-search" placeholder="Şarkı veya sanatçı ara..." /><div id="story-song-list" class="story-song-list"><div class="loading-center"><div class="spinner"></div></div></div><input id="story-song" type="hidden" /><div id="story-song-timing" class="story-song-timing" hidden><div class="story-song-waveform dm-note-waveform" id="story-song-waveform" aria-label="Hikaye müziğinin başlangıç noktasını seç"><div class="story-song-waveform-bars dm-note-waveform-bars" id="story-song-waveform-bars" aria-hidden="true"></div><span class="story-song-waveform-selection dm-note-waveform-selection" aria-hidden="true"></span><input id="story-song-start" type="range" min="0" max="0" value="${Number(savedDraft?.songStart) || 0}" step="1" disabled aria-label="Müzik başlangıç zamanı" /></div><div class="story-song-preview-controls dm-note-song-controls"><button type="button" id="story-song-preview" aria-label="Müzik önizlemesini oynat" disabled><i class="fas fa-play"></i></button><span><strong id="story-song-time">0:00 – 0:30</strong><small id="story-song-preview-status">Başlangıç noktasını kaydırarak müziği dinle</small></span></div></div><div id="story-song-player" class="story-selected-song" hidden></div>
+          <div class="soz-ayar" id="story-soz-ayar" hidden><div class="soz-ayar-ust"><strong>Şarkı sözleri</strong><small id="story-soz-durum" role="status"></small></div><div id="story-soz-secim" hidden>
+            <div class="soz-stiller" role="group" aria-label="Söz stili">${[['', 'Sözsüz'], ...SozSahnesi.STILLER].map(([id, ad]) => `<button type="button" data-soz-stil-sec="${id}">${ad}</button>`).join('')}</div>
+            <div class="soz-ince"><div class="soz-renkler" role="group" aria-label="Söz rengi">${SozSahnesi.RENKLER.map(r => `<button type="button" data-soz-renk="${r}" style="--r:${r}" aria-label="${r}"></button>`).join('')}</div>
+              <label class="soz-boyut"><span>Boyut</span><input id="story-soz-boyut" type="range" min="4" max="13" step="0.5" /></label></div></div></div>
         </div>
       </details>
       <div id="story-error" class="form-error"></div>
@@ -29792,9 +29912,84 @@ function showStoryUploadModal() {
     pendingStoryPreviewStart = null;
     setStoryPreviewPlaying(false);
   };
+  /* Sozler: secilen sarkinin zamanli sozu varsa hikayenin uzerine etiket olarak
+   * konur; surukleyince yeri, iki parmakla ya da cubukla boyutu, dokununca stili degisir. */
+  const soz = { stil: 'klasik', renk: '#ffffff', x: 50, y: 48, boyut: 7, ...(savedDraft?.soz || {}) };
+  let sozListesi = [];
+  const sozAcik = () => Boolean(selectedSong && sozListesi.length && soz.stil);
+  const sozKatmani = () => sozAcik() ? `<div class="soz-katman"><div class="soz-etiket is-tasinir" style="${SozSahnesi.etiketStili(soz)}" tabindex="0" aria-label="Şarkı sözü etiketi, sürükleyerek taşı"></div></div>` : '';
+  const sozSahnesiniKur = () => preview.querySelectorAll('.soz-etiket').forEach(el => SozSahnesi.kur(el, { liste: sozListesi, stil: soz.stil,
+    zaman: () => (storyComposerAudio && !storyComposerAudio.paused ? storyComposerAudio.currentTime : SozSahnesi.donen(storySongStart.value)) }));
+  const sozAyariniCiz = () => {
+    $('#story-soz-secim').querySelectorAll('[data-soz-stil-sec]').forEach(d => d.setAttribute('aria-pressed', String(d.dataset.sozStilSec === soz.stil)));
+    $('#story-soz-secim').querySelectorAll('[data-soz-renk]').forEach(d => d.setAttribute('aria-pressed', String(d.dataset.sozRenk === soz.renk)));
+    $('#story-soz-secim .soz-ince').hidden = !soz.stil;
+    $('#story-soz-boyut').value = soz.boyut;
+  };
+  const sozDegisti = () => { sozAyariniCiz(); updateStoryPreviewLayers(); };
+  const sozleriYukle = async song => {
+    sozListesi = [];
+    $('#story-soz-ayar').hidden = !song;
+    $('#story-soz-secim').hidden = true;
+    if (!song) return;
+    $('#story-soz-durum').textContent = 'Sözler aranıyor…';
+    const liste = await SozSahnesi.yukle(song.slug).catch(() => []);
+    if (selectedSong !== song || !preview.isConnected) return;
+    sozListesi = liste;
+    $('#story-soz-secim').hidden = !liste.length;
+    $('#story-soz-durum').textContent = liste.length ? 'Önizlemede sürükleyip yerini seç' : 'Bu şarkının zamanlı sözleri yok';
+    if (liste.length) sozDegisti();
+  };
+  $('#story-soz-secim').addEventListener('click', event => {
+    const d = event.target.closest('button');
+    if (!d) return;
+    if (d.dataset.sozStilSec !== undefined) soz.stil = d.dataset.sozStilSec; else if (d.dataset.sozRenk) soz.renk = d.dataset.sozRenk;
+    sozDegisti();
+  });
+  const sozYeri = () => preview.querySelectorAll('.soz-etiket').forEach(el => { el.style.cssText = SozSahnesi.etiketStili(soz); });
+  $('#story-soz-boyut').addEventListener('input', event => { soz.boyut = Number(event.target.value); sozYeri(); });
+  const sozParmak = new Map(); let sozHareket = null;
+  preview.addEventListener('pointerdown', event => {
+    const el = event.target.closest('.soz-etiket');
+    if (!el && !sozParmak.size) return;
+    event.preventDefault();
+    sozParmak.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    try { preview.setPointerCapture(event.pointerId); } catch { /* yoksay */ }
+    if (sozParmak.size === 1) sozHareket = { x: event.clientX, y: event.clientY, sx: soz.x, sy: soz.y, kutu: el.parentElement.getBoundingClientRect(), oynadi: false };
+    else { const [a, b2] = [...sozParmak.values()]; sozHareket.ara = Math.hypot(a.x - b2.x, a.y - b2.y) || 1; sozHareket.boyut = soz.boyut; sozHareket.oynadi = true; }
+  });
+  preview.addEventListener('pointermove', event => {
+    if (!sozParmak.has(event.pointerId) || !sozHareket) return;
+    sozParmak.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (sozParmak.size > 1) {
+      const [a, b2] = [...sozParmak.values()];
+      soz.boyut = Math.min(13, Math.max(4, Math.round(sozHareket.boyut * Math.hypot(a.x - b2.x, a.y - b2.y) / sozHareket.ara * 2) / 2));
+      $('#story-soz-boyut').value = soz.boyut;
+    } else if (!sozHareket.ara) {
+      const dx = event.clientX - sozHareket.x, dy = event.clientY - sozHareket.y;
+      if (!sozHareket.oynadi && Math.hypot(dx, dy) < 5) return;
+      sozHareket.oynadi = true;
+      soz.x = Math.min(95, Math.max(5, sozHareket.sx + dx / sozHareket.kutu.width * 100));
+      soz.y = Math.min(92, Math.max(8, sozHareket.sy + dy / sozHareket.kutu.height * 100));
+      if (Math.abs(soz.x - 50) < 2.5) soz.x = 50; // ortaya yapisir
+    }
+    sozYeri();
+  });
+  const sozBirak = event => {
+    if (!sozParmak.delete(event.pointerId) || sozParmak.size) return;
+    if (event.type === 'pointerup' && sozHareket && !sozHareket.oynadi) {
+      const s = SozSahnesi.STILLER.map(([id]) => id);
+      soz.stil = s[(s.indexOf(soz.stil) + 1) % s.length];
+      sozDegisti();
+    }
+    sozHareket = null;
+  };
+  preview.addEventListener('pointerup', sozBirak);
+  preview.addEventListener('pointercancel', sozBirak);
   const selectStorySong = song => {
     clearStoryComposerAudio();
     selectedSong = song;
+    sozleriYukle(song);
     updateStoryPreviewLayers();
     $('#story-song').value = song?.id || '';
     $('#story-song-player').hidden = !song;
@@ -29834,7 +30029,7 @@ function showStoryUploadModal() {
       if (pendingStoryPreviewStart !== null) playStorySongPreview(pendingStoryPreviewStart);
     }, { once: true });
     storyComposerAudio.addEventListener('timeupdate', () => {
-      if (storyPreviewStopAt !== null && storyComposerAudio.currentTime >= storyPreviewStopAt - 0.05) {
+      if (storyComposerAudio && storyPreviewStopAt !== null && storyComposerAudio.currentTime >= storyPreviewStopAt - 0.05) {
         storyComposerAudio.pause();
         storyComposerAudio.currentTime = storyPreviewStopAt;
         storyPreviewStopAt = null;
@@ -29865,7 +30060,7 @@ function showStoryUploadModal() {
     updateStorySongWaveform();
     if (selectedSong?.audio_url || selectedSong?.remastered_audio_url) playStorySongPreview(Number(storySongStart.value) || 0);
   });
-  const renderStoryPreviewLayers = () => `<div class="story-compose-preview-top"><div class="story-compose-preview-progress">${selectedStoryFiles.map((_, index) => `<span class="${index <= activeStoryPreviewIndex ? 'active' : ''}"></span>`).join('')}</div><div class="story-compose-preview-user">${avatarImg(currentUser, 'story-compose-preview-avatar')}<strong>${escHtml(currentUser?.nickname || currentUser?.username || '')}</strong><small>Şimdi</small></div></div><div class="story-compose-preview-bottom">${$('#story-caption').value.trim() ? `<p>${escHtml($('#story-caption').value.trim())}</p>` : ''}${selectedSong ? `<button type="button" class="story-compose-preview-song" data-story-song-sticker aria-label="Müzik bilgisini büyüt">${selectedSong.cover_url ? `<img src="${escHtml(selectedSong.cover_url)}" alt="" />` : '<i class="fas fa-music"></i>'}<span><b>${escHtml(selectedSong.title)}</b><small>${escHtml(selectedSong.artist_name || '')}</small></span><i class="fas fa-expand-alt story-compose-preview-song-expand"></i></button>` : ''}</div>`;
+  const renderStoryPreviewLayers = () => `<div class="story-compose-preview-top"><div class="story-compose-preview-progress">${selectedStoryFiles.map((_, index) => `<span class="${index <= activeStoryPreviewIndex ? 'active' : ''}"></span>`).join('')}</div><div class="story-compose-preview-user">${avatarImg(currentUser, 'story-compose-preview-avatar')}<strong>${escHtml(currentUser?.nickname || currentUser?.username || '')}</strong><small>Şimdi</small></div></div><div class="story-compose-preview-bottom">${$('#story-caption').value.trim() ? `<p>${escHtml($('#story-caption').value.trim())}</p>` : ''}${selectedSong ? `<button type="button" class="story-compose-preview-song" data-story-song-sticker aria-label="Müzik bilgisini büyüt">${selectedSong.cover_url ? `<img src="${escHtml(selectedSong.cover_url)}" alt="" />` : '<i class="fas fa-music"></i>'}<span><b>${escHtml(selectedSong.title)}</b><small>${escHtml(selectedSong.artist_name || '')}</small></span><i class="fas fa-expand-alt story-compose-preview-song-expand"></i></button>` : ''}</div>${sozKatmani()}`;
   const renderStoryFilterChoices = file => {
     const choices = $('#story-media-filter-choices');
     if (!choices) return;
@@ -29889,9 +30084,10 @@ function showStoryUploadModal() {
   const updateStoryPreviewLayers = ({ captionOnly = false } = {}) => {
     if (captionOnly && updateStoryPreviewCaptionOnly()) return;
     preview.querySelectorAll('.story-media-preview-item,.story-media-lightbox-content').forEach(item => {
-      item.querySelectorAll('.story-compose-preview-top,.story-compose-preview-bottom').forEach(layer => layer.remove());
+      item.querySelectorAll('.story-compose-preview-top,.story-compose-preview-bottom,.soz-katman').forEach(layer => layer.remove());
       item.insertAdjacentHTML('beforeend', renderStoryPreviewLayers());
     });
+    sozSahnesiniKur();
   };
   // Aynı dosya için adres bir kez üretilir; filtre/sayfa değişiminde görsel
   // yeniden çözümlenmez. Besteci kapanırken hepsi birden serbest bırakılır.
@@ -29931,6 +30127,7 @@ function showStoryUploadModal() {
       ? `<video src="${url}" controls playsinline style="filter:${mediaFilterCss(selectedStoryFilters[activeStoryPreviewIndex] || 'none')}"></video>`
       : `<img src="${url}" alt="Hikaye önizlemesi" draggable="false" style="filter:${mediaFilterCss(selectedStoryFilters[activeStoryPreviewIndex] || 'none')}" />`;
     preview.innerHTML = `<div class="story-media-preview-item">${media}${renderStoryPreviewLayers()}<div class="story-media-preview-actions"><button type="button" data-story-view="${activeStoryPreviewIndex}" aria-label="Hikayeyi büyük görüntüle"><i class="fas fa-expand"></i><span>Tam ekran</span></button>${file.type.startsWith('image/') ? `<button type="button" data-story-edit="${activeStoryPreviewIndex}" aria-label="Fotoğrafı düzenle"><i class="fas fa-crop-simple"></i><span>Düzenle</span></button>` : ''}</div>${files.length > 1 ? `<button type="button" class="story-preview-nav story-preview-prev" data-story-step="-1" ${activeStoryPreviewIndex === 0 ? 'disabled' : ''} aria-label="Önceki medya"><i class="fas fa-chevron-left"></i></button><span class="story-preview-count">${activeStoryPreviewIndex + 1} / ${files.length}</span><button type="button" class="story-preview-nav story-preview-next" data-story-step="1" ${activeStoryPreviewIndex === files.length - 1 ? 'disabled' : ''} aria-label="Sonraki medya"><i class="fas fa-chevron-right"></i></button>` : ''}</div>`;
+    sozSahnesiniKur();
     renderStoryFilterChoices(file);
   };
   const storyDraft = () => ({
@@ -29938,7 +30135,8 @@ function showStoryUploadModal() {
     duration: $('#story-duration').value,
     filter: selectedStoryFilters[activeStoryPreviewIndex] || selectedStoryDefaultFilter,
     songId: $('#story-song').value,
-    songStart: $('#story-song-start').value
+    songStart: $('#story-song-start').value,
+    soz: { ...soz }
   });
   const resumeStoryComposer = (files, filters, draft) => {
     storyPreviewUrls.forEach(URL.revokeObjectURL);
@@ -29972,6 +30170,7 @@ function showStoryUploadModal() {
         : `<img src="${url}" alt="Hikaye fotoğrafı önizlemesi" style="filter:${mediaFilterCss(selectedStoryFilters[index] || 'none')}" />`;
       viewer.innerHTML = `<button type="button" class="story-media-lightbox-close" aria-label="Önizlemeyi kapat"><i class="fas fa-xmark"></i></button><div class="story-media-lightbox-content">${media}${renderStoryPreviewLayers()}</div>`;
       preview.append(viewer);
+      sozSahnesiniKur();
       viewer.querySelector('button').addEventListener('click', () => {
         viewer.remove();
         URL.revokeObjectURL(url);
@@ -30054,7 +30253,13 @@ function showStoryUploadModal() {
     }
     renderSongs(songs);
   }).catch(() => { songList.innerHTML = '<small class="text-muted">Müzikler yüklenemedi.</small>'; });
-  $('#story-song-search').oninput = event => { const q = event.target.value.toLowerCase(); renderSongs(songs.filter(song => `${song.title} ${song.artist_name}`.toLowerCase().includes(q))); };
+  const suzulenleriCiz = () => { const q = ($('#story-song-search')?.value || '').toLocaleLowerCase('tr-TR').trim(); if ($('#story-song-search')) renderSongs(songs.filter(song => `${song.title} ${song.artist_name}`.toLocaleLowerCase('tr-TR').includes(q))); };
+  let arsivdeAra = null, arananListe = null;
+  $('#story-song-search').oninput = event => {
+    suzulenleriCiz();
+    if (arananListe !== songs) { arananListe = songs; arsivdeAra = sarkiAramasi(songs, suzulenleriCiz); }
+    arsivdeAra(event.target.value);
+  };
   preview.addEventListener('click', event => {
     const sticker = event.target.closest('[data-story-song-sticker]');
     if (!sticker || !selectedSong) return;
@@ -30137,7 +30342,7 @@ function showStoryUploadModal() {
           if (signed) {
             await putWithProgress(signed.upload_url, file, file.type, 'Video yükleniyor');
             setProgress(100, 'Hikaye oluşturuluyor');
-            await api('/stories/from-url', { method: 'POST', body: JSON.stringify({ media_url: signed.public_url, caption, duration_hours: duration, media_filter: filter, song_id: selectedSong?.id || null, song_start_seconds: $('#story-song-start').value || 0, close_friends_only: $('#story-close-friends').checked }) });
+            await api('/stories/from-url', { method: 'POST', body: JSON.stringify({ media_url: signed.public_url, caption, duration_hours: duration, media_filter: filter, song_id: selectedSong?.id || null, song_start_seconds: $('#story-song-start').value || 0, lyrics_sticker: sozAcik() ? soz : null, close_friends_only: $('#story-close-friends').checked }) });
           } else {
             const form = new FormData();
             form.append('media', file);
@@ -30148,6 +30353,7 @@ function showStoryUploadModal() {
             if (selectedSong) {
               form.append('song_id', selectedSong.id);
               form.append('song_start_seconds', $('#story-song-start').value || 0);
+              if (sozAcik()) form.append('lyrics_sticker', JSON.stringify(soz));
             }
             await apiFormWithTimeout('/stories', form, 60 * 60 * 1000, percent => {
               setProgress(percent, percent >= 100 ? 'Video işleniyor' : 'Video yükleniyor');
@@ -30169,6 +30375,7 @@ function showStoryUploadModal() {
             if (selectedSong) {
               form.append('song_id', selectedSong.id);
               form.append('song_start_seconds', $('#story-song-start').value || 0);
+              if (sozAcik()) form.append('lyrics_sticker', JSON.stringify(soz));
             }
             const label = files.length > 1 ? `Fotoğraf ${index + 1}/${files.length} yükleniyor` : 'Fotoğraf yükleniyor';
             setProgress(0, label);
@@ -33775,7 +33982,7 @@ init();
   vv.addEventListener('scroll', sync);
   document.addEventListener('focusin', event => {
     const field = event.target;
-    if (!(field instanceof HTMLElement) || !field.matches('input, textarea, [contenteditable="true"]')) return;
+    if (!(field instanceof HTMLElement) || !field.matches('input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=color]), textarea, [contenteditable="true"]')) return;
     setTimeout(() => field.scrollIntoView({ block: 'center', behavior: 'smooth' }), 280);
   });
 })();
@@ -33842,7 +34049,7 @@ init();
       const btn = event.target.closest('[data-gpn]');
       if (!btn) return;
       const action = btn.dataset.gpn;
-      if (action === 'close') close();
+      if (action === 'close') { if (sozEkrani()) sozModu(false); else close(); }
       else if (action === 'lyrics') sozModu(!root.classList.contains('show-lyrics'));
       else if (action === 'play') $n('gp-play')?.click();
       else if (action === 'prev') $n('gp-prev')?.click();
@@ -33861,7 +34068,7 @@ init();
       const openSongPage = () => {
         const slug = window.currentSlug;
         if (!slug) return;
-        close();
+        close(false);
         navigate('/muzik/' + encodeURIComponent(slug));
       };
       meta.addEventListener('click', openSongPage);
@@ -33881,15 +34088,22 @@ init();
       } catch (error) { toast(error.message || 'Kaydedilemedi.', 'error'); }
     });
     const seek = $n('gpn-seek');
+    seek.addEventListener('change', () => seek.blur()); // odakta kalinca cubuk ilerlemeyi gostermiyordu
     seek.addEventListener('input', () => {
+      seek.style.setProperty('--p', seek.value + '%');
       const audio = window.currentAudio;
       if (audio?.duration) audio.currentTime = (Number(seek.value) / 100) * audio.duration;
     });
     let swipeY = null;
     document.addEventListener('keydown', event => { if (event.key === 'Escape' && root.classList.contains('open')) { if (root.classList.contains('show-lyrics')) sozModu(false); else close(); } });
-    root.querySelector('.gpn-top').addEventListener('touchstart', e => { swipeY = e.touches[0].clientY; }, { passive: true });
+    root.addEventListener('touchstart', e => {
+      const soz = e.target.closest('.soz-kaydir');
+      swipeY = e.touches.length > 1 || e.target.closest('input, .soz-turler') || (soz && soz.scrollTop > 0) ? null : e.touches[0].clientY;
+    }, { passive: true });
+    // Icerik kazayla kayarsa ustteki kapatma tusu ekrandan cikiyordu.
+    root.addEventListener('scroll', () => { if (root.scrollTop) root.scrollTop = 0; });
     root.addEventListener('touchend', e => {
-      if (swipeY !== null && e.changedTouches[0].clientY - swipeY > 90) close();
+      if (swipeY !== null && e.changedTouches[0].clientY - swipeY > 90) { if (sozEkrani()) sozModu(false); else close(); }
       swipeY = null;
     }, { passive: true });
     return root;
@@ -33961,9 +34175,14 @@ init();
     }
   }
 
+  // Genis ekranda sozler kapagin yaninda durur, ayri bir ekran degildir.
+  const sozEkrani = () => root.classList.contains('show-lyrics') && !matchMedia('(min-width: 1000px)').matches;
   function sozModu(acik) {
     root.classList.toggle('show-lyrics', acik);
     $n('gpn-soz-tus').setAttribute('aria-pressed', String(acik));
+    const kapat = root.querySelector('.gpn-top [data-gpn="close"]');
+    kapat.setAttribute('aria-label', acik ? 'Sözlerden çık' : 'Kapat');
+    kapat.firstElementChild.className = `fas fa-${acik ? 'arrow-left' : 'chevron-down'}`;
     const d = $n('gpn-lyrics').__soz;
     if (acik && d) { d.serbest = false; d.aktif = -1; }
   }
@@ -34024,19 +34243,35 @@ init();
     syncMeta();
     lastShown = { playing: null, cur: -1, dur: -1, pct: -1, metaAt: 0, lyricsAt: 0 };
     root.classList.add('open');
+    root.scrollTop = 0;
     document.body.classList.add('gpn-open');
+    // Telefonun geri tusu sayfadan cikmak yerine oynaticiyi kapatsin.
+    if (!history.state?.gpn) history.pushState({ ...(history.state || {}), gpn: 1 }, '', location.href);
     cancelAnimationFrame(raf);
     tick();
   }
 
-  function close() {
-    if (!root) return;
-    root.classList.remove('open', 'show-lyrics');
+  let gecmisiAtla = false;
+  function close(gecmis = true) {
+    if (!root || !root.classList.contains('open')) return;
+    sozModu(false);
+    root.classList.remove('open');
     document.body.classList.remove('gpn-open');
     cancelAnimationFrame(raf);
+    if (!history.state?.gpn) return;
+    if (gecmis === false) { const { gpn, ...kalan } = history.state; history.replaceState(kalan, '', location.href); }
+    else { gecmisiAtla = true; history.back(); }
+  }
+  // Geri tusu: once sozler, sonra oynatici kapanir. true donerse sayfa yeniden cizilmez.
+  function geri() {
+    if (gecmisiAtla) { gecmisiAtla = false; return true; }
+    if (!root?.classList.contains('open')) return false;
+    if (sozEkrani()) { sozModu(false); history.pushState({ ...(history.state || {}), gpn: 1 }, '', location.href); return true; }
+    close();
+    return true;
   }
 
-  window.CigCigNowPlaying = { open, close, isOpen: () => Boolean(root?.classList.contains('open')) };
+  window.CigCigNowPlaying = { open, close, geri, isOpen: () => Boolean(root?.classList.contains('open')) };
 })();
 
 // -------------------------------------------------------------------------

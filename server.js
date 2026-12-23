@@ -9394,7 +9394,7 @@ app.get('/api/story-visibility', authMiddleware, async (req, res) => {
 app.get('/api/stories', optionalAuth, async (req, res) => {
   await ensureStoryVisibilitySchema();
   const viewerId = req.user?.id || 0;
-  const { rows } = await query(`SELECT s.id,s.public_id,s.user_id,s.media_url,s.media_type,s.caption,s.song_id,s.song_start_seconds,s.media_filter,s.duration_hours,s.is_suspended,s.is_permanent,s.close_friends_only,s.created_at,s.expires_at,
+  const { rows } = await query(`SELECT s.id,s.public_id,s.user_id,s.media_url,s.media_type,s.caption,s.song_id,s.song_start_seconds,s.lyrics_sticker,song.slug AS song_slug,s.media_filter,s.duration_hours,s.is_suspended,s.is_permanent,s.close_friends_only,s.created_at,s.expires_at,
       u.username,u.avatar,u.avatar_removed,u.is_private,u.is_red_verified,u.red_verified_at,song.title AS song_title,song.artist_name AS song_artist,song.audio_url AS song_audio_url,song.cover_url AS song_cover_url,
       EXISTS(SELECT 1 FROM story_views sv WHERE sv.story_id=s.id AND sv.viewer_id=$1) AS viewed,
       EXISTS(SELECT 1 FROM story_likes sl WHERE sl.story_id=s.id AND sl.user_id=$1) AS liked,
@@ -9550,7 +9550,7 @@ app.delete('/api/admin/story-bots/:id', botYetkisi, botIsle(async (req, res) => 
 app.get('/api/stories/:id', optionalAuth, async (req, res) => {
   await ensureStoryVisibilitySchema();
   const viewerId = req.user?.id || 0;
-  const { rows } = await query(`SELECT s.id,s.public_id,s.user_id,s.media_url,s.media_type,s.caption,s.song_id,s.song_start_seconds,s.media_filter,s.duration_hours,s.is_suspended,s.is_permanent,s.close_friends_only,s.created_at,s.expires_at,
+  const { rows } = await query(`SELECT s.id,s.public_id,s.user_id,s.media_url,s.media_type,s.caption,s.song_id,s.song_start_seconds,s.lyrics_sticker,song.slug AS song_slug,s.media_filter,s.duration_hours,s.is_suspended,s.is_permanent,s.close_friends_only,s.created_at,s.expires_at,
   u.username,u.avatar,u.avatar_removed,u.is_private,u.is_red_verified,u.red_verified_at,song.title AS song_title,song.artist_name AS song_artist,song.audio_url AS song_audio_url,song.cover_url AS song_cover_url,
       EXISTS(SELECT 1 FROM story_likes sl WHERE sl.story_id=s.id AND sl.user_id=$2) AS liked,
       (SELECT COUNT(*) FROM story_likes slc WHERE slc.story_id=s.id) AS like_count,
@@ -9570,6 +9570,16 @@ app.get('/api/stories/:id', optionalAuth, async (req, res) => {
   }
   res.json(story);
 });
+
+// Hikayedeki sarki sozu etiketi. Konum ve boyut hikaye karesinin yuzdesidir.
+const SOZ_STILLERI = new Set(['klasik', 'karaoke', 'daktilo', 'vurgu', 'kutu']);
+function sozEtiketi(ham) {
+  let v = ham;
+  if (typeof v === 'string') { try { v = JSON.parse(v); } catch { return null; } }
+  if (!v || typeof v !== 'object' || !SOZ_STILLERI.has(v.stil)) return null;
+  const sayi = (n, az, cok, yedek) => Number.isFinite(Number(n)) ? Math.round(Math.min(cok, Math.max(az, Number(n))) * 10) / 10 : yedek;
+  return JSON.stringify({ stil: v.stil, renk: /^#[0-9a-f]{6}$/i.test(v.renk || '') ? v.renk : '#ffffff', x: sayi(v.x, 5, 95, 50), y: sayi(v.y, 8, 92, 50), boyut: sayi(v.boyut, 4, 13, 7) });
+}
 
 app.post('/api/stories', authMiddleware, uploadLimiter, async (req, res, next) => {
   if (await denyIfRestricted(req, res, 'story')) return;
@@ -9592,7 +9602,7 @@ app.post('/api/stories', authMiddleware, uploadLimiter, async (req, res, next) =
     const songStart = Math.max(0, parseInt(req.body.song_start_seconds, 10) || 0);
     const durationHours = [5, 10, 24].includes(Number(req.body.duration_hours)) ? Number(req.body.duration_hours) : 24;
     const closeFriendsOnly = parseFormBoolean(req.body.close_friends_only, false) ? 1 : 0;
-    const { rows } = await query(`INSERT INTO stories (user_id,public_id,media_url,media_type,caption,song_id,song_start_seconds,media_filter,duration_hours,close_friends_only,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::integer,$10,NOW() + ($9::integer * INTERVAL '1 hour')) RETURNING *`, [req.user.id, randomStoryPublicId(), mediaUrl, mediaType, (req.body.caption || '').trim(), songId, songStart, normalizeMediaFilter(req.body.media_filter), durationHours, closeFriendsOnly]);
+    const { rows } = await query(`INSERT INTO stories (user_id,public_id,media_url,media_type,caption,song_id,song_start_seconds,media_filter,duration_hours,close_friends_only,expires_at,lyrics_sticker) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::integer,$10,NOW() + ($9::integer * INTERVAL '1 hour'),$11::jsonb) RETURNING *`, [req.user.id, randomStoryPublicId(), mediaUrl, mediaType, (req.body.caption || '').trim(), songId, songStart, normalizeMediaFilter(req.body.media_filter), durationHours, closeFriendsOnly, songId ? sozEtiketi(req.body.lyrics_sticker) : null]);
     res.json(rows[0]);
     const notifyNewStory = closeFriendsOnly ? notifyCloseFriendsOfContent : notifyFollowersOfContent;
     notifyNewStory(req.user, 'new_story', 'Yeni hikaye', `@${req.user.username} yeni bir hikaye paylaştı.`, '/hikaye/' + rows[0].public_id).catch(error => {
@@ -9629,7 +9639,7 @@ app.post('/api/stories/from-url', authMiddleware, uploadLimiter, async (req, res
   const durationHours = [5, 10, 24].includes(Number(duration_hours)) ? Number(duration_hours) : 24;
   try {
     const closeFriendsOnly = parseFormBoolean(close_friends_only, false) ? 1 : 0;
-    const { rows } = await query(`INSERT INTO stories (user_id,public_id,media_url,media_type,caption,song_id,song_start_seconds,media_filter,duration_hours,close_friends_only,expires_at) VALUES ($1,$2,$3,'video',$4,$5,$6,$7,$8::integer,$9,NOW() + ($8::integer * INTERVAL '1 hour')) RETURNING *`, [req.user.id, randomStoryPublicId(), media_url, String(caption || '').trim(), songId, songStart, normalizeMediaFilter(media_filter), durationHours, closeFriendsOnly]);
+    const { rows } = await query(`INSERT INTO stories (user_id,public_id,media_url,media_type,caption,song_id,song_start_seconds,media_filter,duration_hours,close_friends_only,expires_at,lyrics_sticker) VALUES ($1,$2,$3,'video',$4,$5,$6,$7,$8::integer,$9,NOW() + ($8::integer * INTERVAL '1 hour'),$10::jsonb) RETURNING *`, [req.user.id, randomStoryPublicId(), media_url, String(caption || '').trim(), songId, songStart, normalizeMediaFilter(media_filter), durationHours, closeFriendsOnly, songId ? sozEtiketi(req.body.lyrics_sticker) : null]);
     res.json(rows[0]);
     const notifyNewStory = closeFriendsOnly ? notifyCloseFriendsOfContent : notifyFollowersOfContent;
     notifyNewStory(req.user, 'new_story', 'Yeni hikaye', `@${req.user.username} yeni bir hikaye paylaştı.`, '/hikaye/' + rows[0].public_id).catch(error => {
@@ -9663,7 +9673,8 @@ app.put('/api/stories/:id', authMiddleware, async (req, res) => {
   const songId = req.body.song_id === '' || req.body.song_id === null ? null : (req.body.song_id ?? rows[0].song_id);
   const songStart = Math.max(0, parseInt(req.body.song_start_seconds ?? rows[0].song_start_seconds, 10) || 0);
   const durationHours = [5, 10, 24].includes(Number(req.body.duration_hours)) ? Number(req.body.duration_hours) : rows[0].duration_hours;
-  const { rows: updated } = await query('UPDATE stories SET caption=$1,song_id=$2,song_start_seconds=$3,media_filter=$4,duration_hours=$5,expires_at=created_at + ($5 * INTERVAL \'1 hour\') WHERE id=$6 RETURNING *', [caption, songId, songStart, normalizeMediaFilter(req.body.media_filter ?? rows[0].media_filter), durationHours, rows[0].id]);
+  const { rows: updated } = await query('UPDATE stories SET caption=$1,song_id=$2,song_start_seconds=$3,media_filter=$4,duration_hours=$5::integer,expires_at=created_at + ($5::integer * INTERVAL \'1 hour\'),lyrics_sticker=$7::jsonb WHERE id=$6 RETURNING *', [caption, songId, songStart, normalizeMediaFilter(req.body.media_filter ?? rows[0].media_filter), durationHours, rows[0].id,
+    songId ? sozEtiketi(req.body.lyrics_sticker === undefined ? rows[0].lyrics_sticker : req.body.lyrics_sticker) : null]);
   res.json(updated[0]);
 });
 
@@ -9729,7 +9740,7 @@ app.put('/api/admin/stories/:id', adminMiddleware, async (req, res) => {
   const durationHours = Number.isInteger(requestedDuration) && requestedDuration >= 1 && requestedDuration <= 720 ? requestedDuration : old.duration_hours;
   const suspended = req.body.is_suspended === undefined ? old.is_suspended : (req.body.is_suspended ? 1 : 0);
   const permanent = req.body.is_permanent === undefined ? Number(old.is_permanent) || 0 : (parseFormBoolean(req.body.is_permanent) ? 1 : 0);
-  const { rows: updated } = await query('UPDATE stories SET caption=$1,duration_hours=$2,is_suspended=$3,is_permanent=$4,expires_at=created_at + ($2 * INTERVAL \'1 hour\') WHERE id=$5 RETURNING *', [caption, durationHours, suspended, permanent, old.id]);
+  const { rows: updated } = await query('UPDATE stories SET caption=$1,duration_hours=$2::integer,is_suspended=$3,is_permanent=$4,expires_at=created_at + ($2::integer * INTERVAL \'1 hour\') WHERE id=$5 RETURNING *', [caption, durationHours, suspended, permanent, old.id]);
   res.json(updated[0]);
 });
 
@@ -18157,7 +18168,7 @@ app.get('/api/dm-notes', authMiddleware, async (req, res) => {
     SELECT n.user_id,n.content,n.background_color,n.song_id,n.song_start_seconds,n.created_at,n.expires_at,
            u.username,u.nickname,u.avatar,u.avatar_removed,s.title AS song_title,
            s.artist_name AS song_artist,s.audio_url,s.remastered_audio_url,s.cover_url,
-           s.youtube_id,s.source,
+           s.youtube_id,s.source,s.slug AS song_slug,
            nv.viewed_at,
            (SELECT COUNT(*)::int FROM dm_note_likes nl WHERE nl.note_user_id=n.user_id) AS like_count,
            CASE WHEN n.user_id=$1 THEN (

@@ -2191,6 +2191,8 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    // Hikayedeki sarki sozu etiketi: { stil, renk, x, y, boyut }
+    'ALTER TABLE stories ADD COLUMN IF NOT EXISTS lyrics_sticker JSONB',
     // Hikaye botlari: yoneticinin olusturdugu, uyeligi ve profili olmayan hikaye hesaplari.
     `CREATE TABLE IF NOT EXISTS story_bots (
       id BIGSERIAL PRIMARY KEY,

@@ -128,6 +128,7 @@
         ${story.song_title ? `<div class="igs-song"><i class="fas fa-music"></i><span>${esc(story.song_title)}${story.song_artist ? ` · ${esc(story.song_artist)}` : ''}</span></div>` : ''}
       </header>
       ${story.caption ? `<p class="igs-caption">${esc(story.caption)}</p>` : ''}
+      ${story.lyrics_sticker && story.song_slug && window.SozSahnesi ? `<div class="soz-katman"><div class="soz-etiket" style="${esc(SozSahnesi.etiketStili(story.lyrics_sticker))}"></div></div>` : ''}
       <div class="igs-hearts"></div>
       <footer class="igs-foot">
         ${isOwner
@@ -186,6 +187,7 @@
         state.duration = story.song_audio_url ? 15000 : IMAGE_MS;
       }
       startSong(story);
+      sozleriBasla(story, card);
       state.startedAt = performance.now();
       loop();
     };
@@ -222,6 +224,21 @@
     if (g('limitMediaAudioClip')) limitMediaAudioClip(audio, Number(story.song_start_seconds) || 0, () => {});
     else audio.currentTime = Number(story.song_start_seconds) || 0;
     audio.play().catch(() => {});
+  }
+
+  function sozleriBasla(story, card) {
+    const el = card.querySelector('.soz-etiket');
+    if (!el) return;
+    const bas = Number(story.song_start_seconds) || 0;
+    SozSahnesi.yukle(story.song_slug).then(liste => {
+      if (!liste.length || !state || state.card !== card) return;
+      SozSahnesi.kur(el, { liste, stil: story.lyrics_sticker.stil, zaman: () => {
+        if (!state || state.card !== card) return bas;
+        // Tarayici sesi engellediyse sozler hikayenin kendi saatiyle akar.
+        if (state.audio && !state.audio.paused && state.audio.currentTime > 0) return state.audio.currentTime;
+        return bas + (state.elapsedBefore + (state.startedAt ? performance.now() - state.startedAt : 0)) / 1000;
+      } });
+    }).catch(() => {});
   }
 
   function progressFraction() {
