@@ -1698,32 +1698,155 @@ function getTimedLyrics(song) {
   );
 }
 
-function lyricsLinesHTML(lyrics, segments) {
-  if (segments.length) {
-    return segments.map((segment, index) =>
-      `<div class="song-lyric-line" data-index="${index}" data-start="${Number(segment.start)}" data-end="${Number(segment.end)}">${escHtml(segment.text)}</div>`
-    ).join('');
-  }
-  return escHtml(lyrics || '');
-}
+/* ======================================================================
+ * SARKI SOZLERI — calan sarkiyla satir satir ilerler
+ * Tek kaynak: /songs/:slug/sozler → { otomatik, elle }. Ayni cizici sarki
+ * sayfasinda, alt cubuktaki panelde ve tam ekran oynaticida kullanilir.
+ * ====================================================================== */
+const SarkiSozleri = (() => {
+  const bellek = new Map(), kaplar = new Set();
+  let saat = null;
 
-function updateLyricsHighlight(root, time) {
-  if (!root) return;
-  const lines = root.querySelectorAll('.song-lyric-line');
-  let activeIndex = -1;
-  lines.forEach((line, index) => {
-    const active = time >= Number(line.dataset.start) && time < Number(line.dataset.end);
-    line.classList.toggle('active', active);
-    if (active) activeIndex = index;
-  });
-  if (activeIndex >= 0 && root.dataset.activeIndex !== String(activeIndex)) {
-    root.dataset.activeIndex = String(activeIndex);
-    const bounds = root.getBoundingClientRect();
-    if (bounds.top < window.innerHeight && bounds.bottom > 0) {
-      lines[activeIndex].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    }
+  async function al(slug, sure = 0) {
+    const eski = bellek.get(slug);
+    if (eski && (eski.tamam || !sure || eski.sure)) return eski.istek;
+    const kayit = { sure: Number(sure) || 0, tamam: false };
+    kayit.istek = (async () => {
+      for (let i = 0; i < 6; i++) {
+        const v = await api(`/songs/${encodeURIComponent(slug)}/sozler${kayit.sure ? `?sure=${Math.round(kayit.sure)}` : ''}`);
+        if (!v.bekliyor) { kayit.tamam = Boolean(kayit.sure) || v.otomatik?.zaman === 'kesin'; return v; }
+        await new Promise(r => setTimeout(r, 3500));
+      }
+      throw new Error('Söz servisi yanıt vermedi.');
+    })().catch(error => { if (bellek.get(slug) === kayit) bellek.delete(slug); throw error; });
+    bellek.set(slug, kayit);
+    if (bellek.size > 80) bellek.delete(bellek.keys().next().value);
+    return kayit.istek;
   }
-}
+  const varMi = v => Boolean(v && [v.otomatik, v.elle].some(x => x && (x.zamanli?.length || x.metin)));
+  const parcalar = x => getTimedLyrics({ lyrics_timed: x?.zamanli || [] }).map(p => ({ start: Number(p.start), end: Number(p.end), text: String(p.text) }));
+  // Calarken gosterilecek olan: once zamanli otomatik, sonra zamanli elle, sonra duz metin.
+  const varsayilan = v => (v?.otomatik?.zamanli?.length ? 'otomatik' : v?.elle?.zamanli?.length ? 'elle' : v?.elle?.metin ? 'elle' : 'otomatik');
+
+  // Giris ve ara muzikler: 6 saniyeden uzun sessizlik uc nokta olarak doldurulur.
+  function akis(liste) {
+    const cikti = []; let son = 0;
+    liste.forEach(p => {
+      if (p.start - son >= 6) cikti.push({ start: son, end: p.start, ara: true });
+      cikti.push(p); son = Math.max(son, p.end);
+    });
+    return cikti;
+  }
+  const govdeHTML = kaynak => {
+    const liste = akis(parcalar(kaynak));
+    if (liste.length) return `<div class="soz-akis" role="list">${liste.map((p, i) => p.ara
+      ? `<button type="button" class="soz-satir soz-ara" data-i="${i}" data-s="${p.start}" data-e="${p.end}" aria-label="Ara müzik"><i></i><i></i><i></i></button>`
+      : `<button type="button" class="soz-satir" role="listitem" data-i="${i}" data-s="${p.start}" data-e="${p.end}">${escHtml(p.text)}</button>`).join('')}</div>`;
+    return `<div class="soz-duz">${escHtml(kaynak?.metin || '')}</div><p class="soz-not">Bu sözlerin zamanlaması yok, şarkıyla birlikte ilerlemez.</p>`;
+  };
+  const kaynakNotu = (tur, k) => tur === 'elle' ? 'Yükleyen tarafından eklendi' : k?.kaynak === 'ses' ? 'Sözler sesten otomatik çıkarıldı' : 'Sözler LRCLIB’den otomatik alındı';
+
+  /* kap: icine cizilecek oge. ses(): su an bu sarkiyi calan ses ya da null. */
+  function kur(kap, { ses, tur = null, sekme = true } = {}) {
+    birak(kap);
+    kap.classList.add('soz-kap');
+    const d = { kap, ses, tur, sekme, veri: null, aktif: -1, serbest: false };
+    kap.__soz = d;
+    const kaydirdi = () => { if (!d.satirlar?.length || d.serbest) return; d.serbest = true; if (d.don) d.don.hidden = !d.ses?.(); };
+    ['wheel', 'touchmove'].forEach(o => kap.addEventListener(o, kaydirdi, { passive: true }));
+    kap.addEventListener('click', event => {
+      const sec = event.target.closest('[data-soz-tur]');
+      if (sec) { d.tur = sec.dataset.sozTur; return goster(kap, d.veri); }
+      if (event.target.closest('.soz-don')) { d.serbest = false; d.don.hidden = true; d.aktif = -1; return adim(d, true); }
+      const satir = event.target.closest('.soz-satir');
+      const a = satir && d.ses?.();
+      if (!a) return;
+      try { a.currentTime = Number(satir.dataset.s) + 0.02; } catch { /* henuz yuklenmedi */ }
+      d.serbest = false; if (d.don) d.don.hidden = true;
+      if (a.paused) a.play?.()?.catch?.(() => {});
+      setTimeout(() => adim(d, true), 60);
+    });
+    kaplar.add(d);
+    if (!saat) saat = setInterval(() => { kaplar.forEach(x => { if (!x.kap.isConnected) kaplar.delete(x); else adim(x); }); if (!kaplar.size) { clearInterval(saat); saat = null; } }, 100);
+    return d;
+  }
+  function birak(kap) { if (kap?.__soz) { kaplar.delete(kap.__soz); kap.__soz = null; } }
+
+  function goster(kap, veri) {
+    const d = kap.__soz; if (!d) return;
+    d.veri = veri; d.aktif = -1; d.serbest = false;
+    const turler = ['otomatik', 'elle'].filter(t => veri?.[t] && (veri[t].zamanli?.length || veri[t].metin));
+    const tur = turler.includes(d.tur) ? d.tur : turler.includes(varsayilan(veri)) ? varsayilan(veri) : turler[0];
+    if (!tur) { kap.innerHTML = '<p class="soz-bos">Bu şarkının sözleri bulunamadı.</p>'; d.satirlar = []; return; }
+    kap.innerHTML = `${d.sekme && turler.length > 1 ? `<div class="soz-turler" role="group" aria-label="Söz kaynağı">${[['otomatik', 'Otomatik'], ['elle', 'Elle eklenen']].map(([t, ad]) => `<button type="button" data-soz-tur="${t}" aria-pressed="${t === tur}">${ad}</button>`).join('')}</div>` : ''}
+      <div class="soz-kaydir" tabindex="0" aria-label="Şarkı sözleri">${govdeHTML(veri[tur])}<p class="soz-kaynak">${kaynakNotu(tur, veri[tur])}</p></div>
+      <button type="button" class="soz-don" hidden><i class="fas fa-arrows-to-dot" aria-hidden="true"></i> Şarkıya dön</button>`;
+    d.kaydir = kap.querySelector('.soz-kaydir'); d.don = kap.querySelector('.soz-don');
+    d.satirlar = [...kap.querySelectorAll('.soz-satir')];
+    d.zaman = d.satirlar.map(s => [Number(s.dataset.s), Number(s.dataset.e)]);
+    adim(d, true);
+  }
+
+  // Ikili arama: basi t'den onceki son satir.
+  function bul(zaman, t) {
+    let a = 0, b = zaman.length - 1, c = -1;
+    while (a <= b) { const o = (a + b) >> 1; if (zaman[o][0] <= t) { c = o; a = o + 1; } else b = o - 1; }
+    return c;
+  }
+  function adim(d, zorla = false) {
+    if (!d.satirlar?.length || (!zorla && !d.kap.offsetParent && getComputedStyle(d.kap).position !== 'fixed')) return;
+    const a = d.ses?.();
+    d.kap.classList.toggle('is-bagli', Boolean(a));
+    if (!a) { if (d.aktif !== -1) { d.satirlar.forEach(s => s.classList.remove('is-simdi', 'is-gecti')); d.aktif = -1; } return; }
+    const t = (Number(a.currentTime) || 0) + 0.18, i = bul(d.zaman, t); // satir, sesten bir goz kirpimi once yanar
+    const satir = d.satirlar[i];
+    if (satir?.classList.contains('soz-ara')) satir.style.setProperty('--dolu', Math.min(1, Math.max(0, (t - d.zaman[i][0]) / (d.zaman[i][1] - d.zaman[i][0]))).toFixed(3));
+    if (i === d.aktif && !zorla) return;
+    d.aktif = i;
+    d.satirlar.forEach((s, n) => { s.classList.toggle('is-gecti', n < i); s.classList.toggle('is-simdi', n === i); });
+    if (d.serbest) return;
+    const hedef = satir || d.satirlar[0], y = hedef.offsetTop - d.kaydir.clientHeight * 0.36;
+    // Yalnizca kendi kutusunu kaydirir; sayfa yerinden oynamaz.
+    d.kaydir.scrollTo({ top: i < 0 ? 0 : Math.max(0, y), behavior: zorla || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+
+  // Tam ekrandaki kucuk kart: su anki satir ve sonrakiler.
+  function pencere(veri, t, adet = 3) {
+    const tur = varsayilan(veri), liste = veri.__akis?.tur === tur ? veri.__akis.liste : (veri.__akis = { tur, liste: akis(parcalar(veri[tur])) }).liste;
+    if (!liste.length) return null;
+    const i = bul(liste.map(p => [p.start]), t + 0.18), bas = Math.max(0, i);
+    return { i, satirlar: liste.slice(bas, bas + adet).map((p, n) => ({ metin: p.ara ? '♪' : p.text, simdi: bas + n === i })) };
+  }
+
+  /* Kapaktan zemin rengi. Kapak baska siteden okunamiyorsa sarki adindan sabit bir ton secilir. */
+  const RENKLER = ['#7d4b32', '#2f5d62', '#5a4a78', '#8a3d4c', '#3f5b3a', '#365a86', '#7a5c1e', '#6b3f63'];
+  const renkBellek = new Map();
+  function renk(anahtar, kapak) {
+    if (renkBellek.has(anahtar)) return Promise.resolve(renkBellek.get(anahtar));
+    let h = 0; for (const c of String(anahtar)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    const yedek = RENKLER[h % RENKLER.length];
+    return new Promise(tamam => {
+      const bitir = r => { renkBellek.set(anahtar, r); tamam(r); };
+      if (!kapak || /ytimg\.com/.test(kapak)) return bitir(yedek);
+      const g = new Image(); g.crossOrigin = 'anonymous';
+      g.onerror = () => bitir(yedek);
+      g.onload = () => {
+        try {
+          const c = document.createElement('canvas'); c.width = c.height = 24;
+          const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(g, 0, 0, 24, 24);
+          const v = x.getImageData(0, 0, 24, 24).data; let R = 0, G = 0, B = 0, W = 0;
+          for (let i = 0; i < v.length; i += 4) { const en = Math.max(v[i], v[i + 1], v[i + 2]), az = Math.min(v[i], v[i + 1], v[i + 2]), w = 0.05 + ((en - az) / 255) ** 1.2; R += v[i] * w; G += v[i + 1] * w; B += v[i + 2] * w; W += w; }
+          R /= W; G /= W; B /= W;
+          // Beyaz yazi her kapakta okunsun: parlakligi sabit bir ust sinira cek.
+          const isik = (0.2126 * R + 0.7152 * G + 0.0722 * B) || 1, k = Math.min(1.6, 82 / isik);
+          bitir(`rgb(${[R, G, B].map(n => Math.round(Math.min(190, n * k))).join(',')})`);
+        } catch { bitir(yedek); }
+      };
+      g.src = kapak;
+    });
+  }
+  return { al, kur, birak, goster, varMi, varsayilan, pencere, renk, govdeHTML, kaynakNotu };
+})();
 
 function apiFormWithTimeout(path, formData, timeout = 120000, onProgress = null) {
   return new Promise((resolve, reject) => {
@@ -1925,7 +2048,7 @@ function redVerificationIconHTML(enabled, verifiedAt) {
     ? ` data-red-verified-at="${escHtml(verifiedAt)}" role="button" tabindex="0" aria-label="Doğrulanmış hesap veriliş tarihi"`
     : '';
   $('#home-sections')?.removeAttribute('aria-busy');
-  return `<span class="red-verification-tick"${dateAttributes} title="Doğrulanmış hesap"><img class="red-verification-tick-image" src="/gobolog.png" alt="" aria-hidden="true" /></span>`;
+  return `<span class="red-verification-tick"${dateAttributes} title="Doğrulanmış hesap"><img class="red-verification-tick-image cg-fixed-img" src="/kirmizi-tik.png" alt="" aria-hidden="true" /></span>`;
 }
 
 function profileRedVerificationIconHTML(badges) {
@@ -1991,7 +2114,7 @@ document.addEventListener('click', event => {
   const date = new Date(badge.dataset.redVerifiedAt);
   const formatted = Number.isNaN(date.getTime()) ? badge.dataset.redVerifiedAt : date.toLocaleString('tr-TR');
   showModal('Hesap doğrulandı', `<div class="red-verification-dialog">
-    <span class="red-verification-dialog-badge"><img src="/gobolog.png" alt="" /></span>
+    <span class="red-verification-dialog-badge"><img src="/kirmizi-tik.png" alt="" /></span>
     <span class="red-verification-dialog-status"><i class="fas fa-circle-check" aria-hidden="true"></i> DOĞRULANMIŞ HESAP</span>
     <h4>Kırmızı Tik</h4>
     <p>Bu hesabın CigCig tarafından doğrulandığını gösterir.</p>
@@ -2559,6 +2682,7 @@ function kaydirmaGeriYukle(y) {
 ['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach(olay => window.addEventListener(olay, () => { if (kaydirmaGeriYukleme) kaydirmaIptal(); }, { passive: true, capture: true }));
 
 function navigate(path, push = true) {
+  if (push && !path.startsWith(location.pathname)) window.__oncekiYol = location.pathname + location.search;
   closeMobileMenu();
   closeMobileCreateMenu();
   $('#new-dropdown')?.classList.add('hidden');
@@ -10911,17 +11035,21 @@ async function renderGroupDetail(app, slug) {
       </aside>
       <section class="dg-center">
         <header class="dg-center-head">
+          <a class="dg-ikon dg-geri-tus" id="dg-geri-tus" href="/gruplar" data-link aria-label="Geri dön"><i class="fas fa-arrow-left"></i></a>
           <button type="button" class="dg-ikon dg-cekmece" id="dg-kanallar-ac" aria-label="Kanalları aç"><i class="fas fa-bars"></i><b class="dg-nokta" id="dg-baska-okunmamis" hidden></b></button>
           <h1 class="dg-center-title" id="dg-kanal-baslik"></h1>
           ${isMember || isOwner ? `<button type="button" class="dg-ikon dg-ara" id="group-call-btn" data-group-slug="${escHtml(group.slug)}" data-group-id="${escHtml(String(group.id))}" aria-label="Sesli sohbet" title="Sesli sohbet"><i class="fas fa-phone"></i></button>` : ''}
+          <button type="button" class="dg-ikon" id="dg-arama" aria-label="Kanalda ara" title="Kanalda ara"><i class="fas fa-magnifying-glass"></i></button>
           <button type="button" class="dg-ikon" id="dg-sabitler" aria-label="Sabitlenen mesajlar" title="Sabitlenen mesajlar"><i class="fas fa-thumbtack"></i></button>
           ${approvalPending ? '' : '<button type="button" class="dg-ikon" id="dg-uyeler-ac" aria-label="Üyeler" title="Üyeler"><i class="fas fa-user-group"></i></button>'}
         </header>
         <div class="chat-container dg-chat">
           <div id="load-more-msgs-wrap" hidden><button class="btn btn-outline btn-sm" id="load-more-msgs"><i class="fas fa-history"></i> Önceki Mesajlar</button></div>
           <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
+          <div class="dg-alt-bilgi"><button type="button" class="dg-asagi" id="dg-asagi" aria-label="En yeni mesaja in" hidden><i class="fas fa-chevron-down"></i><b hidden></b></button>
+            <div class="dg-yaziyor" id="dg-yaziyor" aria-live="polite" hidden><span class="dm-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span></span></div></div>
           ${canSend ? `<div class="group-reply-bar dm-reply-bar" id="group-reply-bar">
-            <div class="dg-yanit-yazi"><i class="fas fa-reply"></i><span id="group-reply-text"></span></div>
+            <button type="button" class="dg-yanit-yazi" id="group-reply-git"><i class="fas fa-reply" aria-hidden="true"></i><span id="group-reply-text"></span></button>
             <button type="button" id="group-reply-cancel" aria-label="Yanıtı iptal et"><i class="fas fa-xmark"></i></button>
           </div><div class="dm-input-bar group-message-input-bar">
               <div class="dm-attach-slot">
@@ -10962,10 +11090,13 @@ async function renderGroupDetail(app, slug) {
   const karsilamaHTML = () => aktifKanal ? `<div class="dg-karsilama"><span><i class="${escHtml(aktifKanal.icon)}"></i></span>
     <h2>${escHtml(aktifKanal.name)}</h2><p>${escHtml(aktifKanal.description || 'Kanalın başlangıcı. İlk mesajlar burada.')}</p></div>`
     : '<div class="dg-karsilama"><span><i class="fas fa-hourglass-half"></i></span><h2>Onay bekleniyor</h2><p>Yöneticiler isteğini onayladığında kanallar burada açılacak.</p></div>';
+  let yeniSayisi = Number(aktifKanal?.unread) || 0;
   const listeyiCiz = () => {
     const liste = $('#chat-messages');
     if (!liste) return;
-    liste.innerHTML = (messages.length >= 60 ? '' : karsilamaHTML()) + messages.map(satirHTML).join('');
+    const yeniler = yeniSayisi > 0 ? messages.filter(m => String(m.user_id) !== String(currentUser?.id)).slice(-yeniSayisi) : [];
+    const ilkYeni = yeniler[0]?.id;
+    liste.innerHTML = (messages.length >= 60 ? '' : karsilamaHTML()) + messages.map(m => (m.id === ilkYeni ? '<div class="dg-yeni"><span>Yeni mesajlar</span></div>' : '') + satirHTML(m)).join('');
     $('#load-more-msgs-wrap').hidden = messages.length < 60;
     enhanceLinkPreviews(liste);
   };
@@ -11020,6 +11151,7 @@ async function renderGroupDetail(app, slug) {
     } catch (error) { console.error('[grup] düzen tazelenemedi:', error.message); }
   };
   let kanalAc = async () => {};
+  const taslaklar = new Map(), yazanlar = new Map();
   listeyiCiz();
   okunduYaz();
   kanallariCiz();
@@ -11048,10 +11180,12 @@ async function renderGroupDetail(app, slug) {
     const replyText = $('#group-reply-text');
     if (replyBar) replyBar.classList.add('visible');
     const attachmentLabel = message.image_url || message.shared_gif_url ? 'Medya' : message.shared_song_id ? 'Müzik' : 'Mesaj';
-    if (replyText) replyText.textContent = `${uyeAdi(message)}: ${(message.content || attachmentLabel).slice(0, 100)}`;
+    const kim = members.find(uye => String(uye.user_id) === String(message.user_id)) || message;
+    if (replyText) replyText.innerHTML = `<b>${String(message.user_id) === String(currentUser?.id) ? 'Kendine yanıt' : escHtml(uyeAdi(kim))}</b><small>${escHtml(message.voice_url ? 'Sesli mesaj' : (message.content || attachmentLabel).slice(0, 140))}</small>`;
     $('#chat-input')?.focus();
   };
   $('#group-reply-cancel')?.addEventListener('click', clearGroupReply);
+  $('#group-reply-git')?.addEventListener('click', () => mesajaGit(groupReplyToId));
   chatEl.scrollTop = chatEl.scrollHeight;
   const chatSignature = list => list.map(message => [message.id, message.content || '', message.image_url || '', JSON.stringify(message.image_urls || []), message.shared_gif_url || '', message.shared_song_id || '', message.edited_at || '', JSON.stringify(message.reactions || []), message.deleted_for_me ? 1 : 0].join(':')).join('|');
   const messageIdToRow = id => chatEl?.querySelector(`.dm-msg-wrap[data-message-id="${CSS.escape(String(id))}"]`);
@@ -11095,13 +11229,20 @@ async function renderGroupDetail(app, slug) {
     chatEl?.querySelectorAll('.dm-msg-cb-wrap').forEach(wrap => { wrap.style.display = 'flex'; });
     updateSelectionToolbar();
   };
-  installMessageSelectionGestures(chatEl, '.dm-msg-wrap', selectGroupMessage, '.dm-photo-cell, .dm-message-image, .group-message-image-open');
+  // Telefonda basili tutunca mesaj secenekleri acilir; secim suruyorsa mesaj secime eklenir.
+  const parmakla = () => window.matchMedia('(hover: none)').matches;
+  installMessageSelectionGestures(chatEl, '.dm-msg-wrap[data-message-id]', id => {
+    if (groupChatSelectionMode || !parmakla()) return selectGroupMessage(id);
+    navigator.vibrate?.(12);
+    mesajMenusu(id, messageIdToRow(id));
+  }, '.dm-photo-cell, .dm-message-image, .group-message-image-open');
   chatEl.addEventListener('contextmenu', event => {
     if (!(event.target instanceof Element)) return;
     const row = event.target.closest('.dm-msg-wrap');
     const menuButton = row?.querySelector('.msg-menu-trigger');
     if (!row || !menuButton) return;
     event.preventDefault();
+    if (parmakla()) return; // basili tutma zaten menuyu aciyor
     menuButton.click();
   });
   installMessageReplySwipeGesture(chatEl, row => {
@@ -11273,27 +11414,97 @@ async function renderGroupDetail(app, slug) {
   const mesajEkle = message => {
     if (messages.some(item => String(item.id) === String(message.id))) return;
     const wasBottom = alttaMi();
+    const benim = String(message.user_id) === String(currentUser?.id);
+    if (benim) [...chatEl.querySelectorAll('.dg-gecici:not(.is-hata)')].find(s => s.dataset.content === (message.content || ''))?.remove();
+    yazanlar.delete(String(message.user_id)); yazanlariCiz();
     chatEl.insertAdjacentHTML('beforeend', satirHTML(message));
-    animateMessageEntry(chatEl.lastElementChild);
+    if (!benim) animateMessageEntry(chatEl.lastElementChild);
     enhanceLinkPreviews(chatEl.lastElementChild);
     messages.push(message);
     lastChatSignature = chatSignature(messages);
     lastId = Math.max(lastId, Number(message.id));
-    if (wasBottom || String(message.user_id) === String(currentUser?.id)) chatEl.scrollTop = chatEl.scrollHeight;
+    if (wasBottom || benim) chatEl.scrollTop = chatEl.scrollHeight;
+    else { gorulmeyen += 1; asagiCiz(); }
   };
+  let gorulmeyen = 0;
+  const asagiCiz = () => {
+    const dugme = $('#dg-asagi'), uzak = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight > 320;
+    if (!uzak) gorulmeyen = 0;
+    dugme.hidden = !uzak;
+    const rozet = dugme.querySelector('b');
+    rozet.hidden = !gorulmeyen; rozet.textContent = gorulmeyen > 99 ? '99+' : gorulmeyen;
+  };
+  $('#dg-asagi').addEventListener('click', () => chatEl.scrollTo({ top: chatEl.scrollHeight, behavior: 'smooth' }));
+
+  // Kim yaziyor: 6 saniye haber gelmezse kendiliginden duser.
+  const yazanlariCiz = () => {
+    const kutu = $('#dg-yaziyor');
+    if (!kutu) return;
+    const adlar = [...yazanlar.keys()].map(id => members.find(uye => String(uye.user_id) === id)).filter(Boolean).map(uyeAdi);
+    kutu.hidden = !adlar.length;
+    kutu.lastElementChild.textContent = adlar.length > 2 ? `${adlar.length} kişi yazıyor` : adlar.length ? `${adlar.join(' ve ')} yazıyor` : '';
+  };
+  const yaziyorOlayi = olay => {
+    const id = String(olay.userId);
+    clearTimeout(yazanlar.get(id));
+    if (olay.active) yazanlar.set(id, setTimeout(() => { yazanlar.delete(id); yazanlariCiz(); }, 6000));
+    else yazanlar.delete(id);
+    yazanlariCiz();
+  };
+
+  // Yanitlanan / aranan mesaja gider; yuklu degilse eski sayfalari getirir.
+  const mesajaGit = async id => {
+    if (!id) return;
+    for (let i = 0; i < 25 && !messageIdToRow(id); i++) {
+      if (!messages.length || Number(messages[0].id) < Number(id)) break;
+      const kanal = aktifKanal;
+      const older = await api(mesajYolu('&before_id=' + messages[0].id)).catch(() => []);
+      if (kanal !== aktifKanal || !older.length) break;
+      messages = [...older, ...messages];
+      chatEl.insertAdjacentHTML('afterbegin', (older.length < 60 ? karsilamaHTML() : '') + older.map(satirHTML).join(''));
+      $('#load-more-msgs-wrap').hidden = older.length < 60;
+    }
+    const satir = messageIdToRow(id);
+    if (!satir) return toast('Bu mesaj artık yok.');
+    satir.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    satir.classList.remove('dg-vurgu'); void satir.offsetWidth;
+    satir.classList.add('dg-vurgu');
+    setTimeout(() => satir.classList.remove('dg-vurgu'), 1800);
+  };
+  const tepkiGonder = async (id, emoji) => {
+    try {
+      const sonuc = await api(`/group/${slugYolu}/messages/${encodeURIComponent(id)}/reactions`, { method: 'POST', body: JSON.stringify({ emoji }) });
+      const satir = messageIdToRow(id), altta = alttaMi();
+      if (satir) updateDmMessageReactions(satir, sonuc.reactions);
+      if (altta) chatEl.scrollTop = chatEl.scrollHeight;
+    } catch (error) { toast(error.message || 'Tepki eklenemedi.', 'error'); }
+  };
+  // Mesaja cift dokun: kalp.
+  let sonDokunus = { an: 0, satir: null };
+  chatEl.addEventListener('pointerup', event => {
+    if (event.pointerType !== 'touch' || groupChatSelectionMode || event.target.closest('a, button, img, input, .cg-voice')) return;
+    const satir = event.target.closest('.dm-msg-wrap[data-message-id]'), an = Date.now();
+    if (satir && satir === sonDokunus.satir && an - sonDokunus.an < 320) { sonDokunus = { an: 0, satir: null }; tepkiGonder(satir.dataset.messageId, '❤️'); }
+    else sonDokunus = { an, satir };
+  });
+
 
   kanalAc = async id => {
     const hedef = kanalBul(id);
     if (!hedef) { aktifKanal = null; messages = []; listeyiCiz(); kanallariCiz(); return; }
     cekmece('');
     if (hedef === aktifKanal && chatEl.dataset.kanal === String(hedef.id)) return;
+    const oncekiKanal = aktifKanal;
     aktifKanal = hedef;
     chatEl.dataset.kanal = String(hedef.id);
     try { localStorage.setItem(kanalAnahtari, String(hedef.id)); } catch { /* depolama kapali */ }
     history.replaceState(history.state, '', `${location.pathname}?kanal=${hedef.id}`);
+    if ($('#chat-input')) { if (oncekiKanal) taslaklar.set(String(oncekiKanal.id), $('#chat-input').value); $('#chat-input').value = taslaklar.get(String(hedef.id)) || ''; $('#chat-input').dispatchEvent(new Event('input')); }
     clearGroupReply();
     clearChatSelection();
+    yazanlar.clear(); yazanlariCiz();
     messages = [];
+    yeniSayisi = Number(hedef.unread) || 0;
     hedef.unread = 0;
     kanallariCiz();
     chatEl.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
@@ -11305,7 +11516,9 @@ async function renderGroupDetail(app, slug) {
       lastId = messages.length ? Number(messages[messages.length - 1].id) : 0;
       lastChatSignature = chatSignature(messages);
       listeyiCiz();
-      chatEl.scrollTop = chatEl.scrollHeight;
+      const cizgi = chatEl.querySelector('.dg-yeni');
+      chatEl.scrollTop = cizgi ? Math.max(0, cizgi.offsetTop - 60) : chatEl.scrollHeight;
+      sondayim = alttaMi(); asagiCiz();
       okunduYaz();
     } catch (error) {
       if (aktifKanal !== hedef) return;
@@ -11317,7 +11530,7 @@ async function renderGroupDetail(app, slug) {
   if (aktifKanal) chatEl.dataset.kanal = String(aktifKanal.id);
   // En alttayken gorsel yuklenir ya da klavye acilirsa son mesaj gorunur kalir.
   let sondayim = true;
-  chatEl.addEventListener('scroll', () => { sondayim = alttaMi(); }, { passive: true });
+  chatEl.addEventListener('scroll', () => { sondayim = alttaMi(); asagiCiz(); }, { passive: true });
   const sonaTut = () => { if (sondayim) requestAnimationFrame(() => { chatEl.scrollTop = chatEl.scrollHeight; }); };
   chatEl.addEventListener('load', sonaTut, true);
   if ('ResizeObserver' in window) new ResizeObserver(sonaTut).observe(chatEl);
@@ -11326,6 +11539,7 @@ async function renderGroupDetail(app, slug) {
   const olayiIsle = olay => {
     if (olay.tur === 'duzen') return sunucuyuTazele();
     if (String(olay.channelId) !== String(aktifKanal?.id)) return;
+    if (olay.tur === 'yaziyor') return yaziyorOlayi(olay);
     const mesaj = messages.find(m => String(m.id) === String(olay.messageId));
     if (!mesaj) return;
     const wasBottom = alttaMi();
@@ -11363,7 +11577,7 @@ async function renderGroupDetail(app, slug) {
     }
     // Baglanti kopmus olabilir: ara ara tam liste karsilastirilir.
     const kanal = aktifKanal;
-    if (!kanal || messages.length > 60) return;
+    if (!kanal || messages.length > 60 || chatEl.querySelector('.dg-gecici')) return;
     try {
       const newMsgs = await api(mesajYolu());
       if (kanal !== aktifKanal || !chatEl.isConnected || chatSignature(newMsgs) === lastChatSignature) return;
@@ -11372,6 +11586,7 @@ async function renderGroupDetail(app, slug) {
       messages = newMsgs;
       lastChatSignature = chatSignature(messages);
       lastId = Math.max(lastId, ...messages.map(m => Number(m.id)));
+      yeniSayisi = 0;
       listeyiCiz();
       chatEl.scrollTop = wasBottom ? chatEl.scrollHeight : yer;
       okunduYaz();
@@ -11528,6 +11743,35 @@ async function renderGroupDetail(app, slug) {
     else showMuteDurationPicker('Grup bildirimlerini sessize al', hours => gonder(hours, 'Grup bildirimleri kapatıldı'));
   });
 
+  $('#dg-geri-tus').addEventListener('click', event => {
+    const onceki = window.__oncekiYol || '';
+    if (!onceki || onceki.startsWith('/grup/')) return; // baglanti /gruplar'a goturur
+    event.preventDefault(); event.stopPropagation();
+    navigate(onceki);
+  });
+  $('#dg-arama').addEventListener('click', () => {
+    if (!aktifKanal) return;
+    showModal(`#${aktifKanal.name} içinde ara`, '<div class="dg-form"><input id="dg-ara-q" type="search" placeholder="Mesajlarda ara" autocomplete="off" aria-label="Mesajlarda ara" /><div class="dg-sabit-liste" id="dg-ara-sonuc"><p class="dg-empty-note">En az iki harf yaz.</p></div></div>');
+    const kutu = $('#dg-ara-sonuc'); let zaman = null;
+    $('#dg-ara-q').focus();
+    $('#dg-ara-q').addEventListener('input', event => {
+      clearTimeout(zaman);
+      const q = event.target.value.trim();
+      if (q.length < 2) { kutu.innerHTML = '<p class="dg-empty-note">En az iki harf yaz.</p>'; return; }
+      zaman = setTimeout(async () => {
+        try {
+          const sonuc = await api(mesajYolu('&q=' + encodeURIComponent(q)));
+          if ($('#dg-ara-q')?.value.trim() !== q) return;
+          kutu.innerHTML = sonuc.reverse().map(m => `<article><strong>${escHtml(uyeAdi(members.find(u => String(u.user_id) === String(m.user_id)) || m))}</strong><time>${escHtml(dmFullTimestamp(m.created_at))}</time><p>${escHtml(m.content.slice(0, 220))}</p><div><button type="button" class="btn btn-outline btn-sm" data-git="${m.id}">Mesaja git</button></div></article>`).join('') || '<p class="dg-empty-note">Eşleşen mesaj yok.</p>';
+        } catch (error) { kutu.innerHTML = `<p class="dg-empty-note">${escHtml(error.message)}</p>`; }
+      }, 250);
+    });
+    kutu.addEventListener('click', event => {
+      const git = event.target.closest('[data-git]');
+      if (git) { hideModal(); mesajaGit(git.dataset.git); }
+    });
+  });
+
   $('#dg-sabitler').addEventListener('click', async () => {
     if (!aktifKanal) return;
     try {
@@ -11539,12 +11783,8 @@ async function renderGroupDetail(app, slug) {
         const git = event.target.closest('[data-git]');
         const kaldir = event.target.closest('[data-sabit-kaldir]');
         if (git) {
-          const satir = messageIdToRow(git.dataset.git);
-          if (!satir) return toast('Bu mesaj daha eski. "Önceki Mesajlar" ile yukarı çık.');
           hideModal();
-          satir.scrollIntoView({ block: 'center' });
-          satir.classList.add('dg-vurgu');
-          setTimeout(() => satir.classList.remove('dg-vurgu'), 1800);
+          mesajaGit(git.dataset.git);
         } else if (kaldir) {
           try {
             await api(`/group/${slugYolu}/messages/${kaldir.dataset.sabitKaldir}/pin`, { method: 'POST', body: JSON.stringify({ pinned: false }) });
@@ -11680,6 +11920,39 @@ async function renderGroupDetail(app, slug) {
       });
     };
 
+    const anindaGonder = async (content, yanit, kanal) => {
+      const satir = document.createElement('div');
+      satir.innerHTML = satirHTML({ id: 0, user_id: currentUser.id, username: currentUser.username, nickname: currentUser.nickname, avatar: currentUser.avatar, avatar_removed: currentUser.avatar_removed,
+        is_red_verified: currentUser.is_red_verified, content, created_at: new Date().toISOString(), reactions: [], reply_to_id: yanit?.id || null, reply_username: yanit?.username, reply_nickname: yanit?.nickname, reply_content: yanit?.content, reply_image_url: yanit?.image_url });
+      const el = satir.firstElementChild;
+      el.classList.add('dg-gecici'); el.removeAttribute('data-message-id'); el.removeAttribute('data-id');
+      chatEl.appendChild(el);
+      chatEl.scrollTop = chatEl.scrollHeight;
+      const yolla = async () => {
+        el.classList.remove('is-hata'); el.querySelector('.dg-hata')?.remove();
+        try {
+          const msg = await api('/group/' + groupSlugPath + '/messages', { method: 'POST', body: JSON.stringify({ content, reply_to_id: yanit?.id || null, channel_id: kanal?.id }) });
+          el.remove();
+          if (kanal === aktifKanal) mesajEkle(msg);
+        } catch (error) {
+          if (!el.isConnected) { toast(error.message || 'Mesaj gönderilemedi.', 'error'); return; }
+          el.classList.add('is-hata');
+          el.querySelector('.dm-msg-content').insertAdjacentHTML('beforeend', `<div class="dg-hata"><i class="fas fa-circle-exclamation"></i><span>${escHtml(error instanceof TypeError ? 'Bağlantı yok, gönderilemedi' : error.message || 'Gönderilemedi')}</span><button type="button" data-tekrar>Tekrar dene</button><button type="button" data-vazgec>Sil</button></div>`);
+          el.querySelector('[data-tekrar]').addEventListener('click', yolla);
+          el.querySelector('[data-vazgec]').addEventListener('click', () => el.remove());
+        }
+      };
+      return yolla();
+    };
+    let sonYaziyor = 0;
+    const yaziyorBildir = active => {
+      if (!aktifKanal || (!active && !sonYaziyor) || (active && Date.now() - sonYaziyor < 2500)) return;
+      sonYaziyor = active ? Date.now() : 0;
+      realtimeSocket?.emit('group:typing', { slug: group.slug, channelId: aktifKanal.id, active });
+    };
+    $('#chat-input')?.addEventListener('input', event => { if (event.isTrusted) yaziyorBildir(Boolean(event.target.value.trim())); });
+    $('#chat-input')?.addEventListener('blur', () => yaziyorBildir(false));
+
     const sendMsg = async (attachment = {}) => {
       const input = $('#chat-input');
       const content = input?.value || '';
@@ -11688,6 +11961,15 @@ async function renderGroupDetail(app, slug) {
       const gonderilen = aktifKanal; // yukleme surerken kanal degisebilir
       const sendButton = $('#send-msg-btn');
       const uploadStatus = $('#group-img-upload-status');
+      yaziyorBildir(false);
+      // Yalniz yazi: beklemeden ekrana duser, sunucu onaylayinca yerini gercegi alir.
+      if (!pendingGroupImages.length && !attachment.shared_gif_url && !attachment.shared_song_id) {
+        groupMessageSending = false;
+        const yanit = messages.find(m => String(m.id) === String(groupReplyToId));
+        input.value = ''; input.style.height = '40px';
+        syncGroupComposer(); suggestMention(); clearGroupReply();
+        return anindaGonder(content, yanit, gonderilen);
+      }
       if (sendButton) sendButton.disabled = true;
       try {
         // Telefon fotograflari once kucultulur (WhatsApp gibi), sonra en fazla
@@ -11858,6 +12140,120 @@ async function renderGroupDetail(app, slug) {
     });
   }
 
+  // Mesaj secenekleri: bilgisayarda mesajin yaninda, telefonda alttan acilan sayfa.
+  const HIZLI_TEPKI = ['❤️', '😂', '👍', '😮', '😢', '🔥'];
+  const gorenleriGoster = async id => {
+    showModal('Görenler', '<div class="dg-form"><div class="dg-istekler" id="dg-gorenler"><div class="loading-center"><div class="spinner"></div></div></div></div>');
+    try {
+      const { liste, kapali } = await api(`/group/${slugYolu}/messages/${id}/gorenler`);
+      const kutu = $('#dg-gorenler');
+      if (!kutu) return;
+      kutu.innerHTML = kapali ? '<p class="dg-empty-note">Okundu bilgin kapalı olduğu için başkalarınınkini de göremezsin. Mesaj ayarlarından açabilirsin.</p>'
+        : liste.map(k => `<div>${avatarImg(k, 'dg-istek-avatar')}<strong>${escHtml(uyeAdi(k))}${redVerificationIconHTML(k.is_red_verified)}</strong><small>${escHtml(dmFullTimestamp(k.updated_at))}</small></div>`).join('') || '<p class="dg-empty-note">Henüz kimse görmedi.</p>';
+    } catch (error) { hideModal(); toast(error.message, 'error'); }
+  };
+  const mesajiIlet = async msg => {
+    let kisiler = [], gruplar = [];
+    [kisiler, gruplar] = await Promise.all([api('/conversations').catch(() => []), api('/my-groups').catch(() => [])]);
+    let resimler = msg.image_urls;
+    if (typeof resimler === 'string') { try { resimler = JSON.parse(resimler); } catch { resimler = []; } }
+    if (!resimler?.length && msg.image_url) resimler = [msg.image_url];
+    const satir = (tur, hedef, ad, alt, yuz) => `<button type="button" data-tur="${tur}" data-hedef="${escHtml(String(hedef))}" data-ara="${escHtml(ad.toLocaleLowerCase('tr-TR'))}">${yuz}<span>${escHtml(ad)}<small>${escHtml(alt)}</small></span><b>Gönder</b></button>`;
+    const kanalSatirlari = sunucu.channels.filter(k => k.yazabilir && k !== aktifKanal).map(k => satir('kanal', `${group.slug}|${k.id}`, `#${k.name}`, group.name, `<i class="${escHtml(k.icon)} dg-ilet-ikon"></i>`));
+    const grupSatirlari = gruplar.filter(g => g.slug !== group.slug && Number(g.allow_chat) === 1).map(g => satir('kanal', `${g.slug}|`, g.name, 'Grup', g.logo_url ? `<img class="dg-istek-avatar av-foto" src="${escHtml(g.logo_url)}" alt="" />` : '<i class="fas fa-users dg-ilet-ikon"></i>'));
+    const kisiSatirlari = kisiler.map(k => satir('kisi', k.other_username, k.other_nickname || k.other_username, '@' + k.other_username, avatarImg({ avatar: k.other_avatar, avatar_removed: k.other_avatar_removed }, 'dg-istek-avatar')));
+    showModal('Mesajı ilet', `<div class="dg-form"><input id="dg-ilet-ara" type="search" placeholder="Kişi, grup ya da kanal ara" aria-label="Ara" autocomplete="off" /><div class="dg-ilet">${[...kanalSatirlari, ...kisiSatirlari, ...grupSatirlari].join('') || '<p class="dg-empty-note">İletecek bir sohbet yok.</p>'}</div></div>`);
+    $('#dg-ilet-ara').addEventListener('input', event => {
+      const q = event.target.value.trim().toLocaleLowerCase('tr-TR');
+      document.querySelectorAll('.dg-ilet [data-ara]').forEach(b => { b.hidden = Boolean(q) && !b.dataset.ara.includes(q); });
+    });
+    document.querySelector('.dg-ilet').addEventListener('click', async event => {
+      const dugme = event.target.closest('[data-tur]');
+      if (!dugme || dugme.disabled) return;
+      dugme.disabled = true;
+      const govde = { content: msg.content || '', image_urls: resimler || [], shared_gif_url: msg.shared_gif_url || '', ...(msg.shared_song_id ? { shared_song_id: msg.shared_song_id, song_start_seconds: Number(msg.song_start_seconds) || 0 } : {}) };
+      try {
+        if (dugme.dataset.tur === 'kisi') await api(`/conversation/${encodeURIComponent(dugme.dataset.hedef)}/messages`, { method: 'POST', body: JSON.stringify(govde) });
+        else {
+          const [hedefGrup, kanalId] = dugme.dataset.hedef.split('|');
+          await api(`/group/${encodeURIComponent(hedefGrup)}/messages`, { method: 'POST', body: JSON.stringify({ ...govde, channel_id: kanalId || undefined }) });
+        }
+        dugme.querySelector('b').textContent = 'Gönderildi';
+      } catch (error) { dugme.disabled = false; toast(error.message || 'İletilemedi.', 'error'); }
+    });
+  };
+
+  const mesajMenusu = (msgId, capa) => {
+    closeOpenMessageMenu();
+    const msg = messages.find(m => String(m.id) === String(msgId));
+    if (!msg) return;
+    const isOwn = !!currentUser && Number(msg.user_id) === Number(currentUser.id);
+    const sayfa = parmakla() || window.innerWidth <= 768;
+    const satir = (is, simge, ad, tehlike) => `<button type="button" class="msg-menu-item${tehlike ? ' is-danger' : ''}" data-action="${is}" data-id="${msg.id}"><i class="fas ${simge}"></i> ${ad}</button>`;
+    const govde = [
+      currentUser ? `<div class="dg-hizli-tepki">${HIZLI_TEPKI.map(e => `<button type="button" class="msg-menu-item${hasDmUserReaction(messageIdToRow(msg.id)?.dataset.reactions || msg.reactions, e) ? ' is-secili' : ''}" data-action="emoji" data-emoji="${e}" aria-label="${e} tepkisi ver">${e}</button>`).join('')}<button type="button" class="msg-menu-item" data-action="react" aria-label="Başka tepki"><i class="fas fa-plus"></i></button></div>` : '',
+      canSend && aktifKanal?.yazabilir ? satir('reply', 'fa-reply', 'Yanıtla') : '',
+      msg.voice_url ? '' : satir('forward', 'fa-share', 'İlet'),
+      msg.content ? satir('copy', 'fa-copy', 'Kopyala') : '',
+      isOwn && msg.content ? satir('edit', 'fa-pen', 'Düzenle') : '',
+      sunucu.izin.pin_messages ? satir('pin', 'fa-thumbtack', Number(msg.is_pinned) ? 'Sabitlemeyi kaldır' : 'Sabitle') : '',
+      isMember || isOwner ? satir('seen', 'fa-eye', 'Görenler') : '',
+      satir('select', 'fa-check-square', 'Seç'),
+      currentUser ? satir('delete-me', 'fa-eye-slash', 'Benden sil') : '',
+      isOwn || sunucu.izin.delete_messages ? satir('delete-all', 'fa-trash-can', 'Herkesten sil', true) : ''
+    ].join('');
+    const menu = document.createElement('div');
+    menu.className = `msg-menu-popover dg-mesaj-menu${sayfa ? ' dg-alt-menu' : ''}`;
+    menu.innerHTML = sayfa ? `<div class="dg-alt-panel" role="dialog" aria-label="Mesaj seçenekleri"><span class="dg-tutamac" aria-hidden="true"></span>${govde}</div>` : govde;
+    document.body.appendChild(menu);
+    if (!sayfa) {
+      const rect = capa.getBoundingClientRect();
+      menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 12, rect.right - menu.offsetWidth))}px`;
+      menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 12, rect.bottom + 8))}px`;
+    }
+    const kapat = () => { menu.remove(); document.removeEventListener('pointerdown', disari, true); document.removeEventListener('keydown', esc); };
+    const disari = event => { if (!(sayfa ? menu.firstElementChild : menu).contains(event.target)) { event.preventDefault(); setTimeout(kapat, sayfa ? 30 : 0); } };
+    const esc = event => { if (event.key === 'Escape') kapat(); };
+    // Basili tutan parmak kalkarken menuyu hemen kapatmasin.
+    setTimeout(() => document.addEventListener('pointerdown', disari, true), 0);
+    document.addEventListener('keydown', esc);
+    menu.addEventListener('contextmenu', event => event.preventDefault());
+    // Basili tutan parmak kalkinca altina gelen secenek calismasin: dokunus menude baslamis olmali.
+    let menudeBasladi = false;
+    menu.addEventListener('pointerdown', () => { menudeBasladi = true; });
+    menu.addEventListener('click', async event => {
+      const item = event.target.closest('.msg-menu-item');
+      if (!item || (!menudeBasladi && event.detail !== 0)) return;
+      const action = item.dataset.action, id = String(msg.id);
+      kapat();
+      try {
+        if (action === 'emoji') await tepkiGonder(id, item.dataset.emoji);
+        else if (action === 'react') {
+          showDmReactionPicker(messageIdToRow(id)?.querySelector('.dg-araclar') || capa, id, {
+            endpoint: `/group/${groupSlugPath}/messages/${encodeURIComponent(id)}/reactions`,
+            rowSelector: `.dm-msg-wrap[data-message-id="${CSS.escape(id)}"]`
+          });
+        } else if (action === 'reply') startGroupReply(msg);
+        else if (action === 'forward') await mesajiIlet(msg);
+        else if (action === 'seen') await gorenleriGoster(id);
+        else if (action === 'select') selectGroupMessage(id);
+        else if (action === 'edit') messageIdToRow(id)?.querySelector('.edit-msg')?.click();
+        else if (action === 'copy') { await navigator.clipboard.writeText(msg.content); toast('Kopyalandı'); }
+        else if (action === 'pin') {
+          const pinned = !Number(msg.is_pinned);
+          await api(`/group/${groupSlugPath}/messages/${id}/pin`, { method: 'POST', body: JSON.stringify({ pinned }) });
+          toast(pinned ? 'Mesaj sabitlendi' : 'Sabitleme kaldırıldı');
+          olayiIsle({ tur: 'sabit', channelId: aktifKanal.id, messageId: id, pinned });
+        } else if (action === 'delete-me' || action === 'delete-all') {
+          const herkes = action === 'delete-all';
+          if (herkes && !await CigCigDialogs.confirm('Bu mesaj herkesten silinsin mi?')) return;
+          await api(`/group/${groupSlugPath}/messages/${id}${herkes ? '?scope=all' : ''}`, { method: 'DELETE' });
+          olayiIsle({ tur: 'silindi', channelId: aktifKanal.id, messageId: id });
+        }
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  };
+
   const groupMessagesEl = document.getElementById('chat-messages');
   let groupReactionPressTimer = null;
   let groupReactionPressStart = null;
@@ -11939,72 +12335,9 @@ async function renderGroupDetail(app, slug) {
       return;
     }
 
-    if (msgToggle) {
-      closeOpenMessageMenu();
-      const msgId = msgToggle.dataset.id;
-      const msg = messages.find(m => String(m.id) === String(msgId));
-      const isOwn = !!currentUser && Number(msg?.user_id) === Number(currentUser.id);
-      const herkestenSiler = isOwn || sunucu.izin.delete_messages;
-      const menu = document.createElement('div');
-      menu.className = 'msg-menu-popover';
-      menu.innerHTML = `
-        ${canSend && aktifKanal?.yazabilir ? `<button class="msg-menu-item" data-action="reply" data-id="${msgId}"><i class="fas fa-reply"></i> Yanıtla</button>` : ''}
-        ${currentUser ? `<button class="msg-menu-item" data-action="react" data-id="${msgId}"><i class="fas fa-face-smile"></i> Emoji tepkisi ekle</button>` : ''}
-        <button class="msg-menu-item" data-action="select" data-id="${msgId}"><i class="fas fa-check-square"></i> Seç</button>
-        ${currentUser && isOwn ? `<button class="msg-menu-item" data-action="edit" data-id="${msgId}"><i class="fas fa-pen"></i> Düzenle</button>` : ''}
-        ${msg?.content ? `<button class="msg-menu-item" data-action="copy" data-id="${msgId}"><i class="fas fa-copy"></i> Kopyala</button>` : ''}
-        ${sunucu.izin.pin_messages ? `<button class="msg-menu-item" data-action="pin" data-id="${msgId}"><i class="fas fa-thumbtack"></i> ${Number(msg?.is_pinned) ? 'Sabitlemeyi kaldır' : 'Sabitle'}</button>` : ''}
-        ${currentUser ? `<button class="msg-menu-item" data-action="delete-me" data-id="${msgId}"><i class="fas fa-eye-slash"></i> Benden sil</button>` : ''}
-        ${herkestenSiler ? `<button class="msg-menu-item is-danger" data-action="delete-all" data-id="${msgId}"><i class="fas fa-trash-can"></i> Herkesten sil</button>` : ''}
-      `;
-      document.body.appendChild(menu);
-      const rect = msgToggle.getBoundingClientRect();
-      menu.style.left = `${Math.min(window.innerWidth - 220, rect.left + 10)}px`;
-      menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 12, rect.bottom + 8))}px`;
-      menu.addEventListener('click', async event => {
-        const item = event.target.closest('.msg-menu-item');
-        if (!item) return;
-        const action = item.dataset.action;
-        const id = item.dataset.id;
-        try {
-          if (action === 'react') {
-            showDmReactionPicker(msgToggle, id, {
-              endpoint: `/group/${groupSlugPath}/messages/${encodeURIComponent(id)}/reactions`,
-              rowSelector: `.dm-msg-wrap[data-message-id="${CSS.escape(String(id))}"]`
-            });
-          } else if (action === 'reply') {
-            startGroupReply(messages.find(message => String(message.id) === String(id)));
-          } else if (action === 'select') {
-            selectGroupMessage(id);
-          } else if (action === 'edit') {
-            const target = document.querySelector(`.edit-msg[data-id="${CSS.escape(id)}"]`);
-            if (target) target.click();
-          } else if (action === 'copy') {
-            await navigator.clipboard.writeText(msg.content);
-            toast('Kopyalandı');
-          } else if (action === 'pin') {
-            const pinned = !Number(msg.is_pinned);
-            await api(`/group/${groupSlugPath}/messages/${id}/pin`, { method: 'POST', body: JSON.stringify({ pinned }) });
-            toast(pinned ? 'Mesaj sabitlendi' : 'Sabitleme kaldırıldı');
-            olayiIsle({ tur: 'sabit', channelId: aktifKanal.id, messageId: id, pinned });
-          } else if (action === 'delete-me' || action === 'delete-all') {
-            closeOpenMessageMenu();
-            const herkes = action === 'delete-all';
-            if (herkes && !await CigCigDialogs.confirm('Bu mesaj herkesten silinsin mi?')) return;
-            await api(`/group/${groupSlugPath}/messages/${id}${herkes ? '?scope=all' : ''}`, { method: 'DELETE' });
-            olayiIsle({ tur: 'silindi', channelId: aktifKanal.id, messageId: id });
-          }
-        } catch (err) { toast(err.message, 'error'); }
-        closeOpenMessageMenu();
-      });
-      document.addEventListener('click', function closeMenu(ev) {
-        if (!menu.contains(ev.target) && !msgToggle.contains(ev.target)) {
-          closeOpenMessageMenu();
-          document.removeEventListener('click', closeMenu);
-        }
-      }, { once: true });
-      return;
-    }
+    if (msgToggle) return mesajMenusu(msgToggle.dataset.id, msgToggle);
+    const yanitaGit = e.target.closest('[data-yanita-git]');
+    if (yanitaGit) return mesajaGit(yanitaGit.dataset.yanitaGit);
 
     if (selectBox) {
       const id = String(selectBox.dataset.id);
@@ -12205,7 +12538,7 @@ async function renderGroupDetail(app, slug) {
     const verilebilir = sunucu.izin.manage_roles
       ? ozelRoller().filter(rol => isOwner || !Object.keys(GRUP_YETKI_ADLARI).some(y => rol.permissions?.[y] && !sunucu.izin[y])) : [];
     showModal(ad, `<div class="dg-form">
-      <div class="dg-uye-kunye">${avatarImg(member, 'dg-uye-buyuk')}<div><strong>${escHtml(ad)}</strong><small>@${escHtml(member.username)} · ${formatDate(member.joined_at)} tarihinde katıldı</small></div></div>
+      <div class="dg-uye-kunye">${avatarImg(member, 'dg-uye-buyuk')}<div><strong>${escHtml(ad)}${redVerificationIconHTML(member.is_red_verified, member.red_verified_at)}</strong><small>@${escHtml(member.username)} · ${formatDate(member.joined_at)} tarihinde katıldı</small></div></div>
       ${verilebilir.length ? `<h3>Roller</h3><div class="dg-rol-sec">${verilebilir.map(rol => `<label style="--renk:${escHtml(rol.color)}"><input type="checkbox" data-rol-ver="${rol.id}"${rolleri.has(String(rol.id)) ? ' checked' : ''} /><span>${escHtml(rol.name)}</span></label>`).join('')}</div>` : ''}
       <div class="dg-liste dg-uye-islem">
         ${isOwner ? `<button type="button" data-is="mod"><i class="fas fa-shield-halved"></i><span>${member.role === 'moderator' ? 'Moderatörlüğü al' : 'Moderatör yap'}</span></button>` : ''}
@@ -12309,7 +12642,7 @@ function grupUyeListesiHTML(sunucu, members, aktifler, yonetilir) {
       const isim = uye.nickname || uye.username;
       return `<div class="member-item dg-uye" data-ara="${escHtml(`${uye.nickname || ''} ${uye.username}`.toLocaleLowerCase('tr-TR'))}">
         <a href="${profileRoute(uye.username)}" data-link title="@${escHtml(uye.username)}"><span class="dm-presence-avatar dg-uye-yuz">${avatarImg(uye, 'dg-uye-avatar')}${aktifler.has(String(uye.user_id)) ? '<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span>' : ''}</span>
-        <span class="dg-uye-ad"${renk ? ` style="--rol:${escHtml(renk)}"` : ''}>${escHtml(isim)}</span>${uye.role === 'owner' ? '<i class="fas fa-crown dg-tac" title="Kurucu" aria-label="Kurucu"></i>' : ''}</a>
+        <span class="dg-uye-ad"${renk ? ` style="--rol:${escHtml(renk)}"` : ''}>${escHtml(isim)}</span>${redVerificationIconHTML(uye.is_red_verified)}${uye.role === 'owner' ? '<i class="fas fa-crown dg-tac" title="Kurucu" aria-label="Kurucu"></i>' : ''}</a>
         ${yonetilir(uye) ? `<button type="button" class="dg-kucuk" data-uye-yonet="${uye.user_id}" aria-label="${escHtml(isim)} için seçenekler"><i class="fas fa-ellipsis"></i></button>` : ''}</div>`;
     }).join('')}</section>`).join('');
 }
@@ -12339,9 +12672,10 @@ function grupGunAyiraclari(root) {
 
 function grupMesajSatiri(m, { uye = null, roller = [], yazabilir = false } = {}) {
   const isOwn = !!currentUser && String(currentUser.id) === String(m.user_id);
-  const isim = uye?.nickname || m.username || 'Silinmiş kullanıcı';
+  const isim = uye?.nickname || m.nickname || m.username || 'Silinmiş kullanıcı';
   const renk = grupUyeRolu(uye, roller).find(r => r.color && r.color !== '#99aab5')?.color || '';
   const baglanti = m.username ? profileRoute(m.username) : '';
+  const tik = redVerificationIconHTML(m.is_red_verified ?? uye?.is_red_verified, m.red_verified_at || uye?.red_verified_at);
   let imageUrls = m.image_urls;
   if (typeof imageUrls === 'string') { try { imageUrls = JSON.parse(imageUrls); } catch { imageUrls = []; } }
   imageUrls = Array.isArray(imageUrls) ? imageUrls.filter(url => typeof url === 'string' && url.trim()) : [];
@@ -12352,10 +12686,10 @@ function grupMesajSatiri(m, { uye = null, roller = [], yazabilir = false } = {})
     <div class="dm-msg-cb-wrap" style="display:${groupChatSelectionMode ? 'flex' : 'none'}"><input type="checkbox" class="dm-msg-cb chat-msg-select" data-id="${m.id}" aria-label="Mesajı seç"${secili ? ' checked' : ''} /></div>
     <div class="dg-yuz">${baglanti ? `<a href="${baglanti}" data-link aria-label="${escHtml(isim)} profili" tabindex="-1">${yuz}</a>` : yuz}<time>${escHtml(dmClockTime(m.created_at))}</time></div>
     <div class="dm-msg-content">
-      ${m.reply_to_id ? `<div class="dg-yanit"><i class="fas fa-reply" aria-hidden="true"></i><b>${escHtml(m.reply_username || 'Silinmiş kullanıcı')}</b><span>${escHtml((m.reply_content || (m.reply_image_url ? 'Fotoğraf' : 'Medya')).slice(0, 120))}</span></div>` : ''}
-      <div class="dg-ust">${baglanti ? `<a href="${baglanti}" data-link class="dm-msg-sender"${renk ? ` style="--rol:${escHtml(renk)}"` : ''}>${escHtml(isim)}</a>` : `<span class="dm-msg-sender">${escHtml(isim)}</span>`}
+      ${m.reply_to_id ? `<button type="button" class="dg-yanit" data-yanita-git="${m.reply_to_id}"><i class="fas fa-reply" aria-hidden="true"></i><b>${escHtml(m.reply_nickname || m.reply_username || 'Silinmiş kullanıcı')}</b><span>${escHtml(Number(m.reply_deleted) ? 'Silinmiş mesaj' : (m.reply_content || (m.reply_image_url ? 'Fotoğraf' : m.reply_voice_url ? 'Sesli mesaj' : m.reply_gif_url ? 'GIF' : m.reply_song_id ? 'Müzik' : 'Mesaj')).slice(0, 140))}</span>${m.reply_image_url ? `<img class="cg-fixed-img" src="${escHtml(m.reply_image_url)}" alt="" loading="lazy" />` : ''}</button>` : ''}
+      <div class="dg-ust">${baglanti ? `<a href="${baglanti}" data-link class="dm-msg-sender"${renk ? ` style="--rol:${escHtml(renk)}"` : ''}>${escHtml(isim)}</a>${tik}` : `<span class="dm-msg-sender">${escHtml(isim)}</span>`}
         <time class="dm-msg-time chat-msg-time" datetime="${escHtml(String(m.created_at || ''))}" title="${escHtml(dmFullTimestamp(m.created_at))}">${escHtml(dmClockTime(m.created_at))}</time></div>
-      <div class="dm-msg-bubble">${m.content ? `<span class="dg-metin">${renderContent(m.content)}${m.edited_at ? ' <small>(düzenlendi)</small>' : ''}</span>` : ''}
+      <div class="dm-msg-bubble">${m.content ? `<span class="dg-metin${/^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\u200d|\ufe0f|\s){1,16}$/u.test(m.content) ? ' is-emoji' : ''}">${renderContent(m.content)}${m.edited_at ? ' <small>(düzenlendi)</small>' : ''}</span>` : ''}
         ${m.voice_url && window.CigCigVoice ? window.CigCigVoice.bubbleHTML(m, isOwn) : ''}
         ${dmPhotoAlbumHTML(imageUrls)}
         ${m.shared_gif_url ? `<img class="dm-shared-gif" src="${escHtml(m.shared_gif_url)}" alt="GIF" loading="lazy" decoding="async" />` : ''}
@@ -14261,7 +14595,7 @@ async function renderBadges(app) {
     return `
     <div class="badge-setting-row" data-badge-key="${escHtml(badge.key)}">
       <div class="badge-setting-icon" style="color:${escHtml(badge.color || '#6b7280')};background:${escHtml(badge.color || '#6b7280')}18;border-color:${escHtml(badge.color || '#6b7280')}44">
-        ${badge.type === 'red_verified' ? '<img class="badge-setting-verification-image" src="/gobolog.png" alt="" />' : `<i class="${escHtml(badge.icon || 'fas fa-award')}"></i>`}
+        ${badge.type === 'red_verified' ? '<img class="badge-setting-verification-image" src="/kirmizi-tik.png" alt="" />' : `<i class="${escHtml(badge.icon || 'fas fa-award')}"></i>`}
       </div>
       <div class="badge-setting-copy">
         <strong>${badge.type === 'red_verified' ? 'Doğrulanmış hesap' : escHtml(badge.name)}</strong>
@@ -15195,7 +15529,7 @@ async function renderProfile(app, username) {
             return `<div class="profile-follow-row" data-search="${escHtml(searchText)}">
               <span class="profile-follow-avatar">${avatarImg(item)}</span>
               <a href="${profileRoute(item.username)}" data-link class="profile-follow-copy">
-                <strong>${escHtml(displayName)}</strong><small>@${escHtml(item.username)}</small>
+                <strong>${escHtml(displayName)}${redVerificationIconHTML(item.is_red_verified, item.red_verified_at)}</strong><small>@${escHtml(item.username)}</small>
               </a>
               ${isOwn ? `<button type="button" class="profile-follow-remove" data-username="${escHtml(item.username)}" data-action="${button.dataset.followList === 'followers' ? 'remove-follower' : 'unfollow'}" aria-label="${button.dataset.followList === 'followers' ? 'Çıkar' : 'Takipten çık'}"><i class="fas fa-user-minus" aria-hidden="true"></i><span>${button.dataset.followList === 'followers' ? 'Çıkar' : 'Takipten çık'}</span></button>` : ''}
             </div>`;
@@ -19438,7 +19772,7 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
       ${storyAvatarHTML}
       <div class="dm-conv-info">
         <div class="dm-conv-name-row">
-          <span class="user-identity dm-conv-name" ${c.other_name_color ? `style="color:${escHtml(c.other_name_color)}"` : ''}><strong>${escHtml(c.other_nickname || c.other_username)}${isSelf ? ' (Siz)' : ''}</strong></span><span class="dm-presence-slot">${presenceHTML}</span>${isHidden ? ' <i class="fas fa-lock dm-conv-lock"></i>' : ''}
+          <span class="user-identity dm-conv-name" ${c.other_name_color ? `style="color:${escHtml(c.other_name_color)}"` : ''}><strong><span class="tikli-ad">${escHtml(c.other_nickname || c.other_username)}${isSelf ? ' (Siz)' : ''}</span>${redVerificationIconHTML(c.other_is_red_verified, c.other_red_verified_at)}</strong></span><span class="dm-presence-slot">${presenceHTML}</span>${isHidden ? ' <i class="fas fa-lock dm-conv-lock"></i>' : ''}
           ${muted ? '<i class="fas fa-bell-slash dm-conv-mute-icon" title="Sohbet sessizde"></i>' : ''}
           ${unread > 0 ? `<span class="dm-unread-badge" aria-label="${formatCount(unread)} okunmamış mesaj">${formatCount(unread)}</span>` : ''}
         </div>
@@ -20501,7 +20835,7 @@ async function renderDMChat(username) {
         </a>
         <div class="dm-chat-identity-wrap" style="display:flex;flex-direction:column;min-width:0">
           <a href="${profileRoute(other.username)}" data-link class="dm-chat-identity" style="color:${other.name_color || 'var(--text-primary)'}">
-            <strong>${escHtml(other.nickname || other.username)}${isSelfConversation ? ' (Siz)' : ''}</strong>
+            <strong><span class="tikli-ad">${escHtml(other.nickname || other.username)}${isSelfConversation ? ' (Siz)' : ''}</span>${redVerificationIconHTML(other.is_red_verified, other.red_verified_at)}</strong>
           </a>
           ${isSelfConversation ? '' : `<span class="dm-chat-status"><span class="dm-presence-slot dm-chat-presence">${dmPresenceMarkup(other.is_online, other.last_active, other.presence_visible)}</span><span class="dm-chat-typing" hidden aria-live="polite">yazıyor…</span></span>`}
           <span id="dm-chat-now-playing"></span>
@@ -24361,7 +24695,7 @@ function aktifArkadaslariIzle(app, arkadaslar) {
     kutu.innerHTML = aktifler.length ? `<h2>Şu an aktif <span>${aktifler.length}</span></h2>
       <div class="aktifler-serit">${aktifler.map(f => `<a href="/mesajlar/${encodeURIComponent(f.other_username)}" data-link title="${escHtml(f.other_nickname || f.other_username)} ile mesajlaş">
         <span class="dm-presence-avatar arkadas-yuz">${avatarImg({ avatar: f.other_avatar, avatar_removed: f.other_avatar_removed }, 'avatar-md')}<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span></span>
-        <b>${escHtml(f.other_nickname || f.other_username)}</b></a>`).join('')}</div>` : '';
+        <b>${escHtml(f.other_nickname || f.other_username)}${redVerificationIconHTML(f.other_is_red_verified)}</b></a>`).join('')}</div>` : '';
   };
   yenile();
   aktifArkadasSaati = setInterval(yenile, 15000);
@@ -24612,7 +24946,7 @@ function friendItemHTML(f, type, myId) {
   return `<div class="card card-body friend-card" data-type="${type}" data-username="${escHtml(other_username)}"${type === 'accepted' ? ` data-aktif-id="${escHtml(f.other_id)}"` : ''} style="margin-bottom:8px;display:flex;align-items:center;gap:12px;${type === 'accepted' ? 'cursor:pointer;' : ''}">
     <span class="dm-presence-avatar arkadas-yuz">${avatarImg({ avatar: other_avatar, avatar_removed: f.other_avatar_removed }, 'avatar-md')}</span>
     <div style="flex:1;min-width:0">
-      <a href="${profileRoute(other_username)}" data-link class="user-identity" style="font-weight:600;font-size:14px;color:var(--text-primary)"><strong>${escHtml(other_nickname)} ${redVerificationIconHTML(f.other_is_red_verified, f.other_red_verified_at)}</strong><small>@${escHtml(other_username)}</small></a>
+      <a href="${profileRoute(other_username)}" data-link class="user-identity" style="font-weight:600;font-size:14px;color:var(--text-primary)"><strong><span class="tikli-ad">${escHtml(other_nickname)}</span>${redVerificationIconHTML(f.other_is_red_verified, f.other_red_verified_at)}</strong><small>@${escHtml(other_username)}</small></a>
       ${type === 'accepted' ? '<span class="dm-presence-slot"></span>' : ''}
       ${type === 'outgoing' ? `<div style="font-size:11px;color:var(--text-muted)"><i class="fas fa-clock"></i> Beklemede</div>` : ''}
       ${type === 'incoming' ? `<div style="font-size:11px;color:var(--accent-red2)"><i class="fas fa-user-plus"></i> Arkadaşlık isteği gönderdi</div>` : ''}
@@ -27772,8 +28106,6 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   // Kapak yoksa ve sarki YouTube kaynakliysa, YouTube'un kendi kucuk resmini goster.
   // hqdefault her videoda vardir (mqdefault bazen 404 veriyor).
   const cover = song?.cover_url || (youtubeId ? `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg` : '');
-  let miniLyrics = getTimedLyrics(song);
-  let miniLyricsText = String(song?.lyrics || '');
 
   const inListeningRoom = !!listeningRoom;
   const canControlListeningRoom = !inListeningRoom || listeningRoom.isOwner;
@@ -27818,8 +28150,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       ${inListeningRoom ? '' : '<button class="gplayer-close" id="gp-close" type="button" title="Oynatıcıyı kapat" aria-label="Oynatıcıyı kapat"><i class="fas fa-times"></i></button>'}
     </div>
     <div class="gplayer-lyrics-panel" id="gp-lyrics-panel">
-      <div class="song-lyrics-title"><i class="fas fa-align-left"></i> Şarkı Sözleri</div>
-      <div class="song-lyrics-text song-lyrics-timed" id="gp-lyrics-content"></div>
+      <div id="gp-lyrics-content"></div>
     </div>`;
   player.style.display = 'block';
   player.querySelector('.gplayer-info')?.addEventListener('click', () => window.CigCigNowPlaying?.open());
@@ -27830,43 +28161,36 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   });
   const lyricsButton = document.getElementById('gp-lyrics-toggle');
   const lyricsPanel = document.getElementById('gp-lyrics-panel');
-  const renderMiniLyrics = () => {
-    const content = document.getElementById('gp-lyrics-content');
-    if (!content) return;
-    content.innerHTML = lyricsLinesHTML(miniLyricsText, miniLyrics);
-    content.classList.toggle('song-lyrics-timed', miniLyrics.length > 0);
-    lyricsButton.disabled = !miniLyricsText.trim() && !miniLyrics.length;
-  };
-  renderMiniLyrics();
+  const lyricsBox = document.getElementById('gp-lyrics-content');
+  SarkiSozleri.kur(lyricsBox, { ses: () => (currentAudio === audio ? audio : null) });
   lyricsButton.addEventListener('click', () => {
     lyricsPanel.classList.toggle('open');
     lyricsButton.classList.toggle('active', lyricsPanel.classList.contains('open'));
   });
-  if (!miniLyricsText.trim() && !miniLyrics.length && slug && !song?.is_music_ad) {
-    api('/songs/' + encodeURIComponent(slug)).then(async details => {
-      if (currentAudio !== audio) return;
-      miniLyrics = getTimedLyrics(details);
-      miniLyricsText = String(details.lyrics || '');
-      renderMiniLyrics();
-      if (!miniLyrics.length && !miniLyricsText.trim()) {
-        const auto = await api('/songs/' + encodeURIComponent(slug) + '/auto-lyrics').catch(() => null);
-        if (currentAudio !== audio || !auto) return;
-        if (auto.lyrics_timed?.length) miniLyrics = auto.lyrics_timed;
-        else if (auto.lyrics) miniLyricsText = auto.lyrics;
-        renderMiniLyrics();
-      }
-    }).catch(error => {
-      if (currentAudio === audio) toast(error.message || 'Şarkı sözleri yüklenemedi.', 'error');
-    });
-  }
+  // Sozler sarkinin suresi bilinince aranir: ayni sarkinin dogru surumu ancak sureyle secilir.
+  let sozIstendi = 0;
+  const sozleriGetir = async () => {
+    const sure = Math.round(miniProgress.duration() || 0);
+    if (!slug || song?.is_music_ad || (sozIstendi && (sozIstendi > 1 || !sure))) return;
+    sozIstendi = sure || 1;
+    try {
+      const veri = await SarkiSozleri.al(slug, sure);
+      if (currentAudio !== audio || !lyricsBox.isConnected) return;
+      audio.sozler = SarkiSozleri.varMi(veri) ? veri : null;
+      lyricsButton.disabled = !audio.sozler;
+      if (audio.sozler) SarkiSozleri.goster(lyricsBox, veri);
+    } catch { sozIstendi = 0; /* sozsuz devam: calmayi etkilemez */ }
+  };
   const savedVol = getMediaVolume();
 
   function fmtTime(s) { const m=Math.floor(s/60); return m+':'+(Math.floor(s%60)+'').padStart(2,'0'); }
 
   const miniProgress = createMediaProgress(audio);
+  setTimeout(sozleriGetir, 1500); // sure hic gelmezse de aransin
   const syncMiniDuration = () => {
     const el = document.getElementById('gp-dur');
     const duration = miniProgress.duration();
+    if (duration > 0 && sozIstendi < 2) sozleriGetir();
     if (el && duration > 0) el.textContent = fmtTime(duration);
   };
   audio.addEventListener('durationchange', () => { if (currentAudio === audio) syncMiniDuration(); });
@@ -27894,7 +28218,6 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     const seek = document.getElementById('gp-seek'); if(seek && !listeningSeekDragging) seek.value = pct;
     const cur = document.getElementById('gp-cur'); if(cur) cur.textContent = fmtTime(audio.currentTime);
     syncMiniDuration();
-    if (lyricsPanel?.classList.contains('open')) updateLyricsHighlight(document.getElementById('gp-lyrics-content'), audio.currentTime);
     calmaBildir(false);
   });
 
@@ -28149,8 +28472,6 @@ async function renderMusicDetail(app, slug) {
   }
   document.title = `${song.title} – ${song.artist_name} | ${siteName}`;
   const isOwn = song.song_type === 'own';
-  const timedLyrics = getTimedLyrics(song);
-  const hasLyrics = !!song.lyrics?.trim() || timedLyrics.length > 0;
   const isUploader = currentUser && currentUser.id === song.uploader_id;
   const renderRecommendationSection = recommendations => (recommendations || []).length ? `
     <section class="sarki-bolum">
@@ -28216,9 +28537,10 @@ async function renderMusicDetail(app, slug) {
         ${!isOwn && song.share_reason ? `<p>${escHtml(song.share_reason)}</p>` : ''}
       </div>` : ''}
 
-      <section class="sarki-bolum sarki-sozler" id="song-lyrics-section"${hasLyrics ? '' : ' hidden'}>
+      <section class="sarki-bolum sarki-sozler" id="song-lyrics-section" hidden>
         <h2>Sözler</h2>
-        <div class="${timedLyrics.length ? 'song-lyrics-timed' : ''}" id="detail-lyrics">${hasLyrics ? lyricsLinesHTML(song.lyrics, timedLyrics) : ''}</div>
+        <div id="detail-lyrics"></div>
+        <div id="detail-lyrics-elle" hidden><h3>Elle eklenen sözler</h3><div id="detail-lyrics-elle-ic"></div></div>
       </section>
 
       <div id="song-recommendations-section">${renderRecommendationSection(song.recommendations)}</div>
@@ -28338,24 +28660,33 @@ async function renderMusicDetail(app, slug) {
   };
   ['play', 'pause', 'ended'].forEach(olay => audio.addEventListener(olay, tusuEsitle));
   tusuEsitle();
-  // Söz yoksa otomatik getir (LRCLIB)
-  if (!hasLyrics) {
-    api('/songs/' + encodeURIComponent(song.slug) + '/auto-lyrics').then(auto => {
-      const section = document.getElementById('song-lyrics-section');
-      const box = document.getElementById('detail-lyrics');
-      if (!section || !box || !auto) return;
-      const segments = Array.isArray(auto.lyrics_timed) ? auto.lyrics_timed : [];
-      if (!segments.length && !auto.lyrics) return;
-      box.innerHTML = lyricsLinesHTML(auto.lyrics || '', segments);
-      box.classList.toggle('song-lyrics-timed', segments.length > 0);
-      section.hidden = false;
-      if (segments.length) {
-        audio.addEventListener('timeupdate', () => updateLyricsHighlight(box, audio.currentTime));
-      }
-    }).catch(() => {});
-  } else if (timedLyrics.length) {
-    const box = document.getElementById('detail-lyrics');
-    audio.addEventListener('timeupdate', () => updateLyricsHighlight(box, audio.currentTime));
+  // Sozler: otomatik olanlar sarkiyla ilerler, elle eklenenler altta ayri durur.
+  {
+    const bolum = document.getElementById('song-lyrics-section'), kutu = document.getElementById('detail-lyrics');
+    const buCalan = () => (currentAudio && currentAudio === audio ? audio : window.currentSlug === song.slug ? currentAudio : null);
+    let istenen = 0;
+    const getir = async () => {
+      const sure = Math.round(Number(audio.duration) || Number(song.duration_seconds) || 0);
+      if (istenen && (istenen > 1 || !sure)) return;
+      istenen = sure || 1;
+      try {
+        const veri = await SarkiSozleri.al(song.slug, sure);
+        if (!bolum?.isConnected || !SarkiSozleri.varMi(veri)) return;
+        const oto = veri.otomatik && (veri.otomatik.zamanli?.length || veri.otomatik.metin);
+        SarkiSozleri.kur(kutu, { ses: buCalan, tur: oto ? 'otomatik' : 'elle', sekme: false });
+        SarkiSozleri.goster(kutu, veri);
+        const ikisi = Boolean(oto && veri.elle), elle = document.getElementById('detail-lyrics-elle');
+        elle.hidden = !ikisi;
+        if (ikisi) {
+          const ic = document.getElementById('detail-lyrics-elle-ic');
+          SarkiSozleri.kur(ic, { ses: buCalan, tur: 'elle', sekme: false });
+          SarkiSozleri.goster(ic, veri);
+        }
+        bolum.hidden = false;
+      } catch { istenen = 0; }
+    };
+    if (Number(audio.duration) || Number(song.duration_seconds)) getir(); else setTimeout(getir, 1800);
+    ['loadedmetadata', 'durationchange'].forEach(olay => audio.addEventListener(olay, getir));
   }
   const remasteredToggle = document.getElementById('song-remastered-toggle');
   const updateRemasteredToggle = () => {
@@ -28409,7 +28740,6 @@ async function renderMusicDetail(app, slug) {
     if(seek && !detailSeekDragging) seek.value = pct;
     if(curEl) curEl.textContent = fmt(audio.currentTime);
     syncDetailDuration();
-    if (timedLyrics.length) updateLyricsHighlight(document.getElementById('detail-lyrics'), audio.currentTime);
   });
   audio.addEventListener('ended', () => {
     playBtn.innerHTML = '<i class="fas fa-play"></i>';
@@ -32979,13 +33309,13 @@ async function renderStore(app) {
     return `<div class="store-card" data-product-id="${p.id}" data-product-type="${p.type}">
       <div class="store-card-header" style="background:${cfg.gradient}">
         ${hasSale ? `<div class="store-badge-sale">%${discountPct} İNDİRİM</div>` : ''}
-        <div class="store-card-icon">${p.type === 'red_tick' ? '<span class="store-red-tick" aria-label="Kırmızı Tik"><img src="/gobolog.png" alt="" aria-hidden="true" /></span>' : `<i class="${escHtml(p.type === 'vip' ? 'fas fa-gem' : p.type === 'plus' ? 'fas fa-plus' : p.type === 'ad_boost' ? 'fas fa-music' : p.badge_icon || cfg.icon)}"></i>`}</div>
+        <div class="store-card-icon">${p.type === 'red_tick' ? '<span class="store-red-tick" aria-label="Kırmızı Tik"><img src="/kirmizi-tik.png" alt="" aria-hidden="true" /></span>' : `<i class="${escHtml(p.type === 'vip' ? 'fas fa-gem' : p.type === 'plus' ? 'fas fa-plus' : p.type === 'ad_boost' ? 'fas fa-music' : p.badge_icon || cfg.icon)}"></i>`}</div>
         <div class="store-card-type">${escHtml(p.name)}</div>
         <div class="store-card-price-row">
           ${hasSale ? `<span class="store-price-old">${parseFloat(p.original_price).toFixed(2)} ₺</span>` : ''}
           <span class="store-price-new${Number(p.purchase_enabled) === 1 ? '' : ' is-status'}">${Number(p.purchase_enabled) === 1 ? `${parseFloat(p.price).toFixed(2)} ₺` : 'Satın alım kapalı'}</span>
         </div>
-        <div class="store-card-duration">${p.type === 'red_tick' ? '<img class="store-red-tick-mini" src="/gobolog.png" alt="" aria-hidden="true" /> Doğrulanmış hesap rozeti' : `<i class="fas fa-clock"></i> ${Number(p.duration_days) > 0 ? `${p.duration_days} günlük üyelik` : 'Süresiz'}`}</div>
+        <div class="store-card-duration">${p.type === 'red_tick' ? '<img class="store-red-tick-mini" src="/kirmizi-tik.png" alt="" aria-hidden="true" /> Doğrulanmış hesap rozeti' : `<i class="fas fa-clock"></i> ${Number(p.duration_days) > 0 ? `${p.duration_days} günlük üyelik` : 'Süresiz'}`}</div>
       </div>
       <div class="store-card-body">
         ${descriptionPreviewHTML(p.description, 'store-card-desc', 120)}
@@ -33335,7 +33665,7 @@ init();
 // Veriyi ve kontrolleri mevcut global oynatıcıdan (currentAudio + #gp-* düğmeleri) alır.
 // -------------------------------------------------------------------------
 (function () {
-  let root = null, raf = 0, lastLyricsHtml = '';
+  let root = null, raf = 0;
   const $n = id => document.getElementById(id);
   const fmt = s => { s = Math.max(0, Math.floor(Number(s) || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
@@ -33353,7 +33683,7 @@ init();
         <div class="gpn-top-label"><span class="gpn-eq" aria-hidden="true"><i></i><i></i><i></i></span> Şimdi çalıyor</div>
         <div class="gpn-top-actions" style="display:flex;align-items:center;gap:6px">
           <button type="button" class="gpn-icon-btn" id="gpn-add-playlist" data-gpn="playlist" title="Playliste ekle" aria-label="Şarkıyı playliste ekle" hidden><i class="fas fa-plus"></i></button>
-          <button type="button" class="gpn-icon-btn" data-gpn="lyrics" aria-label="Şarkı sözleri"><i class="fas fa-align-left"></i></button>
+          <button type="button" class="gpn-icon-btn" id="gpn-soz-tus" data-gpn="lyrics" aria-label="Şarkı sözleri" aria-pressed="false" hidden><i class="fas fa-align-left"></i></button>
         </div>
       </header>
       <section class="gpn-stage">
@@ -33363,7 +33693,6 @@ init();
           <div class="gpn-sleeve-ph" id="gpn-sleeve-ph"><i class="fas fa-music"></i></div>
         </div>
         <div class="gpn-lyrics" id="gpn-lyrics">
-          <div class="gpn-lyrics-scroll" id="gpn-lyrics-scroll"><p class="gpn-lyrics-empty">Bu şarkı için söz bulunamadı.</p></div>
         </div>
       </section>
       <section class="gpn-meta">
@@ -33385,14 +33714,16 @@ init();
         <button type="button" class="gpn-play" data-gpn="play" aria-label="Oynat / duraklat"><i class="fas fa-play"></i></button>
         <button type="button" class="gpn-skip" data-gpn="next" aria-label="Sonraki"><i class="fas fa-forward-step"></i></button>
         <button type="button" class="gpn-side" data-gpn="repeat" aria-label="Tekrarla"><i class="fas fa-repeat"></i></button>
-      </section>`;
+      </section>
+      <button type="button" class="gpn-soz-kart" data-gpn="lyrics" hidden aria-label="Şarkı sözlerini tam ekran aç"><span class="gpn-soz-ust"><b>Sözler</b><i class="fas fa-up-right-and-down-left-from-center" aria-hidden="true"></i></span><span class="gpn-soz-satirlar" id="gpn-soz-satirlar"></span></button>`;
     document.body.appendChild(root);
+    SarkiSozleri.kur($n('gpn-lyrics'), { ses: () => window.currentAudio });
     root.addEventListener('click', event => {
       const btn = event.target.closest('[data-gpn]');
       if (!btn) return;
       const action = btn.dataset.gpn;
       if (action === 'close') close();
-      else if (action === 'lyrics') root.classList.toggle('show-lyrics');
+      else if (action === 'lyrics') sozModu(!root.classList.contains('show-lyrics'));
       else if (action === 'play') $n('gp-play')?.click();
       else if (action === 'prev') $n('gp-prev')?.click();
       else if (action === 'next') $n('gp-next')?.click();
@@ -33435,6 +33766,7 @@ init();
       if (audio?.duration) audio.currentTime = (Number(seek.value) / 100) * audio.duration;
     });
     let swipeY = null;
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && root.classList.contains('open')) { if (root.classList.contains('show-lyrics')) sozModu(false); else close(); } });
     root.querySelector('.gpn-top').addEventListener('touchstart', e => { swipeY = e.touches[0].clientY; }, { passive: true });
     root.addEventListener('touchend', e => {
       if (swipeY !== null && e.changedTouches[0].clientY - swipeY > 90) close();
@@ -33509,20 +33841,31 @@ init();
     }
   }
 
+  function sozModu(acik) {
+    root.classList.toggle('show-lyrics', acik);
+    $n('gpn-soz-tus').setAttribute('aria-pressed', String(acik));
+    const d = $n('gpn-lyrics').__soz;
+    if (acik && d) { d.serbest = false; d.aktif = -1; }
+  }
+  let sozSarki = null, sozKart = '';
   function syncLyrics(audio) {
-    const source = $n('gp-lyrics-content');
-    const target = $n('gpn-lyrics-scroll');
-    if (!source || !target) return;
-    const html = source.innerHTML;
-    if (html !== lastLyricsHtml) {
-      lastLyricsHtml = html;
-      target.innerHTML = html && html.trim() ? html : '<p class="gpn-lyrics-empty">Bu şarkı için söz bulunamadı.</p>';
+    const veri = audio?.sozler || null;
+    if (veri !== sozSarki) {
+      sozSarki = veri; sozKart = '';
+      root.classList.toggle('has-soz', Boolean(veri));
+      $n('gpn-soz-tus').hidden = !veri;
+      if (veri) {
+        SarkiSozleri.goster($n('gpn-lyrics'), veri);
+        const sarki = audio.musicResume?.song;
+        SarkiSozleri.renk(sarki?.slug || sarki?.title || '', sarki?.cover_url || '').then(r => { if (sozSarki === veri) root.style.setProperty('--soz-renk', r); });
+      } else { $n('gpn-lyrics').innerHTML = ''; sozModu(false); }
     }
-    if (audio && typeof updateLyricsHighlight === 'function' && root.classList.contains('show-lyrics')) {
-      updateLyricsHighlight(target, audio.currentTime);
-      const active = target.querySelector('.is-active, .active, .current');
-      if (active) active.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
+    const kart = root.querySelector('.gpn-soz-kart');
+    const p = veri && SarkiSozleri.pencere(veri, audio.currentTime || 0);
+    kart.hidden = !veri;
+    if (!veri) return;
+    const html = p ? p.satirlar.map(x => `<span class="${x.simdi ? 'is-simdi' : ''}">${escHtml(x.metin)}</span>`).join('') : '<span>Sözleri görmek için dokun</span>';
+    if (html !== sozKart) { sozKart = html; $n('gpn-soz-satirlar').innerHTML = html; }
   }
 
   // Her karede DOM'a yazmak gereksiz: saniye ve yuzde degismediyse dokunma.
@@ -33551,7 +33894,7 @@ init();
     const now = performance.now();
     // Sarki degisince baslik/kapak da degisir: saniyede iki kez kontrol yeter.
     if (now - lastShown.metaAt > 500) { lastShown.metaAt = now; syncMeta(); }
-    if (now - lastShown.lyricsAt > 250) { lastShown.lyricsAt = now; syncLyrics(audio); }
+    if (now - lastShown.lyricsAt > 120) { lastShown.lyricsAt = now; syncLyrics(audio); }
     raf = requestAnimationFrame(tick);
   }
 
@@ -33559,7 +33902,6 @@ init();
     if (!document.querySelector('#global-music-player .gplayer-title')) return;
     build();
     syncMeta();
-    lastLyricsHtml = '';
     lastShown = { playing: null, cur: -1, dur: -1, pct: -1, metaAt: 0, lyricsAt: 0 };
     root.classList.add('open');
     document.body.classList.add('gpn-open');

@@ -24,6 +24,7 @@ const { createFirewall } = require('./firewall');
 const { registerAdminControl } = require('./admin-control');
 const { bilgiBul: muzikBilgiBul } = require('./music-knowledge');
 const { registerMusicService } = require('./music-service');
+const { registerLyrics } = require('./music-lyrics');
 const { registerMusicAds } = require('./music-ads');
 const { registerMusicLive } = require('./music-live');
 const fotoBenzerlik = require('./photo-similarity');
@@ -1326,6 +1327,28 @@ io.on('connection', socket => {
     socket.data.dmTypingQueue = socket.data.dmTypingQueue
       .then(() => processDmTyping(payload))
       .catch(error => console.error('[dm:typing] Yazıyor bildirimi gönderilemedi:', error.message));
+  });
+  // Grup kanalinda "yaziyor". Uyelik en fazla 30 saniyede bir yeniden dogrulanir.
+  const grupYaziyor = new Map();
+  let sonGrupYaziyor = 0;
+  socket.on('group:typing', async payload => {
+    const slug = String(payload?.slug || ''), kanalId = String(payload?.channelId || ''), anahtar = `${slug}:${kanalId}`;
+    const an = Date.now();
+    if (!slug || !/^\d{1,15}$/.test(kanalId) || (payload?.active && an - sonGrupYaziyor < 1200)) return;
+    if (payload?.active) sonGrupYaziyor = an;
+    try {
+      let k = grupYaziyor.get(anahtar);
+      if (!k || k.son < an) {
+        if (!payload?.active) return;
+        const e = await grupErisimi(slug, socket.data.user);
+        const kanal = e && (e.member || e.isPending) ? await grupKanali(e.group, kanalId) : null;
+        if (!kanal || !kanalYazilir(e, kanal) || await getActiveGroupMemberRestriction(e.group.id, e.userId)) return;
+        k = { son: an + 30000, odalar: (await kanalAlicilari(e.group, kanal)).map(a => `user:${a.user_id}`) };
+        if (grupYaziyor.size > 20) grupYaziyor.clear();
+        grupYaziyor.set(anahtar, k);
+      }
+      if (k.odalar.length) io.to(k.odalar).except(`user:${socket.data.user.id}`).emit('group:channel-update', { slug, channelId: Number(kanalId), tur: 'yaziyor', userId: Number(socket.data.user.id), active: Boolean(payload?.active) });
+    } catch (error) { console.error('[grup] yazıyor:', error.message); }
   });
   socket.on('disconnect', () => {
     for (const [conversationId, otherUserId] of socket.data.dmTypingConversations) {
@@ -6675,7 +6698,7 @@ app.get('/api/group/:slug/members', async (req, res) => {
   res.json(rows);
 });
 
-const GRUP_MESAJ_SELECT = `SELECT gm.*, u.username, u.avatar, u.avatar_removed, u.name_color, u.is_vip, u.badge_name, u.badge_icon, u.badge_color, r.content AS reply_content, r.image_url AS reply_image_url, ru.username AS reply_username, song.title AS song_title, song.artist_name AS song_artist, song.cover_url AS song_cover_url, song.audio_url AS song_audio_url, song.slug AS song_slug FROM group_messages gm LEFT JOIN users u ON gm.user_id=u.id LEFT JOIN group_messages r ON gm.reply_to_id=r.id LEFT JOIN users ru ON r.user_id=ru.id LEFT JOIN songs song ON song.id=gm.shared_song_id`;
+const GRUP_MESAJ_SELECT = `SELECT gm.*, u.username, u.avatar, u.avatar_removed, u.name_color, u.nickname, COALESCE(u.is_red_verified,0) AS is_red_verified, u.red_verified_at, u.is_vip, u.badge_name, u.badge_icon, u.badge_color, CASE WHEN r.deleted_for_all=1 THEN '' ELSE r.content END AS reply_content, CASE WHEN r.deleted_for_all=1 THEN '' ELSE r.image_url END AS reply_image_url, r.shared_gif_url AS reply_gif_url, r.voice_url AS reply_voice_url, r.shared_song_id AS reply_song_id, r.deleted_for_all AS reply_deleted, r.user_id AS reply_user_id, ru.nickname AS reply_nickname, ru.username AS reply_username, song.title AS song_title, song.artist_name AS song_artist, song.cover_url AS song_cover_url, song.audio_url AS song_audio_url, song.slug AS song_slug FROM group_messages gm LEFT JOIN users u ON gm.user_id=u.id LEFT JOIN group_messages r ON gm.reply_to_id=r.id LEFT JOIN users ru ON r.user_id=ru.id LEFT JOIN songs song ON song.id=gm.shared_song_id`;
 
 async function grupTepkileriEkle(rows) {
   if (!rows.length) return rows;
@@ -6707,11 +6730,14 @@ app.get('/api/group/:slug/messages', optionalAuth, async (req, res) => {
   }
   if (Number(kanal.can_view_history) === 0 && !e.isOwner && !e.isMod) return res.json([]);
   const before = Number.parseInt(req.query.before_id, 10) || null;
+  const aranan = String(req.query.q || '').trim().slice(0, 100);
   const { rows } = await query(`${GRUP_MESAJ_SELECT}
     WHERE gm.group_id=$1 AND gm.channel_id=$2 AND gm.deleted_for_all=0
       AND ($3::bigint IS NULL OR gm.id < $3) AND (NOT $5::boolean OR gm.is_pinned=1)
+      AND ($6='' OR gm.content ILIKE $6)
       AND NOT EXISTS (SELECT 1 FROM group_message_deletions d WHERE d.message_id=gm.id AND d.user_id=$4)
-    ORDER BY gm.id DESC LIMIT 60`, [group.id, kanal.id, before, e.userId, req.query.pinned === '1']);
+    ORDER BY gm.id DESC LIMIT 60`, [group.id, kanal.id, before, e.userId, req.query.pinned === '1',
+    aranan ? `%${aranan.replace(/[\\%_]/g, '\\$&')}%` : '']);
   res.json((await grupTepkileriEkle(rows)).reverse()); // en eskiden yeniye
 });
 
@@ -6848,6 +6874,24 @@ app.delete('/api/group/:slug/messages/:id', authMiddleware, async (req, res) => 
   }
   await query('INSERT INTO group_message_deletions (message_id,user_id) VALUES ($1,$2) ON CONFLICT (message_id,user_id) DO NOTHING', [e.mesaj.id, req.user.id]);
   res.json({ ok: true, scope: 'me' });
+});
+
+// Mesaji gorenler: kanali o mesaja kadar okumus uyeler. Okundu bilgisini kapatan gorunmez.
+app.get('/api/group/:slug/messages/:id/gorenler', authMiddleware, async (req, res) => {
+  const e = await grupMesajErisimi(req, res);
+  if (!e) return;
+  const { rows: benim } = await query('SELECT read_receipts_enabled FROM dm_user_settings WHERE user_id=$1', [req.user.id]);
+  if (Number(benim[0]?.read_receipts_enabled ?? 1) !== 1) return res.json({ kapali: true, liste: [] });
+  const { rows } = await query(`
+    SELECT u.id, u.username, u.nickname, u.avatar, u.avatar_removed, COALESCE(u.is_red_verified,0) AS is_red_verified, u.red_verified_at, r.updated_at
+    FROM group_channel_reads r
+    JOIN group_members gm ON gm.group_id=$2 AND gm.user_id=r.user_id
+    JOIN users u ON u.id=r.user_id AND COALESCE(u.is_deleted,0)=0
+    LEFT JOIN dm_user_settings ds ON ds.user_id=u.id
+    WHERE r.channel_id=$1 AND r.last_read_message_id >= $3 AND r.user_id IS DISTINCT FROM $4::bigint
+      AND COALESCE(ds.read_receipts_enabled,1)=1
+    ORDER BY r.updated_at DESC LIMIT 200`, [e.kanal.id, e.group.id, e.mesaj.id, e.mesaj.user_id]);
+  res.json({ liste: rows });
 });
 
 app.post('/api/group/:slug/messages/:id/pin', authMiddleware, async (req, res) => {
@@ -7186,7 +7230,7 @@ app.get('/api/users/:username/followers', optionalAuth, async (req, res) => {
   const userId = await canViewFollowList(req.params.username, req.user);
   if (userId === null) return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
   if (userId === false) return res.status(403).json({ error: 'Bu hesap gizli' });
-  const { rows } = await query("SELECT u.id,u.username,u.nickname,u.avatar,u.title FROM follows f JOIN users u ON u.id=f.follower_id WHERE f.following_id=$1 AND f.status='accepted' ORDER BY f.created_at DESC", [userId]);
+  const { rows } = await query("SELECT u.id,u.username,u.nickname,u.avatar,u.title,COALESCE(u.is_red_verified,0) AS is_red_verified,u.red_verified_at FROM follows f JOIN users u ON u.id=f.follower_id WHERE f.following_id=$1 AND f.status='accepted' ORDER BY f.created_at DESC", [userId]);
   res.json(rows);
 });
 
@@ -7194,7 +7238,7 @@ app.get('/api/users/:username/following', optionalAuth, async (req, res) => {
   const userId = await canViewFollowList(req.params.username, req.user);
   if (userId === null) return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
   if (userId === false) return res.status(403).json({ error: 'Bu hesap gizli' });
-  const { rows } = await query("SELECT u.id,u.username,u.nickname,u.avatar,u.title FROM follows f JOIN users u ON u.id=f.following_id WHERE f.follower_id=$1 AND f.status='accepted' ORDER BY f.created_at DESC", [userId]);
+  const { rows } = await query("SELECT u.id,u.username,u.nickname,u.avatar,u.title,COALESCE(u.is_red_verified,0) AS is_red_verified,u.red_verified_at FROM follows f JOIN users u ON u.id=f.following_id WHERE f.follower_id=$1 AND f.status='accepted' ORDER BY f.created_at DESC", [userId]);
   res.json(rows);
 });
 
@@ -13975,24 +14019,6 @@ app.get('/api/songs', async (req, res) => {
 });
 
 // Tek müzik
-// Otomatik şarkı sözleri: sanatçı/şarkı adından LRCLIB'den zamanlanmış (senkron) söz çeker, 24 saat önbellekler
-const autoLyricsCache = new Map();
-function parseLrcToSegments(lrc) {
-  const lines = [];
-  for (const raw of String(lrc || '').split(/\r?\n/)) {
-    const match = raw.match(/^\s*\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.*)$/);
-    if (!match) continue;
-    const text = match[4].trim();
-    if (!text) continue;
-    const frac = match[3] ? Number(match[3].padEnd(3, '0')) / 1000 : 0;
-    lines.push({ start: Number(match[1]) * 60 + Number(match[2]) + frac, text });
-  }
-  return lines.map((line, index) => ({
-    start: Number(line.start.toFixed(2)),
-    end: Number((index + 1 < lines.length ? lines[index + 1].start : line.start + 5).toFixed(2)),
-    text: line.text
-  })).filter(segment => segment.end > segment.start);
-}
 // "Bana gore" sekmesi: kullanicinin kendi dinleme gecmisi ile muzik
 // algoritmasini (ruh hali / tur / duygu / sanatci) tek bir siralamada birlestirir.
 // Boylece hem cok dinledikleri hem de zevkine uyan yeni sarkilar ayni listede gelir.
@@ -14235,34 +14261,13 @@ registerMusicService(app, {
   eserleriEsitle: () => muzikEserEtiketleriniEsitle()
 });
 
-app.get('/api/songs/:slug/auto-lyrics', optionalAuth, async (req, res) => {
-  const { rows } = await query("SELECT title, artist_name, lyrics, lyrics_timed FROM songs WHERE slug=$1 AND status='active'", [req.params.slug]);
-  const song = rows[0];
-  if (!song) return res.status(404).json({ error: 'Şarkı bulunamadı' });
-  let timed = song.lyrics_timed;
-  if (typeof timed === 'string') { try { timed = JSON.parse(timed); } catch { timed = []; } }
-  if (Array.isArray(timed) && timed.length) return res.json({ lyrics_timed: timed, source: 'song' });
-  const key = req.params.slug;
-  const cached = autoLyricsCache.get(key);
-  if (cached && Date.now() - cached.at < 24 * 3600 * 1000) return res.json(cached.value);
-  let value = { lyrics_timed: [], source: 'none' };
-  try {
-    const url = new URL('https://lrclib.net/api/get');
-    url.searchParams.set('track_name', String(song.title || ''));
-    url.searchParams.set('artist_name', String(song.artist_name || ''));
-    const response = await fetch(url, { signal: AbortSignal.timeout(6000), headers: { 'User-Agent': 'CigCig/1.0 (lyrics lookup)' } });
-    if (response.ok) {
-      const data = await response.json();
-      const segments = parseLrcToSegments(data?.syncedLyrics);
-      if (segments.length) value = { lyrics_timed: segments, source: 'lrclib' };
-      else if (data?.plainLyrics) value = { lyrics_timed: [], lyrics: String(data.plainLyrics).slice(0, 8000), source: 'lrclib-plain' };
-    }
-  } catch { /* ağ hatası: sözsüz devam */ }
-  autoLyricsCache.set(key, { at: Date.now(), value });
-  res.json(value);
+// Otomatik (zamanli) sarki sozleri ve sozlerin yonetimi: music-lyrics.js
+const sozServisi = registerLyrics(app, {
+  query, optionalAuth, adminMiddleware, hasAdminPermission,
+  logAction: (...args) => logAction(...args)
 });
 
-app.get('/api/songs/:slug', async (req, res) => {
+app.get('/api/songs/:slug', optionalAuth, async (req, res) => {
   const { rows } = await query(
     `SELECT s.*, u.username as uploader, u.avatar as uploader_avatar, u.is_artist,
             COALESCE((SELECT json_agg(json_build_object(
@@ -14283,7 +14288,10 @@ app.get('/api/songs/:slug', async (req, res) => {
     [req.params.slug]
   );
   if (!rows.length) return res.status(404).json({ error: 'Müzik bulunamadı' });
-  res.json(rows[0]);
+  const sarki = rows[0];
+  // Elle girilen sozler kapaliyken yalnizca yukleyen (duzenleme ekrani icin) gorur.
+  if (String(sarki.uploader_id) !== String(req.user?.id) && !(await sozServisi.ayarOku()).manuel) { sarki.lyrics = ''; sarki.lyrics_timed = []; }
+  res.json(sarki);
 });
 
 // Dinlenme sayısı artır
@@ -15015,6 +15023,7 @@ app.get('/muzik/:slug', async (req, res) => {
       AND NOT EXISTS (SELECT 1 FROM content_suspensions cs WHERE cs.content_type='song' AND cs.content_id=s.id)`, [req.params.slug]);
   if (!rows.length) return sendUncachedAppHtml(res);
   const s = rows[0];
+  const elleSozAcik = (await sozServisi.ayarOku()).manuel;
   const musicKw = `${s.title}, ${s.artist_name}, müzik, CigCig müzik, topluluk platformu, türkçe müzik`;
   const musicLd = safeJsonLd({
     '@context':'https://schema.org','@type':'MusicRecording',
@@ -15035,7 +15044,7 @@ app.get('/muzik/:slug', async (req, res) => {
        ${s.cover_url ? serverImage(s.cover_url, s.title, 'seo-hero-image') : ''}
        <h2>${escapeHtml(s.artist_name)}</h2>
        ${s.genre ? `<p class="seo-content-meta">Tür: ${escapeHtml(s.genre)}</p>` : ''}
-       ${s.lyrics ? `<div class="seo-lyrics"><h3>Müzik sözleri</h3><div class="seo-article-text">${escapeHtml(s.lyrics)}</div></div>` : ''}
+       ${s.lyrics && elleSozAcik ? `<div class="seo-lyrics"><h3>Müzik sözleri</h3><div class="seo-article-text">${escapeHtml(s.lyrics)}</div></div>` : ''}
        <p class="seo-content-meta">Yükleyen: ${serverProfileLink(s.username)}</p>
      </article>`)
   ));
@@ -17162,7 +17171,8 @@ app.get('/api/search', optionalAuth, async (req, res) => {
     photoComments.rows.forEach(r => results.push({ type: 'photo_comment', title: 'Fotoğraf yorumu', excerpt: r.content, route: `/foto/${r.photo_id}`, author: r.author, created_at: r.created_at }));
     videos.rows.forEach(r => results.push({ type: r.is_reals ? 'reals' : 'video', title: r.title, excerpt: [r.description, r.sound_name].filter(Boolean).join(' · '), route: `/${r.is_reals ? 'reals' : 'video'}/${r.slug}`, author: r.author, created_at: r.created_at }));
     videoComments.rows.forEach(r => results.push({ type: r.is_reals ? 'reals_comment' : 'video_comment', title: r.title, excerpt: r.content, route: `/${r.is_reals ? 'reals' : 'video'}/${r.slug}`, author: r.author, created_at: r.created_at }));
-    songs.rows.forEach(r => results.push({ type: 'song', title: r.title, excerpt: [r.artist_name, r.genre, r.lyrics].filter(Boolean).join(' · '), route: `/muzik/${r.slug}`, author: r.author, created_at: r.created_at }));
+    const elleSozAcik = (await sozServisi.ayarOku()).manuel;
+    songs.rows.forEach(r => results.push({ type: 'song', title: r.title, excerpt: [r.artist_name, r.genre, elleSozAcik ? r.lyrics : ''].filter(Boolean).join(' · '), route: `/muzik/${r.slug}`, author: r.author, created_at: r.created_at }));
     books.rows.forEach(r => results.push({ type: 'book', title: r.title, excerpt: [r.preface, r.karakterler, r.kadro].filter(Boolean).join(' · '), route: `/kitap/${r.slug}`, author: r.author, author_name: r.author_name, created_at: r.created_at }));
     bookPages.rows.forEach(r => results.push({ type: 'book_page', title: `${r.title} · ${r.page_title}`, excerpt: bookPagePlainText(r.content), route: `/kitap/${r.slug}/sayfa/${r.page_slug}`, author: r.author, author_name: r.author_name, created_at: r.created_at }));
     users.rows.forEach(r => results.push({ type: 'profile', title: `@${r.username}`, excerpt: [r.title, r.bio, r.location].filter(Boolean).join(' · '), route: `/profil/${profileRouteKey(r.username)}`, author: r.username, avatar: r.avatar, created_at: r.created_at }));
@@ -18159,6 +18169,8 @@ app.get('/api/conversations', authMiddleware, async (req, res) => {
       CASE WHEN c.user1_id=$1 THEN u2.avatar_removed ELSE u1.avatar_removed END as other_avatar_removed,
       CASE WHEN c.user1_id=$1 THEN u2.id ELSE u1.id END as other_id,
       CASE WHEN c.user1_id=$1 THEN u2.name_color ELSE u1.name_color END as other_name_color,
+      COALESCE(CASE WHEN c.user1_id=$1 THEN u2.is_red_verified ELSE u1.is_red_verified END,0) as other_is_red_verified,
+      CASE WHEN c.user1_id=$1 THEN u2.red_verified_at ELSE u1.red_verified_at END as other_red_verified_at,
       CASE WHEN COALESCE(viewer_dm_settings.read_receipts_enabled,1)=1
         AND COALESCE(other_dm_settings.read_receipts_enabled,1)=1
         THEN CASE WHEN c.user1_id=$1 THEN COALESCE(c.read_until_user2,0) ELSE COALESCE(c.read_until_user1,0) END
@@ -18222,6 +18234,8 @@ app.get('/api/conversations/hidden', authMiddleware, async (req, res) => {
       CASE WHEN c.user1_id=$1 THEN u2.avatar_removed ELSE u1.avatar_removed END as other_avatar_removed,
       CASE WHEN c.user1_id=$1 THEN u2.id ELSE u1.id END as other_id,
       CASE WHEN c.user1_id=$1 THEN u2.name_color ELSE u1.name_color END as other_name_color,
+      COALESCE(CASE WHEN c.user1_id=$1 THEN u2.is_red_verified ELSE u1.is_red_verified END,0) as other_is_red_verified,
+      CASE WHEN c.user1_id=$1 THEN u2.red_verified_at ELSE u1.red_verified_at END as other_red_verified_at,
       COALESCE(viewer_dm_settings.show_online_status,1)=1
         AND COALESCE(other_dm_settings.show_online_status,1)=1 AS other_presence_visible,
       CASE WHEN COALESCE(viewer_dm_settings.show_online_status,1)=1
@@ -18270,6 +18284,8 @@ app.post('/api/conversations/unlock', authMiddleware, async (req, res) => {
       CASE WHEN c.user1_id=$1 THEN u2.avatar_removed ELSE u1.avatar_removed END as other_avatar_removed,
       CASE WHEN c.user1_id=$1 THEN u2.id ELSE u1.id END as other_id,
       CASE WHEN c.user1_id=$1 THEN u2.name_color ELSE u1.name_color END as other_name_color,
+      COALESCE(CASE WHEN c.user1_id=$1 THEN u2.is_red_verified ELSE u1.is_red_verified END,0) as other_is_red_verified,
+      CASE WHEN c.user1_id=$1 THEN u2.red_verified_at ELSE u1.red_verified_at END as other_red_verified_at,
       COALESCE(viewer_dm_settings.show_online_status,1)=1
         AND COALESCE(other_dm_settings.show_online_status,1)=1 AS other_presence_visible,
       CASE WHEN COALESCE(viewer_dm_settings.show_online_status,1)=1
@@ -18490,7 +18506,7 @@ const CIGCIG_LOCKED_ERROR = 'CigCig bildirim sohbetinde bu işlem yapılamaz; ya
 
 app.get('/api/conversation/:username', authMiddleware, async (req, res) => {
   const { rows: target } = await query(`
-    SELECT u.id,u.username,u.nickname,u.avatar,u.avatar_removed,u.name_color,u.is_private,
+    SELECT u.id,u.username,u.nickname,u.avatar,u.avatar_removed,u.name_color,u.is_private,COALESCE(u.is_red_verified,0) AS is_red_verified,u.red_verified_at,
       COALESCE(viewer_dm_settings.show_online_status,1)=1
         AND COALESCE(other_dm_settings.show_online_status,1)=1 AS presence_visible,
       CASE WHEN COALESCE(viewer_dm_settings.show_online_status,1)=1
@@ -22049,7 +22065,7 @@ initDb().then(() => {
         query(`SELECT * FROM group_channels WHERE group_id=$1 ${KANAL_SIRASI}`, [grupId]),
         query('SELECT id, name, position FROM group_channel_categories WHERE group_id=$1 ORDER BY position ASC, id ASC', [grupId]),
         e.isPending ? { rows: [] } : query(`
-          SELECT gm.user_id, gm.role, gm.joined_at, gm.muted_until, u.username, u.nickname, u.avatar, u.avatar_removed, u.name_color, u.is_vip,
+          SELECT gm.user_id, gm.role, gm.joined_at, gm.muted_until, u.username, u.nickname, u.avatar, u.avatar_removed, u.name_color, u.is_vip, COALESCE(u.is_red_verified,0) AS is_red_verified, u.red_verified_at,
             COALESCE((SELECT json_agg(mr.role_id) FROM group_member_roles mr WHERE mr.group_id=gm.group_id AND mr.user_id=gm.user_id), '[]'::json) AS role_ids
           FROM group_members gm JOIN users u ON u.id=gm.user_id AND COALESCE(u.is_deleted,0)=0
           WHERE gm.group_id=$1 ORDER BY LOWER(COALESCE(NULLIF(u.nickname,''),u.username))`, [grupId]),

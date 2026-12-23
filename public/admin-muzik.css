@@ -107,3 +107,14 @@
   .mz-kol { grid-template-columns: minmax(0, 1fr) auto; } .mz-kol-yol { grid-column: 1 / -1; grid-row: 2; }
   .mz-oneri-ust, .mz-is { flex-wrap: wrap; } .mr-olasi > div { grid-template-columns: minmax(0, 1fr) 46px; } .mr-olasi .mz-cubuk-yol { grid-column: 1 / -1; grid-row: 2; } .mr-olasi .mr-red { grid-column: 1 / -1; }
 }
+
+/* Şarkı sözleri */
+label.mz-is { cursor: pointer; }
+.mz-anahtar { appearance: none; -webkit-appearance: none; position: relative; width: 44px !important; height: 25px !important; min-height: 0 !important; flex: 0 0 44px; margin: 0; padding: 0; border: 0 !important; border-radius: 13px !important; background: rgba(127,127,127,.42) !important; cursor: pointer; transition: background .15s; }
+.mz-anahtar::before { content: ""; position: absolute; top: 3px; left: 3px; width: 19px; height: 19px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.mz-anahtar:checked { background: #22a55a !important; }
+.mz-anahtar:checked::before { transform: translateX(19px); }
+.mz-anahtar:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.mz-soz-on { display: grid; gap: 4px; max-height: 170px; margin: 4px 0 12px; padding: 10px 12px; overflow-y: auto; border-radius: 9px; background: rgba(127,127,127,.09); font-size: 13.5px; }
+.mz-soz-on div { display: flex; gap: 12px; }
+.mz-soz-on time { flex: 0 0 38px; opacity: .6; font-variant-numeric: tabular-nums; }

@@ -135,13 +135,13 @@ function mzAlgoCiz(main) {
     <header class="cc-hero"><div class="cc-hero-icon"><i class="fas fa-wave-square"></i></div>
       <div class="cc-hero-text"><h1>Müzik algoritması</h1><p>Sıradaki şarkıyı ve “Bana göre” listesini seçen motor. ${v.ayar.enabled ? '<span class="cc-pill cc-pill--on"><i class="fas fa-circle"></i> Çalışıyor</span>' : '<span class="cc-pill cc-pill--danger"><i class="fas fa-circle"></i> Kapalı</span>'}</p></div>
       ${mzGunSecici(mzD.gun)}</header>
-    ${mzSekmeler([['genel', 'Genel bakış', 'fa-chart-line'], ['ayar', 'Ayarlar', 'fa-sliders'], ['deneme', 'Canlı deneme', 'fa-flask'], ['etiket', 'Şarkı etiketleri', 'fa-tags'], ['ogrenme', 'Öğrenme', 'fa-brain']], mzD.sekme)}
+    ${mzSekmeler([['genel', 'Genel bakış', 'fa-chart-line'], ['ayar', 'Ayarlar', 'fa-sliders'], ['deneme', 'Canlı deneme', 'fa-flask'], ['etiket', 'Şarkı etiketleri', 'fa-tags'], ['sozler', 'Şarkı sözleri', 'fa-align-left'], ['ogrenme', 'Öğrenme', 'fa-brain']], mzD.sekme)}
     <div class="mz-govde" id="mz-govde"></div></div>`;
   main.querySelectorAll('[data-sekme]').forEach(b => b.addEventListener('click', () => { mzD.sekme = b.dataset.sekme; mzAlgoCiz(main); }));
   main.querySelectorAll('[data-gun]').forEach(b => b.addEventListener('click', () => { mzD.gun = Number(b.dataset.gun); renderMusicAlgorithm(main).catch(e => toast(e.message, 'error')); }));
   mzSekmeGoster(main);
   const g = main.querySelector('#mz-govde');
-  ({ genel: mzGenel, ayar: mzAyarlar, deneme: mzDeneme, etiket: mzEtiketler, ogrenme: mzOgrenme })[mzD.sekme](g, main);
+  ({ genel: mzGenel, ayar: mzAyarlar, deneme: mzDeneme, etiket: mzEtiketler, sozler: mzSozler, ogrenme: mzOgrenme })[mzD.sekme](g, main);
 }
 
 function mzGenel(g) {
@@ -318,6 +318,113 @@ function mzEtiketler(g, main) {
     } catch (x) { durum.textContent = `${yazilan} şarkı etiketlendi. Durdu: ${x.message}`; }
   });
   adminApi('/music-engine/songs?limit=500').then(r => mzHarita(g, r.liste)).catch(e => { const h = g.querySelector('#mz-harita'); if (h) h.innerHTML = `<div class="cc-empty cc-empty--error">${escHtml(e.message)}</div>`; });
+}
+
+/* ---------------- Sarki sozleri ---------------- */
+const mzS = { q: '', filtre: '', sayfa: 0, tariyor: false };
+const MZ_SOZ = { zamanli: ['Zamanlı', 'on'], duz: ['Zamansız', 'warn'], yok: ['Bulunamadı', 'danger'] };
+const mzSure = s => { s = Math.round(Number(s) || 0); return s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '–'; };
+const mzSozDurum = s => s.hidden ? '<span class="cc-pill cc-pill--danger">Gizli</span>' : !s.status ? '<span class="cc-pill">Aranmadı</span>'
+  : `<span class="cc-pill cc-pill--${MZ_SOZ[s.status][1]}">${s.status === 'zamanli' && s.timing === 'tahmin' ? 'Zamanı tahmini' : MZ_SOZ[s.status][0]}</span>`;
+
+async function mzSozler(g, main) {
+  g.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+  const oku = () => adminApi(`/lyrics?q=${encodeURIComponent(mzS.q)}&filter=${mzS.filtre}&offset=${mzS.sayfa * 25}`);
+  let v;
+  try { v = await oku(); } catch (e) { g.innerHTML = `<div class="cc-empty cc-empty--error">${escHtml(e.message)}</div>`; return; }
+  if (!g.isConnected) return;
+  const kpi = () => { const n = v.sayi, bulunan = n.zamanli + n.duz; return `
+    <div class="cc-kpi"><span>Zamanlı söz</span><strong>${mzSayi(n.zamanli)}</strong><em>Şarkıyla satır satır ilerler</em></div>
+    <div class="cc-kpi"><span>Zamansız söz</span><strong>${mzSayi(n.duz)}</strong><em>Düz metin olarak görünür</em></div>
+    <div class="cc-kpi"><span>Bulunamayan</span><strong>${mzSayi(n.yok)}</strong><em>${n.toplam - n.aranmadi ? mzYuzde(bulunan / (n.toplam - n.aranmadi)) : '–'} oranında bulundu</em></div>
+    <div class="cc-kpi"><span>Elle girilen</span><strong>${mzSayi(n.elle)}</strong><em>Yükleyenin eklediği sözler</em></div>`; };
+  const anahtar = (ad, id, acik, metin) => `<label class="mz-is"><div><b>${ad}</b><small>${metin}</small></div><input type="checkbox" class="mz-anahtar" role="switch" data-ayar="${id}" ${acik ? 'checked' : ''}></label>`;
+  g.innerHTML = `<div class="cc-kpis" id="mz-soz-kpi">${kpi()}</div>
+    <div class="cc-split">
+      <section class="cc-card"><div class="cc-card-head"><h2>Hangi sözler görünsün?</h2></div>
+        ${anahtar('Otomatik sözler', 'otomatik', v.ayar.otomatik, 'Şarkı çalarken yeri geldikçe ilerleyen sözler. LRCLIB arşivinden alınır.')}
+        ${anahtar('Elle girilen sözler', 'manuel', v.ayar.manuel, 'Yükleyenlerin yazdığı sözler. Kapatınca sitede hiçbir yerde görünmez, silinmez. Açıkken otomatik sözlerin altında ayrı durur.')}</section>
+      <section class="cc-card"><div class="cc-card-head"><h2>Sözleri önceden bul</h2></div>
+        <div class="mz-is"><div><b>Aranmamış şarkıları tara</b><small>Sözler şarkı ilk çalındığında kendiliğinden aranır. Buradan hepsi önceden bulunabilir. Arşiv yavaş yanıt verdiği için şarkı başına birkaç saniye sürer.</small></div><button type="button" class="cc-btn" id="mz-soz-tara"></button></div>
+        <p class="cc-muted" id="mz-soz-durum" role="status"></p></section></div>
+    <section class="cc-card"><div class="cc-card-head"><h2>Şarkılar</h2></div>
+      <div class="cc-toolbar"><div class="cc-search"><i class="fas fa-magnifying-glass"></i><input type="search" id="mz-soz-q" placeholder="Şarkı veya sanatçı ara" value="${escHtml(mzS.q)}"></div>
+        <select id="mz-soz-f" aria-label="Süzgeç">${[['', 'Hepsi'], ['zamanli', 'Zamanlı'], ['tahmin', 'Zamanı tahmini'], ['duz', 'Zamansız'], ['yok', 'Bulunamayan'], ['aranmadi', 'Aranmamış'], ['elle', 'Elle sözü olan'], ['gizli', 'Gizlenen']].map(([d, a]) => `<option value="${d}" ${d === mzS.filtre ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
+      <div id="mz-soz-liste"></div></section>`;
+  const listeCiz = () => {
+    const son = Math.max(1, Math.ceil(v.toplam / 25));
+    g.querySelector('#mz-soz-liste').innerHTML = (v.liste.map(s => `<div class="mz-is"><div><b>${escHtml(s.title)}</b><small>${escHtml(s.artist_name || '')}${Number(s.duration_seconds) ? ` · ${mzSure(s.duration_seconds)}` : ''}${s.elle ? ' · elle sözü var' : ''}</small></div>${mzSozDurum(s)}<button type="button" class="cc-btn" data-soz="${s.id}">Düzenle</button></div>`).join('') || mzBos('Bu süzgece uyan şarkı yok.'))
+      + (son > 1 ? `<div class="cc-toolbar" style="justify-content:center"><button type="button" class="cc-btn" data-sayfa="-1" ${mzS.sayfa ? '' : 'disabled'}>Önceki</button><span class="cc-muted">${mzS.sayfa + 1} / ${son}</span><button type="button" class="cc-btn" data-sayfa="1" ${mzS.sayfa + 1 < son ? '' : 'disabled'}>Sonraki</button></div>` : '');
+  };
+  const tazele = async () => { try { v = await oku(); if (!g.isConnected) return; g.querySelector('#mz-soz-kpi').innerHTML = kpi(); listeCiz(); tusYaz(); } catch (e) { toast(e.message, 'error'); } };
+  const tus = g.querySelector('#mz-soz-tara'), durum = g.querySelector('#mz-soz-durum');
+  const tusYaz = () => { tus.innerHTML = mzS.tariyor ? '<i class="fas fa-stop"></i> Durdur' : `<i class="fas fa-magnifying-glass"></i> Tara (${mzSayi(v.sayi.aranmadi)})`; tus.disabled = !mzS.tariyor && !v.sayi.aranmadi; };
+  listeCiz(); tusYaz();
+  g.querySelectorAll('[data-ayar]').forEach(k => k.addEventListener('change', async () => {
+    k.disabled = true;
+    try { v.ayar = (await adminApi('/lyrics/settings', { method: 'PUT', body: JSON.stringify({ [k.dataset.ayar]: k.checked }) })).ayar; toast(k.dataset.ayar === 'manuel' ? (k.checked ? 'Elle girilen sözler görünüyor' : 'Elle girilen sözler gizlendi') : (k.checked ? 'Otomatik sözler görünüyor' : 'Otomatik sözler gizlendi')); }
+    catch (e) { k.checked = !k.checked; toast(e.message, 'error'); }
+    k.disabled = false;
+  }));
+  let z; g.querySelector('#mz-soz-q').addEventListener('input', e => { clearTimeout(z); z = setTimeout(() => { mzS.q = e.target.value.trim(); mzS.sayfa = 0; tazele(); }, 250); });
+  g.querySelector('#mz-soz-f').addEventListener('change', e => { mzS.filtre = e.target.value; mzS.sayfa = 0; tazele(); });
+  g.querySelector('#mz-soz-liste').addEventListener('click', e => {
+    const s = e.target.closest('[data-soz]'), p = e.target.closest('[data-sayfa]');
+    if (p) { mzS.sayfa += Number(p.dataset.sayfa); tazele(); }
+    if (s) mzSozDuzenle(Number(s.dataset.soz), tazele);
+  });
+  tus.addEventListener('click', async () => {
+    if (mzS.tariyor) { mzS.tariyor = false; tus.disabled = true; return; }
+    mzS.tariyor = true; tusYaz();
+    let islenen = 0, bulunan = 0, son = '';
+    try {
+      while (mzS.tariyor && g.isConnected) {
+        const r = await adminApi('/lyrics/scan', { method: 'POST', body: '{}' });
+        islenen += r.islenen; bulunan += r.bulunan;
+        durum.textContent = `${islenen} şarkı arandı, ${bulunan} tanesinin sözü bulundu. Kalan: ${r.kalan}`;
+        if (!r.kalan || !r.islenen) break;
+      }
+      son = `${islenen} şarkı arandı, ${bulunan} tanesinin sözü bulundu.`;
+    } catch (x) { son = `${islenen} şarkı arandı. Durdu: ${x.message}`; }
+    mzS.tariyor = false;
+    if (g.isConnected) { durum.textContent = son; tazele(); }
+  });
+}
+
+async function mzSozDuzenle(id, bitince) {
+  let d;
+  try { d = await adminApi('/lyrics/' + id); } catch (e) { return toast(e.message, 'error'); }
+  const ciz = () => {
+    const o = d.otomatik, s = d.sarki, ilk = (o?.satirlar || []).slice(0, 6);
+    showModal('Şarkı sözleri', `<div class="mz">
+      <p style="margin:0 0 12px"><b>${escHtml(s.title)}</b><br><span class="cc-muted">${escHtml(s.artist_name || '')} · ${mzSure(s.sure)}</span></p>
+      ${o ? `<div class="mz-is"><div><b>${mzSozDurum(o)}</b><small>${o.source === 'ses' ? 'Sesten çıkarıldı' : o.source_title ? `${escHtml(o.source_artist)} – ${escHtml(o.source_title)} (${mzSure(o.source_duration)})` : 'Arşivde eşleşme yok'}</small></div>${o.status !== 'yok' ? `<button type="button" class="cc-btn" id="mzs-gizle">${Number(o.hidden) ? 'Göster' : 'Gizle'}</button>` : ''}</div>` : '<p class="cc-muted">Bu şarkının sözleri henüz aranmadı.</p>'}
+      ${o?.status === 'zamanli' ? `<div class="mz-is" style="flex-wrap:wrap"><div><b>Zaman kaydırma</b><small>Sözler erken geliyorsa artır, geç geliyorsa azalt (saniye)</small></div><span style="display:flex;gap:6px"><button type="button" class="cc-btn" data-kay="-0.5" aria-label="Yarım saniye azalt">−0,5</button><input type="number" step="0.1" min="-120" max="120" id="mzs-kay" value="${(o.offset_ms / 1000).toFixed(1)}" style="width:84px"><button type="button" class="cc-btn" data-kay="0.5" aria-label="Yarım saniye artır">+0,5</button><button type="button" class="cc-btn cc-btn--primary" id="mzs-kay-yaz">Kaydet</button></span></div>
+        <div class="mz-soz-on">${ilk.map(p => `<div><time>${mzSure(p.start)}</time><span>${escHtml(p.text)}</span></div>`).join('')}</div>` : ''}
+      <div class="mz-is"><div><b>Başka kayıt seç</b><small>Arşivde şarkı ve sanatçı adıyla ara. Süresi şarkınınkine en yakın olan en iyi oturur.</small></div></div>
+      <div class="cc-toolbar"><div class="cc-search"><i class="fas fa-magnifying-glass"></i><input type="search" id="mzs-q" placeholder="Sanatçı ve şarkı adı"></div><button type="button" class="cc-btn" id="mzs-ara">Ara</button></div>
+      <div id="mzs-adaylar"></div>
+      <div class="cc-toolbar" style="justify-content:flex-end"><button type="button" class="cc-btn" id="mzs-oto"><i class="fas fa-rotate"></i> Otomatik bul</button>${d.sesten ? '<button type="button" class="cc-btn" id="mzs-ses" title="OpenAI hesabından ücretlendirilir"><i class="fas fa-wand-magic-sparkles"></i> Sesten çıkar</button>' : ''}</div></div>`);
+    const b = q => document.querySelector(q);
+    const yap = async (tus, yol, secenek, mesaj) => { const yazi = tus.innerHTML; tus.disabled = true; tus.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; try { const r = await adminApi(`/lyrics/${id}${yol}`, secenek); d.otomatik = r.otomatik; toast(mesaj); ciz(); bitince(); } catch (e) { toast(e.message, 'error'); tus.disabled = false; tus.innerHTML = yazi; } };
+    b('#mzs-gizle')?.addEventListener('click', e => yap(e.currentTarget, '', { method: 'PUT', body: JSON.stringify({ hidden: !Number(o.hidden) }) }, Number(o.hidden) ? 'Sözler görünüyor' : 'Sözler gizlendi'));
+    document.querySelectorAll('[data-kay]').forEach(k => k.addEventListener('click', () => { b('#mzs-kay').value = (Number(b('#mzs-kay').value) + Number(k.dataset.kay)).toFixed(1); }));
+    b('#mzs-kay-yaz')?.addEventListener('click', e => yap(e.currentTarget, '', { method: 'PUT', body: JSON.stringify({ offset_ms: Math.round(Number(b('#mzs-kay').value) * 1000) }) }, 'Zaman kaydedildi'));
+    b('#mzs-oto').addEventListener('click', e => yap(e.currentTarget, '/ara', { method: 'POST', body: '{}' }, 'Yeniden arandı'));
+    b('#mzs-ses')?.addEventListener('click', async e => { const t = e.currentTarget; if (await ccConfirm('Şarkının ses dosyası sözleri çıkarmak için OpenAI’a gönderilecek. Devam edilsin mi?')) yap(t, '/ses', { method: 'POST', body: '{}' }, 'Sözler sesten çıkarıldı'); });
+    const ara = async () => {
+      const kutu = b('#mzs-adaylar'); kutu.innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+      try {
+        const { liste } = await adminApi(`/lyrics/${id}/adaylar?q=${encodeURIComponent(b('#mzs-q').value.trim())}`);
+        if (!kutu.isConnected) return;
+        kutu.innerHTML = liste.map(k => `<div class="mz-is"><div><b>${escHtml(k.ad)}</b><small>${escHtml(k.sanatci)} · ${mzSure(k.sure)}${k.fark === null ? '' : Math.abs(k.fark) <= 3 ? ' · süre tutuyor' : ` · ${Math.abs(k.fark)} sn ${k.fark > 0 ? 'uzun' : 'kısa'}`}${k.zamanli ? '' : ' · zamansız'}</small></div><button type="button" class="cc-btn" data-sec="${k.id}">Seç</button></div>`).join('') || mzBos('Kayıt bulunamadı.');
+      } catch (e) { kutu.innerHTML = `<div class="cc-empty cc-empty--error">${escHtml(e.message)}</div>`; }
+    };
+    b('#mzs-ara').addEventListener('click', ara);
+    b('#mzs-q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ara(); } });
+    b('#mzs-adaylar').addEventListener('click', e => { const t = e.target.closest('[data-sec]'); if (t) yap(t, '/sec', { method: 'POST', body: JSON.stringify({ source_id: Number(t.dataset.sec) }) }, 'Sözler değiştirildi'); });
+  };
+  ciz();
 }
 
 function mzHarita(g, liste) {
