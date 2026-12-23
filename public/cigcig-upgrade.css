@@ -6016,3 +6016,26 @@ html[data-theme="light"] { --calan: #0f7a37; }
 @media (prefers-reduced-motion: reduce) { .is-oynuyor .calan-eq i { animation: none; transform: scaleY(.6); } .is-oynuyor .calan-eq i:nth-child(2) { transform: scaleY(1); } }
 /* Telefonda kapak, daralan kutusundan tasip basliga yapisiyordu. */
 @media (max-width: 760px) { .pl-song-info .music-cover-wrap .music-cover { width: 100% !important; height: 100% !important; } }
+
+/* === Arkadasim su an dinliyor === */
+.dinleyen { position: absolute; right: -6px; bottom: -6px; z-index: 3; display: flex; align-items: center; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; animation: dinleyenGel .22s ease-out; -webkit-tap-highlight-color: transparent; }
+/* Dokunma alani yalnizca disa dogru buyur; kapaktaki oynat tusunu calmaz. */
+.dinleyen::after { content: ""; position: absolute; inset: 0 -9px -9px 0; }
+.dinleyen-yuz { position: relative; display: grid; place-items: center; width: 20px; height: 20px; flex: 0 0 auto; box-sizing: border-box; overflow: hidden; border: 2px solid var(--calan); border-radius: 50%; background: #2a2a30; color: #fff; box-shadow: 0 0 0 2px var(--bg-card, #16161a); }
+.dinleyen .dinleyen-yuz + .dinleyen-yuz { margin-left: -7px; }
+.dinleyen-yuz img { width: 100% !important; height: 100% !important; object-fit: cover !important; border-radius: 50%; display: block; }
+.dinleyen-yuz b, .dinleyen-fazla { font-size: 9px; font-weight: 800; line-height: 1; }
+.dinleyen-canli { position: absolute; right: -4px; bottom: -3px; display: flex; align-items: flex-end; justify-content: center; gap: 1px; width: 11px; height: 11px; padding: 2.5px 2px; box-sizing: border-box; border-radius: 50%; background: var(--calan); }
+.dinleyen-canli i { width: 1.5px; height: 100%; border-radius: 1px; background: #08130b; transform-origin: bottom; animation: calanEq 1.1s ease-in-out infinite; }
+.dinleyen-canli i:nth-child(2) { animation-delay: -.4s; animation-duration: .9s; } .dinleyen-canli i:nth-child(3) { animation-delay: -.7s; }
+.dinleyen.is-cok .dinleyen-canli { bottom: auto; top: -6px; }
+.dinleyen:focus-visible { outline: 2px solid var(--calan); outline-offset: 4px; border-radius: 12px; }
+.song-recommendation-art > .dinleyen { right: 4px; bottom: 4px; }
+.profile-song-card { position: relative; } .profile-song-card > .dinleyen { right: 10px; top: 10px; bottom: auto; }
+.song-detail-cover-wrap > .dinleyen { right: 10px; bottom: 10px; } .song-detail-cover-wrap > .dinleyen .dinleyen-yuz { width: 36px; height: 36px; } .song-detail-cover-wrap > .dinleyen .dinleyen-canli { width: 16px; height: 16px; padding: 4px 3px; } .song-detail-cover-wrap > .dinleyen .dinleyen-canli i { width: 2px; } .song-detail-cover-wrap > .dinleyen .dinleyen-yuz b, .song-detail-cover-wrap > .dinleyen .dinleyen-fazla { font-size: 13px; }
+@keyframes dinleyenGel { from { opacity: 0; transform: scale(.6); } }
+.dinleyen-balon { position: fixed; z-index: 8600; min-width: 190px; max-width: min(280px, calc(100vw - 20px)); max-height: 50vh; overflow-y: auto; padding: 8px; border-radius: 14px; border: 1px solid var(--border, rgba(255,255,255,.12)); background: var(--bg-card2, #1c1c22); box-shadow: 0 16px 44px rgba(0,0,0,.45); animation: dinleyenGel .14s ease-out; }
+.dinleyen-balon p { margin: 4px 8px 6px; font-size: 12px; color: var(--calan); font-weight: 700; }
+.dinleyen-balon a { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border-radius: 10px; color: var(--text-primary, #fff); text-decoration: none; } .dinleyen-balon a:hover { background: rgba(127,127,127,.14); }
+.dinleyen-balon .dinleyen-yuz { width: 32px; height: 32px; box-shadow: none; } .dinleyen-balon .dinleyen-yuz b { font-size: 13px; } .dinleyen-balon a > span:last-child { min-width: 0; } .dinleyen-balon a b, .dinleyen-balon small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dinleyen-balon a > span > b { font-size: 13.5px; } .dinleyen-balon small { font-size: 12px; color: var(--text-secondary, #a5a5b0); }
+@media (prefers-reduced-motion: reduce) { .dinleyen, .dinleyen-balon, .dinleyen-canli i { animation: none; } }

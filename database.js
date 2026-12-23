@@ -2192,6 +2192,7 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS show_listening SMALLINT NOT NULL DEFAULT 1",
     // === Muzik motoru: dinleme sinyalleri ve dinleyici tepkileri ===
     `CREATE TABLE IF NOT EXISTS song_traits (
       song_id BIGINT PRIMARY KEY REFERENCES songs(id) ON DELETE CASCADE,

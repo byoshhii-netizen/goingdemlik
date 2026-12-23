@@ -4294,6 +4294,7 @@ function syncRealtimeSocket() {
     realtimeSocket?.disconnect();
     realtimeSocket = null;
     realtimeSocketToken = null;
+    ArkadasDinliyor.bagla(null);
     return;
   }
   if (realtimeSocket && realtimeSocketToken === currentToken) return;
@@ -4301,6 +4302,7 @@ function syncRealtimeSocket() {
   realtimeSocketToken = currentToken;
   realtimeSocket = window.io({ auth: { token: currentToken } });
   window.CigCigCall?.attachSocket(realtimeSocket);
+  ArkadasDinliyor.bagla(realtimeSocket);
   // Hesap uzerinden calma: durum ve komutlar tum cihazlara anlik yayilir.
   realtimeSocket.on('playback:state', veri => {
     if (!veri?.state) return;
@@ -15905,6 +15907,10 @@ async function renderSettingsSection(section) {
           <input type="checkbox" id="settings-youtube-switch" ${on ? 'checked' : ''} />
           <span><strong>YouTube müzikleri listelensin</strong><small>Kapatırsan müzik listelerinde yalnızca ${escHtml(siteName)} müzikleri çıkar. Playlistlerindeki YouTube şarkıları çalmaya devam eder.</small></span>
         </label>
+        <label class="app-lock-toggle" for="settings-listening-switch">
+          <input type="checkbox" id="settings-listening-switch" disabled />
+          <span><strong>Dinlediğim müzik arkadaşlarıma görünsün</strong><small id="settings-listening-help">Açıkken, o an çalan şarkının köşesinde arkadaşların profil fotoğrafını görür. Şarkı durunca kaybolur. Yalnızca karşılıklı takipleştiğin kişiler görebilir.</small></span>
+        </label>
       </div>
     </section>
     <section class="card listen-history-card">
@@ -15917,6 +15923,21 @@ async function renderSettingsSection(section) {
       const enabled = event.currentTarget.checked;
       setMusicYouTubeEnabled(enabled);
       toast(enabled ? 'YouTube müzikleri listelenecek.' : 'Artık yalnızca sitenin müzikleri listelenecek.');
+    });
+    const dinlemeSalteri = document.getElementById('settings-listening-switch');
+    api('/me/music-privacy').then(ayar => {
+      if (!dinlemeSalteri?.isConnected) return;
+      dinlemeSalteri.checked = ayar.show_listening; dinlemeSalteri.disabled = false;
+      if (!ayar.show_online_status) document.getElementById('settings-listening-help').textContent = 'Mesaj ayarlarında çevrimiçi durumunu gizlediğin için, bu açık olsa da dinlediğin müzik kimseye görünmez.';
+    }).catch(error => toast(error.message || 'Ayar okunamadı.', 'error'));
+    dinlemeSalteri?.addEventListener('change', async () => {
+      const acik = dinlemeSalteri.checked;
+      dinlemeSalteri.disabled = true;
+      try {
+        await api('/me/music-privacy', { method: 'PUT', body: JSON.stringify({ show_listening: acik }) });
+        toast(acik ? 'Arkadaşların ne dinlediğini görebilecek.' : 'Dinlediğin müzik artık kimseye görünmüyor.');
+      } catch (error) { dinlemeSalteri.checked = !acik; toast(error.message || 'Kaydedilemedi.', 'error'); }
+      dinlemeSalteri.disabled = false;
     });
     renderListeningHistory();
     return;
@@ -25284,6 +25305,7 @@ const MuzikSinyal = (() => {
  * ====================================================================== */
 const CalanIsaret = (() => {
   const SATIR = '.music-row, .pl-song-row, .song-recommendation-card, .profile-song-card';
+  const EKRAN = SATIR + ', .song-detail-cover-wrap';
   const LISTE = '.pl-browse-card, .pl-card';
   const CUBUK = '<span class="calan-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
   let sonAnahtar = '', bekleyen = 0;
@@ -25341,10 +25363,10 @@ const CalanIsaret = (() => {
     const d = durum(), k = d ? `${d.slug}|${d.oynuyor}|${d.playlist}` : '';
     if (k !== sonAnahtar) { sonAnahtar = k; tara(); }
   }
-  function planla() { if (!bekleyen) bekleyen = requestAnimationFrame(() => { bekleyen = 0; sonAnahtar = '?'; yokla(); }); }
+  function planla() { if (!bekleyen) bekleyen = requestAnimationFrame(() => { bekleyen = 0; sonAnahtar = '?'; yokla(); ArkadasDinliyor.ciz(); }); }
   new MutationObserver(kayitlar => {
     for (const k of kayitlar) for (const n of k.addedNodes) {
-      if (n.nodeType === 1 && (n.matches(SATIR + ', ' + LISTE) || n.querySelector(SATIR + ', ' + LISTE))) { planla(); return; }
+      if (n.nodeType === 1 && (n.matches(EKRAN + ', ' + LISTE) || n.querySelector(EKRAN + ', ' + LISTE))) { planla(); return; }
     }
   }).observe(document.body, { childList: true, subtree: true });
   // Calan satirin tusu sarkiyi bastan baslatmaz; duraklatir / surdurur.
@@ -25364,6 +25386,106 @@ const CalanIsaret = (() => {
   setInterval(() => { if (!document.hidden) yokla(); }, 500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) yokla(); });
   return { bagla(audio) { ['play', 'pause', 'ended'].forEach(o => audio.addEventListener(o, () => setTimeout(yokla, 0))); }, yokla };
+})();
+
+
+/* ======================================================================
+ * ARKADASIM SU AN DINLIYOR (canli)
+ * Bir arkadasin o an dinledigi sarki ekranda nerede gorunuyorsa, kapaginin
+ * kosesinde kucuk profil fotografi cikar. Bilgi soketten canli gelir.
+ * ====================================================================== */
+const ArkadasDinliyor = (() => {
+  const YER = '.music-cover-wrap, .song-recommendation-art, .profile-song-card, .song-detail-cover-wrap';
+  const kisiler = new Map(); // user_id -> { user, slug }
+  let soket = null, sonGonderilen = null, sonNabiz = 0, balon = null;
+
+  function slugBul(yer) {
+    if (yer.dataset.slug) return yer.dataset.slug;
+    const satir = yer.closest('[data-slug], a[href^="/muzik/"]');
+    if (!satir) return '';
+    return satir.dataset.slug || decodeURIComponent((satir.getAttribute('href') || '').slice(7).split(/[?#]/)[0]);
+  }
+  const ad = u => u.nickname || u.username;
+  function yuz(u) {
+    const src = hasUsableAvatar(u) ? u.avatar : defaultAvatarUrl;
+    return src ? `<img src="${escHtml(src)}" alt="" loading="lazy" />` : `<b>${escHtml(ad(u).slice(0, 1).toLocaleUpperCase('tr-TR'))}</b>`;
+  }
+  function ciz() {
+    const h = new Map();
+    for (const k of [...kisiler.values()].sort((a, b) => a.user.id - b.user.id)) { if (!h.has(k.slug)) h.set(k.slug, []); h.get(k.slug).push(k.user); }
+    document.querySelectorAll(YER).forEach(yer => {
+      const l = h.size ? h.get(slugBul(yer)) : null;
+      const eski = yer.querySelector(':scope > .dinleyen');
+      if (!l) { eski?.remove(); return; }
+      const imza = l.map(u => u.id + ':' + u.avatar).join('|');
+      if (eski?.dataset.imza === imza) return;
+      // Kucuk kapakta en cok iki daire: uc kisi ve ustunde bir yuz + sayi.
+      const yuzler = l.length > 2 ? 1 : l.length;
+      const metin = `${l.slice(0, 2).map(ad).join(', ')}${l.length > 2 ? ` ve ${l.length - 2} kişi` : ''} şu an dinliyor`;
+      const dugme = document.createElement('button');
+      dugme.type = 'button'; dugme.className = `dinleyen${l.length > 1 ? ' is-cok' : ''}`; dugme.dataset.imza = imza; dugme.title = metin; dugme.setAttribute('aria-label', metin);
+      dugme.innerHTML = `${l.slice(0, yuzler).map(u => `<span class="dinleyen-yuz">${yuz(u)}</span>`).join('')}${l.length > yuzler ? `<span class="dinleyen-yuz dinleyen-fazla">+${l.length - yuzler}</span>` : ''}<span class="dinleyen-canli" aria-hidden="true"><i></i><i></i><i></i></span>`;
+      dugme.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); balonAc(dugme, slugBul(yer)); });
+      // Surukleme ve satira tiklama baslamasin.
+      ['pointerdown', 'touchstart', 'mousedown'].forEach(o => dugme.addEventListener(o, e => e.stopPropagation(), { passive: true }));
+      if (eski) eski.replaceWith(dugme); else yer.appendChild(dugme);
+    });
+    if (balon) { const l = h.get(balon.dataset.slug); if (l) balonDoldur(l); else balonKapat(); }
+  }
+  function balonDoldur(l) {
+    balon.innerHTML = `<p>Şu an dinliyor</p>${l.map(u => `<a href="${profileRoute(u.username)}" data-link><span class="dinleyen-yuz">${yuz(u)}</span><span><b>${escHtml(ad(u))}</b><small>@${escHtml(u.username)}</small></span></a>`).join('')}`;
+  }
+  function balonKapat() { balon?.remove(); balon = null; }
+  function balonAc(dugme, slug) {
+    const ayni = balon?.dataset.slug === slug;
+    balonKapat(); if (ayni) return;
+    const l = [...kisiler.values()].filter(k => k.slug === slug).map(k => k.user);
+    if (!l.length) return;
+    balon = document.createElement('div'); balon.className = 'dinleyen-balon'; balon.dataset.slug = slug; balon.setAttribute('role', 'dialog'); balon.setAttribute('aria-label', 'Şu an dinleyenler');
+    balonDoldur(l); document.body.appendChild(balon);
+    const k = dugme.getBoundingClientRect(), g = balon.offsetWidth, y = balon.offsetHeight;
+    balon.style.left = Math.max(10, Math.min(innerWidth - g - 10, k.left - 8)) + 'px';
+    const altBosluk = innerHeight - k.bottom - (document.getElementById('global-music-player')?.offsetHeight || 0);
+    balon.style.top = (altBosluk > y + 16 ? k.bottom + 8 : Math.max(10, k.top - y - 8)) + 'px';
+  }
+  document.addEventListener('click', e => { if (balon && !(balon.contains(e.target) && !e.target.closest('a')) && !e.target.closest('.dinleyen')) setTimeout(balonKapat, 0); }, true);
+  document.addEventListener('scroll', balonKapat, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') balonKapat(); });
+
+  function al(v) {
+    if (!v?.user_id) return;
+    if (v.song?.slug && v.user) kisiler.set(v.user_id, { user: v.user, slug: v.song.slug }); else kisiler.delete(v.user_id);
+    ciz();
+  }
+  function listeIste() {
+    if (!soket?.connected) return;
+    soket.emit('dinleme:liste', l => {
+      if (!Array.isArray(l)) return;
+      kisiler.clear(); l.forEach(v => kisiler.set(v.user_id, { user: v.user, slug: v.song.slug })); ciz();
+    });
+  }
+  // Benim ne dinledigim: yalnizca ses GERCEKTEN calarken.
+  function bildir() {
+    if (!soket?.connected) return;
+    const a = currentAudio, r = a?.musicResume;
+    const id = r?.type === 'song' && !a.paused && !a.ended ? Number(r.song?.id) || 0 : 0;
+    const simdi = Date.now();
+    if (id === sonGonderilen && (!id || simdi - sonNabiz < 25000)) return;
+    sonGonderilen = id; sonNabiz = simdi;
+    soket.emit('dinleme:durum', id ? { song_id: id, playing: true } : { playing: false });
+  }
+  function bagla(s) {
+    soket = s; kisiler.clear(); sonGonderilen = null; ciz();
+    if (!s) return;
+    s.on('connect', () => { sonGonderilen = null; bildir(); listeIste(); });
+    // Baglantim koptuysa elimdeki bilgi artik canli degil.
+    s.on('disconnect', () => { if (soket !== s) return; sonGonderilen = null; kisiler.clear(); ciz(); });
+    s.on('dinleme:arkadas', al);
+  }
+  setInterval(bildir, 1000);
+  setInterval(() => { if (!document.hidden) listeIste(); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) listeIste(); });
+  return { bagla, ciz, bildir };
 })();
 
 let akilliKuyruk = { aktif: false, istek: null, sira: 0, asil: null };
@@ -27563,7 +27685,7 @@ async function renderMusicDetail(app, slug) {
         ${currentUser ? '<button class="sdp-together-btn" id="detail-listen-together" type="button" title="Ortak dinleyiş başlat"><i class="fas fa-tower-broadcast" aria-hidden="true"></i><span>Ortak dinleyiş</span></button>' : ''}
       </div>
       <div class="song-detail-hero">
-        <div class="song-detail-cover-wrap has-vinyl"${song.cover_url ? ` style="--song-cover:url('${escHtml(song.cover_url)}')"` : ''}>
+        <div class="song-detail-cover-wrap has-vinyl" data-slug="${escHtml(song.slug || '')}"${song.cover_url ? ` style="--song-cover:url('${escHtml(song.cover_url)}')"` : ''}>
           <div class="song-vinyl${song.cover_url ? ' has-art' : ''}" aria-hidden="true"><span class="song-vinyl-shine"></span><span class="song-vinyl-label"></span></div>
           ${song.cover_url
             ? `<div class="song-detail-cover song-detail-cover-art" role="img" aria-label="${escHtml(song.title || 'Şarkı')} kapağı"></div>`

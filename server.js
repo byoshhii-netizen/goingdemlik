@@ -25,6 +25,7 @@ const { registerAdminControl } = require('./admin-control');
 const { bilgiBul: muzikBilgiBul } = require('./music-knowledge');
 const { registerMusicService } = require('./music-service');
 const { registerMusicAds } = require('./music-ads');
+const { registerMusicLive } = require('./music-live');
 
 const webPushPublicKey = String(process.env.WEB_PUSH_PUBLIC_KEY || '').trim();
 const webPushPrivateKey = String(process.env.WEB_PUSH_PRIVATE_KEY || '').trim();
@@ -340,7 +341,7 @@ function closeFriendsVisibilitySql(contentAlias, viewerIdParam) {
 app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 const appAssetHash = crypto.createHash('sha256');
-for (const file of ['server.js', 'public/index.html', 'public/admin.html', 'public/app.js', 'public/admin.js', 'public/admin-pro.css', 'public/style.css', 'public/cigcig-pro.css', 'public/voice-notes.js', 'public/calls.js', 'public/stories.js', 'public/dialogs.js', 'public/dialogs.css', 'public/theme.js', 'public/homepage-sections.js', 'public/cigcig-upgrade.css', 'public/admin-muzik.js', 'public/admin-muzik.css', 'music-engine.js', 'music-service.js', 'music-ads.js']) {
+for (const file of ['server.js', 'public/index.html', 'public/admin.html', 'public/app.js', 'public/admin.js', 'public/admin-pro.css', 'public/style.css', 'public/cigcig-pro.css', 'public/voice-notes.js', 'public/calls.js', 'public/stories.js', 'public/dialogs.js', 'public/dialogs.css', 'public/theme.js', 'public/homepage-sections.js', 'public/cigcig-upgrade.css', 'public/admin-muzik.js', 'public/admin-muzik.css', 'music-live.js', 'music-engine.js', 'music-service.js', 'music-ads.js']) {
   appAssetHash.update(fs.readFileSync(path.join(__dirname, file)));
 }
 const APP_ASSET_VERSION = appAssetHash.digest('hex').slice(0, 16);
@@ -1279,6 +1280,7 @@ io.use(async (socket, next) => {
   }
 });
 
+const canliDinleme = registerMusicLive(app, { io, query, authMiddleware });
 io.on('connection', socket => {
   socket.join(`user:${socket.data.user.id}`);
   socket.data.dmTypingConversations = new Map();
@@ -1336,6 +1338,7 @@ io.on('connection', socket => {
     leaveAllCalls(socket, 'disconnect');
   });
   registerCallHandlers(socket);
+  canliDinleme.bagla(socket);
 });
 
 // =====================================================================
@@ -7523,6 +7526,7 @@ app.put('/api/me/dm-privacy-settings', authMiddleware, async (req, res) => {
       updated_at=NOW()
     RETURNING read_receipts_enabled,show_online_status
   `, [req.user.id, readReceiptsEnabled ? 1 : 0, showOnlineStatus ? 1 : 0]);
+  canliDinleme.tazele(req.user.id);
   res.json({
     read_receipts_enabled: Number(rows[0].read_receipts_enabled) === 1,
     show_online_status: Number(rows[0].show_online_status) === 1
