@@ -25405,8 +25405,8 @@ const MuzikSinyal = (() => {
  * Liste sonradan cizilse de (arama, sekme, sayfa degisimi) isaret gelir.
  * ====================================================================== */
 const CalanIsaret = (() => {
-  const SATIR = '.music-row, .pl-song-row, .song-recommendation-card, .profile-song-card';
-  const EKRAN = SATIR + ', .song-detail-cover-wrap';
+  const SATIR = '.music-row, .pl-song-row, .sarki-oneri, .profile-song-card';
+  const EKRAN = SATIR + ', .sarki-kapak';
   const LISTE = '.pl-browse-card, .pl-card';
   const CUBUK = '<span class="calan-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
   let sonAnahtar = '', bekleyen = 0;
@@ -25442,7 +25442,7 @@ const CalanIsaret = (() => {
       el.setAttribute('aria-current', 'true');
       if (!el.querySelector('.calan-eq')) {
         const yer = el.querySelector('.music-num, .pl-song-num')
-          || el.querySelector('.song-recommendation-copy b, .song-card-title, .pl-browse-name, .pl-card-name');
+          || el.querySelector('.sarki-oneri-yazi b, .song-card-title, .pl-browse-name, .pl-card-name');
         yer?.insertAdjacentHTML('afterbegin', CUBUK);
       }
     } else {
@@ -25496,7 +25496,7 @@ const CalanIsaret = (() => {
  * kosesinde kucuk profil fotografi cikar. Bilgi soketten canli gelir.
  * ====================================================================== */
 const ArkadasDinliyor = (() => {
-  const YER = '.music-cover-wrap, .song-recommendation-art, .profile-song-card, .song-detail-cover-wrap';
+  const YER = '.music-cover-wrap, .sarki-oneri-kapak, .profile-song-card, .sarki-kapak';
   const kisiler = new Map(); // user_id -> { user, slug }
   let soket = null, sonGonderilen = null, sonNabiz = 0, balon = null;
 
@@ -27850,87 +27850,93 @@ async function renderMusicDetail(app, slug) {
   const hasLyrics = !!song.lyrics?.trim() || timedLyrics.length > 0;
   const isUploader = currentUser && currentUser.id === song.uploader_id;
   const renderRecommendationSection = recommendations => (recommendations || []).length ? `
-    <section class="song-recommendations">
-      <div class="song-recommendations-heading"><span class="song-recommendations-icon"><i class="fas fa-headphones"></i></span><div><small>SANA ÖZEL SEÇİM</small><h2>Şunu da dinleyebilirsin</h2><p>Bu parçanın yanına yakışacak birkaç öneri.</p></div></div>
-      <div class="song-recommendations-grid">${recommendations.map((item, index) => `<a class="song-recommendation-card" href="/muzik/${escHtml(item.slug)}" data-link><span class="song-recommendation-index">${String(index + 1).padStart(2, '0')}</span><div class="song-recommendation-art">${item.cover_url ? `<img src="${escHtml(item.cover_url)}" alt="" />` : `<span><i class="fas fa-music"></i></span>`}<span class="song-recommendation-play"><i class="fas fa-play"></i></span></div><span class="song-recommendation-copy"><b>${escHtml(item.title)}</b><small>${escHtml(item.artist_name)}</small></span><i class="fas fa-arrow-up-right-from-square song-recommendation-arrow"></i></a>`).join('')}</div>
+    <section class="sarki-bolum">
+      <h2>Bunları da dinle</h2>
+      <div class="sarki-oneriler">${recommendations.map(item => `<a class="sarki-oneri" href="/muzik/${escHtml(item.slug)}" data-link><span class="sarki-oneri-kapak">${item.cover_url ? `<img class="cg-fixed-img" src="${escHtml(item.cover_url)}" alt="" loading="lazy" />` : '<i class="fas fa-music"></i>'}</span><span class="sarki-oneri-yazi"><b>${escHtml(item.title)}</b><small>${escHtml(item.artist_name)}</small></span></a>`).join('')}</div>
     </section>` : '';
+  const bilgiler = [
+    song.genre ? escHtml(song.genre) : '',
+    `${formatCount(song.play_count || 0)} dinlenme`,
+    formatDate(song.published_at),
+    song.distributor ? escHtml(song.distributor) : ''
+  ].filter(Boolean);
 
   app.innerHTML = `
-    <div class="song-detail-page">
-      <div class="song-detail-topbar">
-        <a href="/muzikler" data-link class="song-detail-back"><i class="fas fa-arrow-left"></i><span>Müziklere dön</span></a>
-        ${currentUser ? '<button class="sdp-together-btn" id="detail-listen-together" type="button" title="Ortak dinleyiş başlat"><i class="fas fa-tower-broadcast" aria-hidden="true"></i><span>Ortak dinleyiş</span></button>' : ''}
-      </div>
-      <div class="song-detail-hero">
-        <div class="song-detail-cover-wrap has-vinyl" data-slug="${escHtml(song.slug || '')}"${song.cover_url ? ` style="--song-cover:url('${escHtml(song.cover_url)}')"` : ''}>
-          <div class="song-vinyl${song.cover_url ? ' has-art' : ''}" aria-hidden="true"><span class="song-vinyl-shine"></span><span class="song-vinyl-label"></span></div>
+    <div class="sarki-sayfa">
+      <a href="/muzikler" data-link class="sarki-geri"><i class="fas fa-chevron-left" aria-hidden="true"></i> Müzikler</a>
+      <header class="sarki-ust">
+        <div class="sarki-kapak" data-slug="${escHtml(song.slug || '')}">
           ${song.cover_url
-            ? `<div class="song-detail-cover song-detail-cover-art" role="img" aria-label="${escHtml(song.title || 'Şarkı')} kapağı"></div>`
-            : `<div class="song-detail-cover song-detail-cover-ph"><i class="fas fa-music"></i></div>`}
+            ? `<img class="cg-fixed-img" src="${escHtml(song.cover_url)}" alt="${escHtml(song.title || 'Şarkı')} kapağı" />`
+            : '<i class="fas fa-music" aria-hidden="true"></i>'}
         </div>
-        <div class="song-detail-meta-col">
-          <div class="song-detail-type">${isOwn ? '<i class="fas fa-microphone-alt"></i> Sanatçı Şarkısı' : '<i class="fas fa-share-alt"></i> Paylaşılan Şarkı'}</div>
-          <div class="song-detail-title">${escHtml(song.title)}</div>
-          <div class="song-detail-artist">${escHtml(song.artist_name)}</div>
-          <div class="song-detail-info-row">
-            ${song.genre ? `<span class="song-detail-tag"><i class="fas fa-tag"></i> ${escHtml(song.genre)}</span>` : ''}
-            ${song.distributor ? `<span class="song-detail-tag"><i class="fas fa-building"></i> ${escHtml(song.distributor)}</span>` : ''}
-            <span class="song-detail-tag"><i class="fas fa-headphones"></i> ${song.play_count} dinlenme</span>
-            <span class="song-detail-tag"><i class="fas fa-calendar-alt"></i> ${formatDate(song.published_at)}</span>
-          </div>
+        <div class="sarki-kunye">
+          <h1${String(song.title || '').length > 34 ? ' class="is-uzun"' : ''}>${escHtml(song.title)}</h1>
+          <p class="sarki-sanatci">${escHtml(song.artist_name)}</p>
+          <p class="sarki-bilgi">${bilgiler.map(b => `<span>${b}</span>`).join('')}</p>
+        </div>
+      </header>
 
-          <div class="song-detail-player" id="song-detail-player">
-            <audio id="detail-audio" src="${escHtml(song.audio_url)}" preload="metadata"></audio>
-            <div class="sdp-top-row">
-              <button class="sdp-play-btn" id="detail-play-btn"><i class="fas fa-play"></i></button>
-              <div class="sdp-progress-wrap">
-                <span class="sdp-time" id="dp-cur">0:00</span>
-                <div class="sdp-bar-bg">
-                  <div class="sdp-bar-fill" id="dp-fill"></div>
-                  <input type="range" class="sdp-seek" id="dp-seek" min="0" max="100" value="0" step="0.1" ${listeningRoom && !listeningRoom.isOwner ? 'disabled' : ''} />
-                </div>
-                <span class="sdp-time" id="dp-dur">0:00</span>
-              </div>
-            </div>
-            ${song.remastered_audio_url ? `<button class="song-remastered-toggle" id="song-remastered-toggle" type="button"><span class="song-remastered-icon"><i class="fas fa-wand-magic-sparkles"></i></span><span><strong>Remastered</strong><small>Daha temiz ses sürümünü dinle</small></span><i class="fas fa-arrow-right song-remastered-arrow"></i></button>` : ''}
-          </div>
-
-          <div class="song-detail-actions-row">
-            ${isUploader ? `
-              <button class="song-management-action" id="song-edit-btn" type="button"><span class="song-management-icon"><i class="fas fa-pen-to-square"></i></span><span><strong>Şarkıyı düzenle</strong><small>Bilgileri ve kapağı güncelle</small></span><i class="fas fa-chevron-right song-management-arrow"></i></button>
-              <button class="song-management-action" id="song-remastered-btn" type="button"><span class="song-management-icon"><i class="fas fa-wand-magic-sparkles"></i></span><span><strong>Remastered sürümünü ayarla</strong><small>${song.remastered_audio_url ? 'Yüklü sürümü yenisiyle değiştir' : 'Yeni ses sürümü yükle'}</small></span><i class="fas fa-chevron-right song-management-arrow"></i></button>
-              <button class="song-management-action" id="song-recommend-btn" type="button"><span class="song-management-icon"><i class="fas fa-headphones"></i></span><span><strong>Önerileri düzenle</strong><small>Öneri ekle veya kaldır</small></span><i class="fas fa-chevron-right song-management-arrow"></i></button>
-              <button class="song-management-action song-management-action-danger" id="song-delete-btn" type="button"><span class="song-management-icon"><i class="fas fa-trash-can"></i></span><span><strong>Şarkıyı sil</strong><small>Bu paylaşımı kaldır</small></span><i class="fas fa-chevron-right song-management-arrow"></i></button>
-            ` : ''}
-          </div>
-
-          ${song.uploader_username ? `
-            <div class="song-detail-uploader">
-              <span style="font-size:12px;color:var(--text-muted)">Yükleyen: </span>
-              <a href="${profileRoute(song.uploader_username)}" data-link class="song-detail-uploader-link">
-                ${song.uploader_avatar ? `<img src="${escHtml(song.uploader_avatar)}" class="av-foto avatar-xs" />` : `<div class="avatar-xs avatar-placeholder"><i class="fas fa-user" style="font-size:9px"></i></div>`}
-                ${escHtml(song.uploader_username)}
-              </a>
-            </div>
-          ` : ''}
-
-          ${!isOwn && song.share_reason ? `
-            <div class="song-share-note">
-              <i class="fas fa-comment-dots"></i>
-              <span>${escHtml(song.share_reason)}</span>
-            </div>
-          ` : ''}
+      <div class="sarki-oynatici" id="song-detail-player">
+        <audio id="detail-audio" src="${escHtml(song.audio_url)}" preload="metadata"></audio>
+        <button class="sarki-cal" id="detail-play-btn" type="button" aria-label="Çal"><i class="fas fa-play"></i></button>
+        <span class="sarki-sure" id="dp-cur">0:00</span>
+        <div class="sarki-cubuk">
+          <span><i id="dp-fill"></i></span>
+          <input type="range" id="dp-seek" min="0" max="100" value="0" step="0.1" aria-label="Şarkıda ilerle" ${listeningRoom && !listeningRoom.isOwner ? 'disabled' : ''} />
+        </div>
+        <span class="sarki-sure" id="dp-dur">0:00</span>
+        <div class="sarki-ses">
+          <button type="button" id="detail-vol-btn"><i class="fas fa-volume-high"></i></button>
+          <input type="range" id="detail-vol" min="0" max="100" step="1" aria-label="Ses seviyesi" />
         </div>
       </div>
+
+      <div class="sarki-islemler">
+        ${currentUser ? '<button type="button" id="sarki-listeye"><i class="fas fa-plus"></i><span><em>Playliste </em>ekle</span></button>' : ''}
+        ${currentUser ? '<button type="button" id="detail-listen-together"><i class="fas fa-tower-broadcast"></i><span>Ortak<em> dinle</em></span></button>' : ''}
+        <button type="button" id="sarki-paylas"><i class="fas fa-share-nodes"></i><span>Paylaş</span></button>
+        ${song.remastered_audio_url ? '<button type="button" id="song-remastered-toggle"></button>' : ''}
+        ${isUploader ? `<details class="sarki-yonet">
+          <summary><i class="fas fa-ellipsis"></i><span>Yönet</span></summary>
+          <div>
+            <button id="song-edit-btn" type="button"><i class="fas fa-pen"></i> Şarkıyı düzenle</button>
+            <button id="song-remastered-btn" type="button"><i class="fas fa-wand-magic-sparkles"></i> ${song.remastered_audio_url ? 'Remastered sürümü değiştir' : 'Remastered sürüm yükle'}</button>
+            <button id="song-recommend-btn" type="button"><i class="fas fa-headphones"></i> Önerileri düzenle</button>
+            <button id="song-delete-btn" type="button" class="is-sil"><i class="fas fa-trash"></i> Şarkıyı sil</button>
+          </div>
+        </details>` : ''}
+      </div>
+
+      ${song.uploader_username || (!isOwn && song.share_reason) ? `<div class="sarki-yukleyen">
+        ${song.uploader_username ? `<a href="${profileRoute(song.uploader_username)}" data-link>${avatarImg({ avatar: song.uploader_avatar }, 'avatar-sm')}<span><small>${isOwn ? 'Sanatçı' : 'Paylaşan'}</small><b>${escHtml(song.uploader_username)}</b></span></a>` : ''}
+        ${!isOwn && song.share_reason ? `<p>${escHtml(song.share_reason)}</p>` : ''}
+      </div>` : ''}
+
+      <section class="sarki-bolum sarki-sozler" id="song-lyrics-section"${hasLyrics ? '' : ' hidden'}>
+        <h2>Sözler</h2>
+        <div class="${timedLyrics.length ? 'song-lyrics-timed' : ''}" id="detail-lyrics">${hasLyrics ? lyricsLinesHTML(song.lyrics, timedLyrics) : ''}</div>
+      </section>
 
       <div id="song-recommendations-section">${renderRecommendationSection(song.recommendations)}</div>
-
-      <div class="song-lyrics-section" id="song-lyrics-section"${hasLyrics ? '' : ' hidden'}>
-        <div class="song-lyrics-title"><i class="fas fa-align-left"></i> Şarkı Sözleri</div>
-        <div class="song-lyrics-text ${timedLyrics.length ? 'song-lyrics-timed' : ''}" id="detail-lyrics">${hasLyrics ? lyricsLinesHTML(song.lyrics, timedLyrics) : ''}</div>
-      </div>
     </div>
   `;
+  document.getElementById('sarki-listeye')?.addEventListener('click', () => openAddToPlaylistMenu(song.id));
+  document.getElementById('sarki-paylas')?.addEventListener('click', async () => {
+    const url = `${location.origin}/muzik/${encodeURIComponent(song.slug)}`;
+    try {
+      if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ title: song.title, text: `${song.title} · ${song.artist_name}`, url });
+      else { await navigator.clipboard.writeText(url); toast('Bağlantı kopyalandı'); }
+    } catch (error) { if (error?.name !== 'AbortError') toast(url); }
+  });
+  const yonet = app.querySelector('.sarki-yonet');
+  if (yonet) {
+    const kapat = event => {
+      if (!yonet.isConnected) return document.removeEventListener('click', kapat);
+      if (!yonet.contains(event.target) || event.target.closest('button')) yonet.open = false;
+    };
+    document.addEventListener('click', kapat);
+  }
 
   // Sarkinin kendi sayfasinda <audio src="youtube.com/watch?v=..."> hicbir
   // tarayicida calmaz; YouTube kaynakli sarkilar icin ortak YouTube adaptorunu
@@ -27971,8 +27977,11 @@ async function renderMusicDetail(app, slug) {
     currentAudio = audio;
     currentSlug = song.slug;
   }
+  // Arkada baska sarki varsa alttaki oynatici bu sayfada da dursun ki kontrol edilebilsin.
+  document.body.classList.toggle('baska-sarki', Boolean(otherTrackPlaying));
   // Bu sayfadaki sarkiyi aktif oynatici yapan tek nokta.
   const takeOverPlayback = () => {
+    document.body.classList.remove('baska-sarki');
     if (currentAudio === audio) return;
     if (currentAudio) {
       try { stopMusicAdTracking(currentAudio); } catch { /* yoksay */ }
@@ -28018,13 +28027,14 @@ async function renderMusicDetail(app, slug) {
   MuzikSinyal.bagla(audio, song);
   CalanIsaret.bagla(audio);
   if (playBtn && !audio.paused) playBtn.innerHTML = '<i class="fas fa-pause"></i>';
-  // Plak dönüşü: çalarken döner, durunca durur
-  const songPage = document.querySelector('.song-detail-page');
-  const syncVinyl = () => songPage?.classList.toggle('is-spinning', !audio.paused);
-  audio.addEventListener('play', syncVinyl);
-  audio.addEventListener('pause', syncVinyl);
-  audio.addEventListener('ended', syncVinyl);
-  syncVinyl();
+  // Tus her zaman gercek durumu gostersin (baska yerden durdurulsa da).
+  const tusuEsitle = () => {
+    if (!playBtn?.isConnected) return;
+    playBtn.innerHTML = `<i class="fas fa-${audio.paused ? 'play' : 'pause'}"></i>`;
+    playBtn.setAttribute('aria-label', audio.paused ? 'Çal' : 'Duraklat');
+  };
+  ['play', 'pause', 'ended'].forEach(olay => audio.addEventListener(olay, tusuEsitle));
+  tusuEsitle();
   // Söz yoksa otomatik getir (LRCLIB)
   if (!hasLyrics) {
     api('/songs/' + encodeURIComponent(song.slug) + '/auto-lyrics').then(auto => {
@@ -28048,11 +28058,10 @@ async function renderMusicDetail(app, slug) {
   const updateRemasteredToggle = () => {
     if (!remasteredToggle) return;
     const isRemastered = activeVariant === 'remastered';
-    remasteredToggle.classList.toggle('is-remastered', isRemastered);
-    remasteredToggle.setAttribute('aria-label', isRemastered ? 'Orijinal ses sürümüne geç' : 'Remastered ses sürümüne geç');
-    remasteredToggle.innerHTML = isRemastered
-      ? '<span class="song-remastered-icon"><i class="fas fa-music"></i></span><span><strong>Orijinal sürüm</strong><small>Standart ses sürümüne dön</small></span><i class="fas fa-arrow-right song-remastered-arrow"></i>'
-      : '<span class="song-remastered-icon"><i class="fas fa-wand-magic-sparkles"></i></span><span><strong>Remastered</strong><small>Daha temiz ses sürümünü dinle</small></span><i class="fas fa-arrow-right song-remastered-arrow"></i>';
+    remasteredToggle.classList.toggle('is-acik', isRemastered);
+    remasteredToggle.setAttribute('aria-pressed', String(isRemastered));
+    remasteredToggle.title = isRemastered ? 'Orijinal sürüme dön' : 'Daha temiz ses sürümünü dinle';
+    remasteredToggle.innerHTML = '<i class="fas fa-wand-magic-sparkles"></i><span>Remastered</span>';
   };
   updateRemasteredToggle();
 

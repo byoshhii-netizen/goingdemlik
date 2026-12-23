@@ -7325,7 +7325,7 @@ body.reals-page .reals-right-actions .reals-action-btn .count {
 
 body.dm-chat-route #global-music-player,
 body.group-chat-route #global-music-player,
-body.song-detail-route #global-music-player:not(.music-ad-player) { display: none !important; }
+body.song-detail-route:not(.baska-sarki) #global-music-player:not(.music-ad-player) { display: none !important; }
 
 .group-create-button {
   display: inline-flex;
