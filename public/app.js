@@ -2383,6 +2383,46 @@ async function enhanceLinkPreviews(root = document) {
   }));
 }
 
+/* ---------------------------------------------------------------------------
+ * Kaydirma konumu
+ * Tek sayfa uygulamada yeni sayfa eskisinin kaydirma konumunda aciliyordu:
+ * asagidayken baska sayfaya gecince baslik ust cubugun altinda kaliyordu.
+ * Artik yeni sayfa bastan acilir; "geri" ise kaldigin yere doner. Konum,
+ * tarayici gecmisindeki ilgili kaydin icinde durur.
+ * ------------------------------------------------------------------------- */
+try { history.scrollRestoration = 'manual'; } catch { /* desteklenmiyor */ }
+let kaydirmaZamanlayici = 0;
+let kaydirmaGeriYukleme = 0;
+function kaydirmaKaydet() {
+  clearTimeout(kaydirmaZamanlayici); kaydirmaZamanlayici = 0;
+  try { history.replaceState({ ...(history.state || {}), kaydirma: Math.round(window.scrollY) }, ''); } catch { /* yoksay */ }
+}
+window.addEventListener('scroll', () => {
+  if (kaydirmaGeriYukleme) return;
+  clearTimeout(kaydirmaZamanlayici);
+  kaydirmaZamanlayici = setTimeout(kaydirmaKaydet, 250);
+}, { passive: true });
+window.addEventListener('pagehide', kaydirmaKaydet);
+function kaydirmaGit(y) { window.scrollTo({ top: y, left: 0, behavior: 'instant' }); }
+function kaydirmaIptal() { clearInterval(kaydirmaGeriYukleme); kaydirmaGeriYukleme = 0; }
+// Icerik agdan geldigi icin sayfa hemen o boya ulasmaz: uzayana kadar
+// (en cok 3 sn) bekler. Kullanici kendisi kaydirirsa hemen birakir.
+function kaydirmaGeriYukle(y) {
+  kaydirmaIptal();
+  const hedef = Number(y) || 0;
+  kaydirmaGit(0);
+  if (hedef < 2) return;
+  const bas = Date.now();
+  kaydirmaGeriYukleme = setInterval(() => {
+    const enCok = document.documentElement.scrollHeight - innerHeight;
+    const yetti = enCok >= hedef - 2, bitti = Date.now() - bas > 3000;
+    if (!yetti && !bitti) return;
+    kaydirmaIptal();
+    kaydirmaGit(Math.min(hedef, Math.max(0, enCok)));
+  }, 60);
+}
+['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach(olay => window.addEventListener(olay, () => { if (kaydirmaGeriYukleme) kaydirmaIptal(); }, { passive: true, capture: true }));
+
 function navigate(path, push = true) {
   closeMobileMenu();
   closeMobileCreateMenu();
@@ -2390,7 +2430,7 @@ function navigate(path, push = true) {
   if (activeBookPageEditor && path !== activeBookPageEditor.route) {
     void confirmBookPageEditorExit().then(confirmed => {
       if (!confirmed) return;
-      if (push) history.pushState({}, '', path);
+      if (push) { kaydirmaKaydet(); history.pushState({}, '', path); }
       renderRoute(path);
     });
     return;
@@ -2404,7 +2444,7 @@ function navigate(path, push = true) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
-  if (push) history.pushState({}, '', path);
+  if (push) { kaydirmaKaydet(); history.pushState({}, '', path); }
   // path içindeki query string'i renderRoute'a geçir
   renderRoute(path);
 }
@@ -2545,7 +2585,11 @@ window.addEventListener('popstate', () => {
   }
   if (activeBookPageEditor && path === activeBookPageEditor.route) return;
   closeMobileCreateMenu();
+  // Bekleyen kayit eski sayfanin konumunu yeni kayda yazmasin.
+  clearTimeout(kaydirmaZamanlayici); kaydirmaZamanlayici = 0;
+  const konum = history.state?.kaydirma;
   renderRoute(path);
+  if (!CACHEABLE_ROUTES.has(location.pathname)) kaydirmaGeriYukle(konum);
 });
 
 document.addEventListener('click', e => {
@@ -2624,7 +2668,7 @@ function restoreRouteView(path, app) {
     try { setupPhotoAudio(feed, { observerScope: feed, bindControls: false }); }
     catch (error) { console.warn('Akış sesi yeniden kurulamadı:', error.message || error); }
   }
-  requestAnimationFrame(() => window.scrollTo(0, cached.scrollY || 0));
+  requestAnimationFrame(() => kaydirmaGit(cached.scrollY || 0));
   return true;
 }
 
@@ -2758,7 +2802,15 @@ function renderRoute(fullPath) {
   }
   const app = $('#app');
   const segs = path.split('/').filter(Boolean);
-  if (previousPath && previousPath !== path) stashRouteView(previousPath, app);
+  if (previousPath && previousPath !== path) {
+    stashRouteView(previousPath, app);
+    kaydirmaIptal();
+    kaydirmaGit(0);
+  } else if (!previousPath && history.state?.kaydirma > 0) {
+    // Sayfa yenilendi (F5): kaldigi yerden devam et.
+    const konum = history.state.kaydirma;
+    setTimeout(() => kaydirmaGeriYukle(konum), 0);
+  }
 
   if (path === '/') {
     if (mobileHomeAuthRequired && !currentUser && window.matchMedia('(max-width: 768px)').matches) {

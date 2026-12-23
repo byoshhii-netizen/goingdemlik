@@ -6039,3 +6039,11 @@ html[data-theme="light"] { --calan: #0f7a37; }
 .dinleyen-balon a { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border-radius: 10px; color: var(--text-primary, #fff); text-decoration: none; } .dinleyen-balon a:hover { background: rgba(127,127,127,.14); }
 .dinleyen-balon .dinleyen-yuz { width: 32px; height: 32px; box-shadow: none; } .dinleyen-balon .dinleyen-yuz b { font-size: 13px; } .dinleyen-balon a > span:last-child { min-width: 0; } .dinleyen-balon a b, .dinleyen-balon small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dinleyen-balon a > span > b { font-size: 13.5px; } .dinleyen-balon small { font-size: 12px; color: var(--text-secondary, #a5a5b0); }
 @media (prefers-reduced-motion: reduce) { .dinleyen, .dinleyen-balon, .dinleyen-canli i { animation: none; } }
+
+/* === Telefonda sayfa basliginin ust cubuktan nefes payi ===
+   .page'in kendi 20px'i bazi sayfalarin kendi bosluguna ekleniyordu; hepsi
+   icin tek ve olculu bir deger. Bastan basa gorsel tasiyan sayfalar haric. */
+@media (max-width: 768px) {
+  #app > .container.page { padding-top: 12px; padding-bottom: 0; }
+  body.home-page #app > .container.page, #app > .container.page.profile-page, #app > .container.page.photos-page, #app > .container.page.yt-page { padding-top: 0; }
+}

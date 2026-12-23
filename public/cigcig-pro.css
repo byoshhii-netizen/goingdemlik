@@ -3093,7 +3093,7 @@ body.app-lock-active { overflow: hidden; }
    ÜST VE ALT BAR — telefonda Instagram ölçülerine yakın
    ========================================================================= */
 @media (max-width: 768px) {
-  .nav-container { height: 64px !important; }
+  .nav-container { height: var(--ust-cubuk, 64px) !important; }
   .nav-brand .site-wordmark { font-size: 1.42rem; }
   .navbar .nav-icon-btn,
   .navbar .nav-action-btn,

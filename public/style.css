@@ -498,6 +498,14 @@ textarea { resize: vertical; min-height: 100px; }
 label { display: block; font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bottom: 6px; }
 
 /* ===== NAVBAR ===== */
+/* Ust cubugun olcusu TEK YERDE. --ust-cubuk: cubugun ic yuksekligi,
+   --ust-pay: sayfanin uste birakmasi gereken bosluk (cizgi + centik dahil).
+   Yukseklik degisecekse yalnizca burasi degisir; eskiden cubuk 64px, sayfa
+   payi 58px yazildigi icin her sayfanin basligi cubugun altina giriyordu. */
+:root { --ust-cubuk: 60px; --ust-pay: calc(var(--ust-cubuk) + 1px); }
+@media (min-width: 1000px) { :root { --ust-cubuk: 68px; } }
+@media (max-width: 768px) { :root { --ust-cubuk: 64px; --ust-pay: calc(var(--ust-cubuk) + 1px + env(safe-area-inset-top, 0px)); } }
+html { scroll-padding-top: var(--ust-pay); }
 .navbar {
   position: sticky;
   top: 0;
@@ -796,14 +804,14 @@ label { display: block; font-size: 13px; font-weight: 500; color: var(--text-sec
   .nav-container { width: 100%; max-width: 100%; }
   .navbar {
     position: fixed;
-    top: env(safe-area-inset-top, 0px);
+    top: 0; /* centik payi asagidaki padding-top'ta; iki kez verilmesin */
     left: 0;
     right: 0;
     width: 100%;
     -webkit-backdrop-filter: none;
   }
   body:not(.auth-route):not(.reals-page):not(.story-page):not(.dm-chat-route) {
-    padding-top: calc(58px + env(safe-area-inset-top, 0px));
+    padding-top: var(--ust-pay);
   }
   .nav-links { display: none; }
   .nav-mobile-toggle { display: block; margin-left: 4px; }
@@ -4704,13 +4712,13 @@ pre, .page-reader-content { font-family: 'Inter', sans-serif; }
   /* Conversation list should grow with the page instead of scrolling inside a short panel. */
   .dm-layout:not(.dm-mobile-chat-open) {
     height: auto;
-    min-height: calc(100dvh - 60px);
+    min-height: calc(100dvh - var(--ust-pay));
     overflow: visible;
   }
   .dm-layout:not(.dm-mobile-chat-open) .dm-sidebar {
     position: relative;
     inset: auto;
-    min-height: calc(100dvh - 60px);
+    min-height: calc(100dvh - var(--ust-pay));
     overflow: visible;
   }
   .dm-layout:not(.dm-mobile-chat-open) .dm-conv-list {
@@ -4719,7 +4727,7 @@ pre, .page-reader-content { font-family: 'Inter', sans-serif; }
   }
 
   .dm-layout {
-    height: calc(100dvh - 60px);
+    height: calc(100dvh - var(--ust-pay));
     flex-direction: row;
     position: relative;
   }
@@ -4807,7 +4815,8 @@ pre, .page-reader-content { font-family: 'Inter', sans-serif; }
   body, html { overflow-x: hidden !important; }
 
   /* Tüm içerik konteynerleri */
-  .container { padding: 0 12px !important; overflow: hidden; box-sizing: border-box !important; }
+  /* Yalnizca yanlar: eskiden ust/alt boslugu da sifirliyordu. */
+  .container { padding-left: 12px !important; padding-right: 12px !important; overflow: hidden; box-sizing: border-box !important; }
 
   /* Her şey sığsın */
   *, *::before, *::after { max-width: 100%; box-sizing: border-box; }
@@ -11120,7 +11129,7 @@ html.has-default-avatar .profile-avatar-placeholder { background-size:var(--defa
 .profile-page.has-profile-background .profile-archiveable-card .photo-card-head { background:rgba(12,13,16,.76); }
 
 @media (max-width:768px) {
-  .profile-page.has-profile-background::before { top:calc(58px + env(safe-area-inset-top,0px));background-position:center top,center top;background-size:auto,100% auto; }
+  .profile-page.has-profile-background::before { top:var(--ust-pay);background-position:center top,center top;background-size:auto,100% auto; }
 }
 
 .dm-message-search-modal .modal-body { padding:16px; }
