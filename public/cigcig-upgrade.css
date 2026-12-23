@@ -6411,3 +6411,47 @@ html[data-theme="light"] { --aktif: #12a150; }
   .friend-card[data-type="accepted"] .friend-msg span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .dm-conv-item:has(> .dm-presence-avatar > .dm-presence-dot), .dm-conv-item:has(> .dm-conv-avatar-link > .dm-presence-dot) { column-gap: 15px; }
+
+/* === Sohbet arka plan resmi === resmin ustune renk/karartma konmaz */
+.dm-chat.has-sohbet-resmi, .chat-container.has-sohbet-resmi { position: relative; isolation: isolate; }
+html .has-sohbet-resmi.has-sohbet-resmi::before { content: none !important; display: none !important; }
+html .has-sohbet-resmi.has-sohbet-resmi.has-sohbet-resmi.has-sohbet-resmi :is(.dm-messages, .chat-messages, .settings-dm-preview-messages) { background: transparent !important; }
+html .has-sohbet-resmi.has-sohbet-resmi > .sohbet-resmi { position: absolute !important; inset: 0; z-index: -1 !important; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .2s; }
+html .has-sohbet-resmi.has-sohbet-resmi > .sohbet-resmi.is-hazir { opacity: 1; }
+.sohbet-resmi > img { display: block; width: 100% !important; max-width: none !important; height: var(--boy, 100%) !important; min-height: 100%; margin: 0; object-fit: cover !important; border: 0; border-radius: 0; filter: none !important; opacity: 1 !important; }
+/* Resmin ustunde balon disinda kalan yazilar okunabilsin */
+.has-sohbet-resmi :is(.dm-messages, .chat-messages) .dm-msg-meta { width: fit-content; padding: 1px 8px; border-radius: 10px; background: rgba(12,13,17,.74); }
+.has-sohbet-resmi :is(.dm-messages, .chat-messages) .dm-msg-meta :is(.dm-msg-time, i, span) { color: #e8eaee; }
+.has-sohbet-resmi :is(.dm-messages, .chat-messages) .dm-msg-wrap.dm-own .dm-msg-meta { align-self: flex-end; margin-left: auto; }
+.has-sohbet-resmi .dm-day-sep span { background: rgba(12,13,17,.82) !important; color: #f2f3f5 !important; border-color: transparent !important; }
+.has-sohbet-resmi .dm-msg-wrap:not(.dm-own) .dm-msg-bubble { background-color: var(--bg-card, #16181d); }
+/* Secim ekrani */
+.resim-ayar { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.resim-ayar-cerceve.dm-chat { position: relative; display: flex; flex-direction: column; justify-content: flex-end; flex: 0 0 auto; max-width: 100%; min-height: 0; overflow: hidden; border-radius: 18px; background: var(--bg-card2); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.resim-ayar-cerceve:active { cursor: grabbing; }
+.resim-ayar-balonlar { display: grid; gap: 8px; padding: 14px; pointer-events: none; }
+.resim-ayar-ipucu { margin: 0; color: var(--text-secondary); font-size: 13.5px; text-align: center; }
+.resim-ayar-ipucu.is-uyari { color: #fbbf24; }
+html[data-theme="light"] .resim-ayar-ipucu.is-uyari { color: #9a5b00; }
+.resim-ayar-tuslar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
+.resim-ayar-tuslar .btn { justify-content: center; min-height: 46px; }
+.arkaplan-satir { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.arkaplan-kucuk { display: grid; place-items: center; width: 46px; height: 64px; flex: 0 0 46px; overflow: hidden; border-radius: 9px; background: var(--bg-card2); color: var(--text-muted); }
+.arkaplan-kucuk > img { display: block; width: 100% !important; height: 100% !important; object-fit: cover !important; contain: size; }
+.arkaplan-yazi { display: grid; gap: 2px; min-width: 0; }
+.arkaplan-yazi b { color: var(--text-primary); font-size: 14.5px; }
+.arkaplan-yazi small { color: var(--text-muted); font-size: 12.5px; }
+.arkaplan-tuslar { display: flex; flex-wrap: wrap; gap: 8px; }
+.arkaplan-tuslar .btn { flex: 1 1 140px; justify-content: center; min-height: 44px; white-space: normal; }
+#ayar-arkaplan .profile-visibility-option { margin-bottom: 12px; }
+/* Ust ve alt cubuk opak: resim oradan sizip rengi karistirmasin */
+html .has-sohbet-resmi.has-sohbet-resmi.has-sohbet-resmi > :is(.group-call-bar, .chat-input-wrap, .dm-chat-header, .dm-input-bar, .dm-reply-bar, .chat-header, .chat-input-bar, .settings-dm-preview-header, .settings-dm-preview-compose) { background: var(--bg-card, #16181d) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+.dm-chat-header-left { padding-left: 5px; }
+.has-sohbet-resmi .dm-msg-meta .dm-msg-time.chat-msg-time { position: static !important; }
+.has-sohbet-resmi .dm-msg-meta .btn { color: #e8eaee; }
+html .has-sohbet-resmi .chat-messages .dm-msg-wrap.dm-own .dm-msg-bubble { background-color: #33363d !important; color: #fff !important; }
+.has-sohbet-resmi .dm-msg-sender { width: fit-content; padding: 1px 8px; border-radius: 10px; background: rgba(12,13,17,.74); color: #f2f3f5 !important; }
+html .has-sohbet-resmi .chat-messages .dm-msg-meta { min-height: 20px; padding: 0 4px 0 8px; }
+html .has-sohbet-resmi .chat-messages .dm-msg-meta .dm-msg-time.chat-msg-time { color: #e8eaee !important; }
+html .has-sohbet-resmi .chat-messages .dm-msg-meta .btn { position: relative; width: 28px !important; min-width: 28px !important; height: 20px !important; min-height: 20px !important; padding: 0 !important; color: #e8eaee; }
+html .has-sohbet-resmi .chat-messages .dm-msg-meta .btn::after { content: ""; position: absolute; inset: -10px -8px; }

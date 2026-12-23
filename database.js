@@ -1786,7 +1786,6 @@ async function initDb() {
     SELECT 'Kırmızı Tik','CigCig tarafından doğrulanmış hesap rozeti. Bu ürün şu anda satın alınamaz.',
       '[\"Doğrulanmış hesap rozeti\"]','red_tick',0,0,1,0,'#ef3340','fas fa-check',-10
     WHERE NOT EXISTS (SELECT 1 FROM store_products WHERE type='red_tick');
-    UPDATE store_products SET purchase_enabled=0 WHERE type='red_tick';
 
     CREATE TABLE IF NOT EXISTS subscriptions (
       id BIGSERIAL PRIMARY KEY,
@@ -2192,6 +2191,21 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    // Sohbet arka plan resmi: genel (tum sohbetler) + sohbete ozel. Yalnizca koyan gorur.
+    "ALTER TABLE dm_user_settings ADD COLUMN IF NOT EXISTS wallpaper_url TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE dm_user_settings ADD COLUMN IF NOT EXISTS wallpaper_enabled SMALLINT NOT NULL DEFAULT 1",
+    "ALTER TABLE dm_user_settings ADD COLUMN IF NOT EXISTS wallpaper_x REAL NOT NULL DEFAULT 50",
+    "ALTER TABLE dm_user_settings ADD COLUMN IF NOT EXISTS wallpaper_y REAL NOT NULL DEFAULT 50",
+    `CREATE TABLE IF NOT EXISTS dm_conversation_wallpapers (
+      conversation_id BIGINT NOT NULL REFERENCES dm_conversations(id) ON DELETE CASCADE,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL DEFAULT 'image',
+      url TEXT NOT NULL DEFAULT '',
+      x REAL NOT NULL DEFAULT 50,
+      y REAL NOT NULL DEFAULT 50,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (conversation_id, user_id)
+    )`,
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS show_listening SMALLINT NOT NULL DEFAULT 1",
     // === Muzik motoru: dinleme sinyalleri ve dinleyici tepkileri ===
     `CREATE TABLE IF NOT EXISTS song_traits (

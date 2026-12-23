@@ -8787,7 +8787,8 @@ async function renderShop(main) {
       container.innerHTML = `<div class="card"><div class="card-body" style="padding:40px;text-align:center;color:var(--text2)"><i class="fas fa-store-alt-slash" style="font-size:40px;opacity:.3;display:block;margin-bottom:12px"></i>Henüz ürün yok.</div></div>`;
       return;
     }
-    const typeColors = { vip: '#fbbf24', plus: '#818cf8', admin: '#22c55e' };
+    const typeColors = { vip: '#fbbf24', plus: '#818cf8', admin: '#22c55e', red_tick: '#ef3340', ad_boost: '#dc2626' };
+    const typeNames = { vip: 'VIP', plus: 'Plus', admin: 'Admin', red_tick: 'Kırmızı Tik', ad_boost: 'Boost' };
     const typeIcons  = { vip: 'fas fa-gem', plus: 'fas fa-plus-circle', admin: 'fas fa-shield-alt' };
     container.innerHTML = `<div class="card"><div class="card-body" style="padding:0">
       <table class="admin-table">
@@ -8810,13 +8811,13 @@ async function renderShop(main) {
                   </div>
                 </div>
               </td>
-              <td><span style="color:${color};font-weight:600;text-transform:uppercase;font-size:12px">${escHtml(p.type)}</span></td>
+              <td><span style="color:${color};font-weight:600;font-size:12px">${escHtml(typeNames[p.type] || p.type)}</span></td>
               <td>
                 <span style="font-weight:700;font-size:15px">${parseFloat(p.price).toFixed(2)} ₺</span>
                 ${hasSale ? `<span style="margin-left:4px;background:#ef444422;color:#ef4444;font-size:10px;font-weight:700;padding:1px 6px;border-radius:20px">-%${discountPct}</span>` : ''}
               </td>
               <td>${p.original_price ? `<span style="text-decoration:line-through;color:var(--text2);font-size:13px">${parseFloat(p.original_price).toFixed(2)} ₺</span>` : '-'}</td>
-              <td>${p.duration_days} gün</td>
+              <td>${Number(p.duration_days) > 0 ? `${p.duration_days} gün` : 'Süresiz'}</td>
               <td>
                 <span class="toggle-visible" data-id="${p.id}" data-visible="${p.visible}" style="cursor:pointer;padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600;${p.visible?'background:#22c55e18;color:#22c55e;border:1px solid #22c55e33':'background:#ef444418;color:#ef4444;border:1px solid #ef444433'}">
                   ${p.visible ? '<i class="fas fa-eye"></i> Görünür' : '<i class="fas fa-eye-slash"></i> Gizli'}
@@ -8914,12 +8915,14 @@ async function renderShop(main) {
           <option value="vip" ${existing?.type==='vip'?'selected':''}>VIP</option>
           <option value="plus" ${existing?.type==='plus'?'selected':''}>Plus</option>
           <option value="admin" ${existing?.type==='admin'?'selected':''}>Admin</option>
+          <option value="red_tick" ${existing?.type==='red_tick'?'selected':''}>Kırmızı Tik</option>
+          ${existing?.type==='ad_boost'?'<option value="ad_boost" selected>Müzik Reklamı Boost</option>':''}
         </select>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
         <div class="shop-form-group">
           <label>Fiyat (₺) *</label>
-          <input id="sp-price" type="number" step="0.01" min="0" value="${existing?.price||''}">
+          <input id="sp-price" type="number" step="0.01" min="0" value="${existing?.price??''}">
         </div>
         <div class="shop-form-group">
           <label>Orijinal Fiyat (₺) <small style="text-transform:none;font-weight:400">(indirim için)</small></label>
@@ -8928,8 +8931,8 @@ async function renderShop(main) {
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
         <div class="shop-form-group">
-          <label>Süre (gün)</label>
-          <input id="sp-days" type="number" min="1" value="${existing?.duration_days||30}">
+          <label>Süre (gün) <small style="text-transform:none;font-weight:400">(0 = süresiz)</small></label>
+          <input id="sp-days" type="number" min="0" value="${existing?.duration_days??30}">
         </div>
         <div class="shop-form-group">
           <label>Sıra</label>
@@ -8952,6 +8955,13 @@ async function renderShop(main) {
           ${features.map(feature=>`<div class="shop-feat-row"><input class="sp-feat-input" type="text" value="${escHtml(feature.text)}" placeholder="Özellik açıklaması"><input class="sp-feat-icon" type="text" value="${escHtml(feature.icon)}" placeholder="fas fa-check-circle" aria-label="Özellik simgesi"><button type="button" class="btn-remove-feat btn btn-sm" aria-label="Özelliği kaldır" style="background:#ef444420;color:#ef4444;border:1px solid #ef444430;padding:0 10px"><i class="fas fa-times"></i></button></div>`).join('')}
         </div>
         <button type="button" id="sp-add-feat" class="btn btn-outline btn-sm" style="margin-top:6px"><i class="fas fa-plus"></i> Özellik ve simge ekle</button>
+      </div>
+      <div class="shop-form-group">
+        <label>Satın alma</label>
+        <select id="sp-purchase">
+          <option value="1" ${Number(existing?.purchase_enabled ?? 1)===1?'selected':''}>Açık</option>
+          <option value="0" ${Number(existing?.purchase_enabled ?? 1)!==1?'selected':''}>Kapalı (yalnızca gösterilir)</option>
+        </select>
       </div>
       <div class="shop-form-group">
         <label>Görünürlük</label>
@@ -8993,7 +9003,8 @@ async function renderShop(main) {
         name, description: document.getElementById('sp-desc')?.value||'',
         features: feats, type, price,
         original_price: origVal ? parseFloat(origVal) : null,
-        duration_days: parseInt(document.getElementById('sp-days')?.value)||30,
+        duration_days: (gun => Number.isFinite(gun) && gun >= 0 ? gun : 30)(parseInt(document.getElementById('sp-days')?.value, 10)),
+        purchase_enabled: Number(document.getElementById('sp-purchase')?.value ?? 1),
         visible: parseInt(document.getElementById('sp-visible')?.value),
         badge_icon: document.getElementById('sp-icon')?.value.trim()||'fas fa-gem',
         badge_color: document.getElementById('sp-color')?.value||'#fbbf24',
@@ -9052,7 +9063,7 @@ async function renderShopOrders(main) {
     }
     tbody.innerHTML = filteredOrders.map(o => {
       const sm = statusMap[o.status] || { label:o.status, color:'var(--text)', bg:'var(--bg4)', border:'var(--border)' };
-      const typeColors = { vip:'#fbbf24', plus:'#818cf8', admin:'#22c55e' };
+      const typeColors = { vip:'#fbbf24', plus:'#818cf8', admin:'#22c55e', red_tick:'#ef3340' };
       const tc = typeColors[o.product_type] || '#aaa';
       return `<tr>
         <td style="font-weight:600;font-size:13px">#${o.id}</td>

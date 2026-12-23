@@ -3744,6 +3744,8 @@ async function deleteUserCloudinaryMedia(userId) {
     { table: 'photos', ownerColumn: 'user_id', columns: ['url', 'public_id'], resourceType: 'image' },
     { table: 'stories', ownerColumn: 'user_id', columns: ['media_url'] },
     { table: 'videos', ownerColumn: 'user_id', columns: ['video_url', 'thumbnail_url'] },
+    { table: 'dm_user_settings', ownerColumn: 'user_id', columns: ['wallpaper_url'], resourceType: 'image' },
+    { table: 'dm_conversation_wallpapers', ownerColumn: 'user_id', columns: ['url'], resourceType: 'image' },
     { table: 'songs', ownerColumn: 'uploader_id', columns: ['audio_url', 'cover_url', 'remastered_audio_url'] },
     { table: 'playlists', ownerColumn: 'user_id', columns: ['cover_url'], excludeSharedCover: true },
     { table: 'forums', ownerColumn: 'user_id', columns: ['banner_image'] },
@@ -18555,8 +18557,133 @@ app.get('/api/conversation/:username', authMiddleware, async (req, res) => {
     isHidden,
     hasPassword: !!hiddenPass,
     lockType: hiddenPass === DM_ACCOUNT_LOCK_SENTINEL ? 'account' : 'password',
-    theme: dmTheme
+    theme: dmTheme,
+    wallpaper: await sohbetResmiDurumu(conv.id, uid)
   });
+});
+
+// ===== SOHBET ARKA PLAN RESMI =====
+// Resim gozle gorulur kayip olmadan saklanir: yon (EXIF) duzeltilir, renk profili
+// sRGB'ye cevrilir (yoksa bazi ekranlarda renkler kayar), 2880 pikseli asan
+// kucultulur, JPEG %95 ve renk ornekleme kaybi olmadan (4:4:4) yazilir.
+const ARKAPLAN_KENAR = 2880, ARKAPLAN_BOYUT = 9 * 1024 * 1024;
+async function sohbetResmiYukle(file) {
+  let sharp = null;
+  try { sharp = require('sharp'); } catch { /* asagida oldugu gibi yuklenir */ }
+  if (sharp) {
+    const girdi = file.path || file.buffer;
+    let hazir;
+    try {
+      const kaynak = () => sharp(girdi, { limitInputPixels: 120e6 }).rotate()
+        .resize(ARKAPLAN_KENAR, ARKAPLAN_KENAR, { fit: 'inside', withoutEnlargement: true, kernel: 'lanczos3' }).toColourspace('srgb');
+      const bilgi = await sharp(girdi, { limitInputPixels: 120e6 }).metadata();
+      // Ekran goruntusu / cizim gibi PNG'ler kayipsiz kalsin.
+      if (bilgi.format === 'png') {
+        const png = await kaynak().png({ compressionLevel: 9 }).toBuffer();
+        if (png.length <= ARKAPLAN_BOYUT) hazir = { buffer: png, tur: 'image/png', uzanti: '.png' };
+      }
+      for (const kalite of hazir ? [] : [95, 92, 88]) {
+        const jpg = await kaynak().flatten({ background: '#0b0c10' }).jpeg({ quality: kalite, chromaSubsampling: '4:4:4', mozjpeg: true }).toBuffer();
+        hazir = { buffer: jpg, tur: 'image/jpeg', uzanti: '.jpg' };
+        if (jpg.length <= ARKAPLAN_BOYUT) break;
+      }
+    } catch (error) {
+      console.warn('[sohbet-resmi] islenemedi:', error.message);
+      hazir = null;
+    }
+    if (hazir) {
+      if (USE_CLOUDINARY) {
+        if (file.path) fs.promises.unlink(file.path).catch(() => {});
+        return handleUpload({ buffer: hazir.buffer, mimetype: hazir.tur, originalname: 'arkaplan' + hazir.uzanti });
+      }
+      const ad = randomUUID() + hazir.uzanti;
+      await fs.promises.writeFile(path.join(UPLOAD_DIR, ad), hazir.buffer);
+      if (file.path) fs.promises.unlink(file.path).catch(() => {});
+      return '/uploads/' + ad;
+    }
+  }
+  if (!USE_CLOUDINARY) {
+    if (file.path) fs.promises.unlink(file.path).catch(() => {});
+    const hata = new Error('Bu resim açılamadı. JPG, PNG veya WEBP dene.'); hata.status = 400; throw hata;
+  }
+  return handleUpload(file);
+}
+const yuzdeAl = (deger, varsayilan = 50) => {
+  const n = Number(deger);
+  return deger === undefined || deger === '' || !Number.isFinite(n) ? varsayilan : Math.min(100, Math.max(0, n));
+};
+const eskiResmiSil = url => { if (url) destroyCloudinaryAssets([{ url, resourceType: 'image' }]).catch(error => console.warn('[sohbet-resmi] eski dosya silinemedi:', error.message)); };
+
+async function genelSohbetResmi(userId) {
+  const { rows } = await query('SELECT wallpaper_url AS url, wallpaper_enabled, wallpaper_x AS x, wallpaper_y AS y FROM dm_user_settings WHERE user_id=$1', [userId]);
+  const r = rows[0];
+  return { url: r?.url || '', x: r?.x ?? 50, y: r?.y ?? 50, enabled: Number(r?.wallpaper_enabled ?? 1) === 1 };
+}
+// etkin: su an gosterilecek resim. ozel: bu sohbete ozel tercih ('image' | 'doodle' | null).
+async function sohbetResmiDurumu(conversationId, userId) {
+  const [genel, { rows }] = await Promise.all([
+    genelSohbetResmi(userId),
+    query('SELECT mode,url,x,y FROM dm_conversation_wallpapers WHERE conversation_id=$1 AND user_id=$2', [conversationId, userId])
+  ]);
+  const ozel = rows[0] || null, genelVar = Boolean(genel.url && genel.enabled);
+  const etkin = ozel?.mode === 'image' && ozel.url ? { url: ozel.url, x: ozel.x, y: ozel.y }
+    : ozel?.mode === 'doodle' || !genelVar ? null : { url: genel.url, x: genel.x, y: genel.y };
+  return { etkin, ozel: ozel?.mode || null, genel_var: genelVar };
+}
+const sohbetResmiHaber = userId => io.to(`user:${userId}`).emit('dm:wallpaper', {});
+
+app.get('/api/me/chat-wallpaper', authMiddleware, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(await genelSohbetResmi(req.user.id));
+});
+app.put('/api/me/chat-wallpaper', authMiddleware, upload.single('image'), async (req, res) => {
+  if (req.file && !String(req.file.mimetype || '').startsWith('image/')) return res.status(400).json({ error: 'Bir resim seç.' });
+  const onceki = await genelSohbetResmi(req.user.id);
+  const url = req.file ? await sohbetResmiYukle(req.file) : onceki.url;
+  const acik = req.body?.enabled === undefined ? (req.file ? true : onceki.enabled) : parseFormBoolean(req.body.enabled);
+  const x = yuzdeAl(req.body?.x, req.file ? 50 : onceki.x), y = yuzdeAl(req.body?.y, req.file ? 50 : onceki.y);
+  await query(`INSERT INTO dm_user_settings(user_id,wallpaper_url,wallpaper_enabled,wallpaper_x,wallpaper_y,updated_at) VALUES($1,$2,$3,$4,$5,NOW())
+    ON CONFLICT(user_id) DO UPDATE SET wallpaper_url=EXCLUDED.wallpaper_url,wallpaper_enabled=EXCLUDED.wallpaper_enabled,
+      wallpaper_x=EXCLUDED.wallpaper_x,wallpaper_y=EXCLUDED.wallpaper_y,updated_at=NOW()`, [req.user.id, url, acik ? 1 : 0, x, y]);
+  if (req.file && onceki.url !== url) eskiResmiSil(onceki.url);
+  sohbetResmiHaber(req.user.id);
+  res.json(await genelSohbetResmi(req.user.id));
+});
+app.delete('/api/me/chat-wallpaper', authMiddleware, async (req, res) => {
+  const onceki = await genelSohbetResmi(req.user.id);
+  await query("UPDATE dm_user_settings SET wallpaper_url='',wallpaper_enabled=1,wallpaper_x=50,wallpaper_y=50,updated_at=NOW() WHERE user_id=$1", [req.user.id]);
+  eskiResmiSil(onceki.url);
+  sohbetResmiHaber(req.user.id);
+  res.json(await genelSohbetResmi(req.user.id));
+});
+
+async function kendiSohbetim(req) {
+  const { rows } = await query(`SELECT c.id FROM dm_conversations c JOIN users u ON u.username=$2
+    WHERE (c.user1_id=$1 AND c.user2_id=u.id) OR (c.user2_id=$1 AND c.user1_id=u.id) LIMIT 1`, [req.user.id, req.params.username]);
+  return rows[0]?.id || null;
+}
+app.get('/api/conversation/:username/wallpaper', authMiddleware, async (req, res) => {
+  const id = await kendiSohbetim(req);
+  if (!id) return res.status(404).json({ error: 'Konuşma bulunamadı.' });
+  res.set('Cache-Control', 'no-store');
+  res.json({ conversation_id: id, ...await sohbetResmiDurumu(id, req.user.id) });
+});
+// mode: image (dosyayla) | doodle (bu sohbette desene don) | general (genel resmi kullan)
+app.put('/api/conversation/:username/wallpaper', authMiddleware, upload.single('image'), async (req, res) => {
+  const id = await kendiSohbetim(req);
+  if (!id) return res.status(404).json({ error: 'Konuşma bulunamadı.' });
+  const mode = String(req.body?.mode || (req.file ? 'image' : ''));
+  if (!['image', 'doodle', 'general'].includes(mode)) return res.status(400).json({ error: 'Geçersiz arka plan seçimi.' });
+  if (mode === 'image' && (!req.file || !String(req.file.mimetype || '').startsWith('image/'))) return res.status(400).json({ error: 'Bir resim seç.' });
+  const { rows: eski } = await query('SELECT url FROM dm_conversation_wallpapers WHERE conversation_id=$1 AND user_id=$2', [id, req.user.id]);
+  const url = mode === 'image' ? await sohbetResmiYukle(req.file) : '';
+  if (mode === 'general') await query('DELETE FROM dm_conversation_wallpapers WHERE conversation_id=$1 AND user_id=$2', [id, req.user.id]);
+  else await query(`INSERT INTO dm_conversation_wallpapers(conversation_id,user_id,mode,url,x,y,updated_at) VALUES($1,$2,$3,$4,$5,$6,NOW())
+    ON CONFLICT(conversation_id,user_id) DO UPDATE SET mode=EXCLUDED.mode,url=EXCLUDED.url,x=EXCLUDED.x,y=EXCLUDED.y,updated_at=NOW()`,
+  [id, req.user.id, mode, url, yuzdeAl(req.body?.x), yuzdeAl(req.body?.y)]);
+  if (eski[0]?.url && eski[0].url !== url) eskiResmiSil(eski[0].url);
+  sohbetResmiHaber(req.user.id);
+  res.json({ conversation_id: id, ...await sohbetResmiDurumu(id, req.user.id) });
 });
 
 app.put('/api/conversation/:username/theme', authMiddleware, async (req, res) => {
@@ -20147,12 +20274,25 @@ async function grantMembership(userId, type) {
   if (type === 'vip') await query('UPDATE users SET is_vip=1,vip_since=CASE WHEN COALESCE(is_vip,0)=0 THEN NOW() ELSE vip_since END WHERE id=$1', [userId]);
   else if (type === 'plus') await query('UPDATE users SET is_plus=1,plus_since=CASE WHEN COALESCE(is_plus,0)=0 THEN NOW() ELSE plus_since END WHERE id=$1', [userId]);
   else if (type === 'admin') await query('UPDATE users SET is_admin=1, admin_since=NOW() WHERE id=$1', [userId]);
+  else if (type === 'red_tick') {
+    const { rowCount } = await query('UPDATE users SET is_red_verified=1,red_verified_at=NOW() WHERE id=$1 AND COALESCE(is_red_verified,0)=0', [userId]);
+    if (rowCount) await query("INSERT INTO red_verification_events(user_id,action,performed_by) VALUES($1,'granted','magaza')", [userId]);
+  }
 }
+// 0 gun = suresiz
+const uyelikBitisi = gun => new Date(Date.now() + (Number(gun) > 0 ? Number(gun) : 36500) * 24 * 3600 * 1000);
 
 async function revokeMembership(userId, type) {
   if (type === 'vip') await query('UPDATE users SET is_vip=0,vip_since=NULL WHERE id=$1', [userId]);
   else if (type === 'plus') await query('UPDATE users SET is_plus=0,plus_since=NULL WHERE id=$1', [userId]);
   else if (type === 'admin') await query('UPDATE users SET is_admin=0, admin_since=NULL WHERE id=$1', [userId]);
+  else if (type === 'red_tick') {
+    // Yonetimin elle verdigi tik, magaza uyeligi bitti diye alinmaz.
+    const { rows } = await query('SELECT performed_by,action FROM red_verification_events WHERE user_id=$1 ORDER BY id DESC LIMIT 1', [userId]);
+    if (rows[0]?.action !== 'granted' || rows[0]?.performed_by !== 'magaza') return;
+    await query('UPDATE users SET is_red_verified=0,red_verified_at=NULL WHERE id=$1', [userId]);
+    await query("INSERT INTO red_verification_events(user_id,action,performed_by) VALUES($1,'revoked','magaza')", [userId]);
+  }
 }
 
 // ---- Süresi geçmiş abonelikleri kontrol et ve iptal et ----
@@ -20372,7 +20512,7 @@ app.post('/api/shop/webhook', express.urlencoded({ extended: true }), async (req
       // Kullanıcıya üyelik ver
       const { rows: prods } = await query('SELECT * FROM store_products WHERE id=$1', [order.product_id]);
       const durDays = prods.length ? prods[0].duration_days : 30;
-      const expiresAt = new Date(Date.now() + durDays * 24 * 3600 * 1000);
+      const expiresAt = uyelikBitisi(durDays);
 
       const orderMeta = (() => { try { return JSON.parse(order.payment_data || '{}'); } catch { return {}; } })();
       if (order.product_type === 'ad_boost' && orderMeta.music_ad_code) {
@@ -20391,7 +20531,7 @@ app.post('/api/shop/webhook', express.urlencoded({ extended: true }), async (req
       // Kullanıcıya bildirim gönder
       await query(
         `INSERT INTO notifications (user_id, type, body, link) VALUES ($1,'purchase',$2,'/profil')`,
-        [order.user_id, `${order.product_name} üyeliğiniz aktif edildi! ${durDays} gün boyunca geçerlidir.`]
+        [order.user_id, `${order.product_name} aktif edildi! ${Number(durDays) > 0 ? `${durDays} gün boyunca geçerlidir.` : 'Süresiz geçerlidir.'}`]
       );
 
       await logAction('system', 'shop_purchase_complete', order.product_type, 'user:' + order.user_id, '');
@@ -20416,18 +20556,19 @@ app.get('/api/admin/shop/products', adminMiddleware, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+const MAGAZA_TURLERI = ['vip', 'plus', 'admin', 'red_tick', 'ad_boost'];
 // ===== ADMIN: Ürün oluştur =====
 app.post('/api/admin/shop/products', adminMiddleware, async (req, res) => {
   try {
-    const { name, description, features, type, price, original_price, duration_days, visible, badge_color, badge_icon, sort_order } = req.body;
+    const { name, description, features, type, price, original_price, duration_days, visible, badge_color, badge_icon, sort_order, purchase_enabled } = req.body;
     if (!name || !type || price === undefined) return res.status(400).json({ error: 'İsim, tür ve fiyat zorunlu' });
-    if (!['vip','plus','admin'].includes(type)) return res.status(400).json({ error: 'Geçersiz tür' });
+    if (!MAGAZA_TURLERI.includes(type)) return res.status(400).json({ error: 'Geçersiz tür' });
     const { rows } = await query(
-      `INSERT INTO store_products (name, description, features, type, price, original_price, duration_days, visible, badge_color, badge_icon, sort_order, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW()) RETURNING *`,
+      `INSERT INTO store_products (name, description, features, type, price, original_price, duration_days, visible, badge_color, badge_icon, sort_order, purchase_enabled, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW()) RETURNING *`,
       [name, description||'', JSON.stringify(Array.isArray(features)?features:[]),
        type, Number(price), original_price?Number(original_price):null,
-       duration_days||30, visible?1:0, badge_color||'#fbbf24', badge_icon||'fas fa-gem', sort_order||0]
+       duration_days??30, visible?1:0, badge_color||'#fbbf24', badge_icon||'fas fa-gem', sort_order||0, purchase_enabled===undefined||Number(purchase_enabled)===1?1:0]
     );
     await logAction('admin', 'shop_create_product', type, name, '');
     res.json(rows[0]);
@@ -20440,18 +20581,20 @@ app.put('/api/admin/shop/products/:id', adminMiddleware, async (req, res) => {
     const { rows: existing } = await query('SELECT * FROM store_products WHERE id=$1', [req.params.id]);
     if (!existing.length) return res.status(404).json({ error: 'Ürün bulunamadı' });
     const p = existing[0];
-    const { name, description, features, type, price, original_price, duration_days, visible, badge_color, badge_icon, sort_order } = req.body;
+    if (req.body?.type !== undefined && !MAGAZA_TURLERI.includes(req.body.type)) return res.status(400).json({ error: 'Geçersiz tür' });
+    const { name, description, features, type, price, original_price, duration_days, visible, badge_color, badge_icon, sort_order, purchase_enabled } = req.body;
     const { rows } = await query(
       `UPDATE store_products SET
         name=$1, description=$2, features=$3, type=$4, price=$5, original_price=$6,
-        duration_days=$7, visible=$8, badge_color=$9, badge_icon=$10, sort_order=$11, updated_at=NOW()
+        duration_days=$7, visible=$8, badge_color=$9, badge_icon=$10, sort_order=$11, purchase_enabled=$13, updated_at=NOW()
        WHERE id=$12 RETURNING *`,
       [name??p.name, description??p.description,
        features!==undefined?JSON.stringify(Array.isArray(features)?features:[]):p.features,
        type??p.type, price!==undefined?Number(price):p.price,
        original_price!==undefined?(original_price?Number(original_price):null):p.original_price,
        duration_days??p.duration_days, visible!==undefined?(visible?1:0):p.visible,
-       badge_color??p.badge_color, badge_icon??p.badge_icon, sort_order??p.sort_order, p.id]
+       badge_color??p.badge_color, badge_icon??p.badge_icon, sort_order??p.sort_order, p.id,
+       purchase_enabled===undefined?p.purchase_enabled:(Number(purchase_enabled)===1?1:0)]
     );
     await logAction('admin', 'shop_update_product', rows[0].type, rows[0].name, '');
     res.json(rows[0]);
@@ -20499,7 +20642,7 @@ app.put('/api/admin/shop/orders/:id', adminMiddleware, async (req, res) => {
     if (status === 'completed' && order.status !== 'completed') {
       const { rows: prods } = await query('SELECT * FROM store_products WHERE id=$1', [order.product_id]);
       const durDays = prods.length ? prods[0].duration_days : 30;
-      const expiresAt = new Date(Date.now() + durDays * 24 * 3600 * 1000);
+      const expiresAt = uyelikBitisi(durDays);
       await query(
         `INSERT INTO subscriptions (user_id, product_id, type, expires_at, is_active, order_id)
          VALUES ($1,$2,$3,$4,1,$5)`,

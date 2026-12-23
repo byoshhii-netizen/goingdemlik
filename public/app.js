@@ -508,6 +508,55 @@ function enhanceFilePickerInputs(root = document) {
   });
 }
 
+/* YouTube sarkilarinin kapagi 320x180'lik kucuk resimle kaydediliyor. Listede
+ * yeter ama buyuk gosterilince bulanik. Ekranda buyuk duran kapaklar icin ayni
+ * videonun en buyuk kapagi (1280x720) indirilip hazir olunca yerine konur. */
+const KapakKalite = (() => {
+  const DESEN = /^https:\/\/i\.ytimg\.com\/vi\/([\w-]{6,20})\/(?:default|mqdefault|hqdefault|sddefault)\.jpg/;
+  const bulunan = new Map();
+  const yukle = url => new Promise(coz => {
+    const i = new Image();
+    i.onload = () => (i.decode ? i.decode().catch(() => {}) : Promise.resolve()).then(() => coz(i.naturalWidth));
+    i.onerror = () => coz(0);
+    i.src = url;
+  });
+  function enIyi(id) {
+    if (!bulunan.has(id)) bulunan.set(id, (async () => {
+      const taban = `https://i.ytimg.com/vi/${id}/`;
+      // Olmayan boyutta YouTube 120 piksellik gri bir resim dondurur.
+      if (await yukle(taban + 'maxresdefault.jpg') > 400) return { url: taban + 'maxresdefault.jpg' };
+      // Orta boy 4:3 gelir, ust ve altinda siyah serit vardir; serit kesilebiliyorsa kullan.
+      if (window.CSS?.supports?.('object-view-box', 'inset(12.5% 0 12.5% 0)') && await yukle(taban + 'hqdefault.jpg') > 400) return { url: taban + 'hqdefault.jpg', serit: true };
+      return null;
+    })());
+    return bulunan.get(id);
+  }
+  async function yukselt(img) {
+    const eski = img.getAttribute('src') || '', id = DESEN.exec(eski)?.[1];
+    if (!id) return;
+    const k = img.getBoundingClientRect(), oran = window.devicePixelRatio || 1;
+    // Kare kutuda 320x180'in yalnizca 180 pikseli kullanilir.
+    if (k.height * oran <= 190 && k.width * oran <= 330) return;
+    const iyi = await enIyi(id);
+    if (!iyi || img.getAttribute('src') !== eski) return;
+    img.style.setProperty('object-view-box', iyi.serit ? 'inset(12.5% 0 12.5% 0)' : 'none');
+    img.src = iyi.url;
+  }
+  const gozcu = 'IntersectionObserver' in window ? new IntersectionObserver(l => l.forEach(g => {
+    if (g.isIntersecting) { gozcu.unobserve(g.target); yukselt(g.target); }
+  }), { rootMargin: '250px' }) : null;
+  const bak = img => {
+    const s = img.getAttribute('src') || '';
+    if (!s.startsWith('https://i.ytimg.com/')) { if (img.style.getPropertyValue('object-view-box')) img.style.removeProperty('object-view-box'); return; }
+    if (DESEN.test(s)) gozcu ? gozcu.observe(img) : yukselt(img);
+  };
+  new MutationObserver(kayit => kayit.forEach(k => {
+    if (k.type === 'attributes') { if (k.target.tagName === 'IMG') bak(k.target); return; }
+    k.addedNodes.forEach(n => { if (n.nodeType !== 1) return; if (n.tagName === 'IMG') bak(n); else n.querySelectorAll('img[src^="https://i.ytimg.com/"]').forEach(bak); });
+  })).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+  return { enIyi, kimlik: url => DESEN.exec(url || '')?.[1] || '' };
+})();
+
 const protectedImageObserver = new MutationObserver(records => {
   records.forEach(record => record.addedNodes.forEach(node => {
     if (!(node instanceof Element)) return;
@@ -4480,6 +4529,7 @@ function syncRealtimeSocket() {
   realtimeSocket.on('dm:voice-listened', event => {
     if (event?.messageId) window.CigCigVoice?.markRemoteListened(event.messageId);
   });
+  realtimeSocket.on('dm:wallpaper', () => SohbetResmi.acikSohbetiTazele());
   realtimeSocket.on('dm:theme', event => {
     if (!event?.conversationId || !event.themeKey) return;
     const chat = document.querySelector(`.dm-chat[data-conversation-id="${CSS.escape(String(event.conversationId))}"]`);
@@ -16918,6 +16968,7 @@ async function renderSettingsSection(section) {
               </div>
             </div>
           </section>
+          <section class="settings-dm-theme" id="ayar-arkaplan"></section>
           <section class="dm-privacy-settings" aria-labelledby="dm-privacy-settings-title">
             <div class="settings-dm-theme-heading"><span><i class="fas fa-user-shield"></i></span><div><strong id="dm-privacy-settings-title">Gizlilik</strong><small>Okundu ve çevrimiçi bilgilerini karşılıklı olarak yönet.</small></div></div>
             <label class="profile-visibility-option">
@@ -16935,6 +16986,7 @@ async function renderSettingsSection(section) {
           <a href="/mesajlar" data-link class="btn btn-outline settings-messages-open"><i class="fas fa-inbox"></i> Mesajlarımı aç</a>
         </div>
       </div>`;
+    SohbetResmi.ayarBolumu(document.getElementById('ayar-arkaplan'), () => selectedDmTheme);
     const controls = [...el.querySelectorAll('.settings-dm-theme-options .dm-theme-option')];
     const privacyControls = [...el.querySelectorAll('#dm-read-receipts-enabled, #dm-online-status-enabled')];
     const status = $('#dm-settings-save-status');
@@ -20568,6 +20620,9 @@ async function renderDMChat(username) {
     </div>
   </div>`;
 
+  const sohbetKabi = mainEl.querySelector('.dm-chat');
+  if (sohbetKabi) { sohbetKabi.dataset.karsi = other.username; SohbetResmi.uygula(sohbetKabi, data.wallpaper?.etkin); }
+
   otherSpotifyPromise.then(spotify => {
     const slot = document.getElementById('dm-chat-now-playing');
     if (slot && spotify) slot.innerHTML = spotifyNowPlayingMarkup(spotify, true);
@@ -21718,6 +21773,203 @@ function installMessageReplySwipeGesture(container, onReply, { rowSelector = '.d
     event.stopImmediatePropagation();
   }, true);
 }
+
+/* ======================================================================
+ * SOHBET ARKA PLAN RESMI (yalnizca koyan gorur)
+ * Resmin ustune renk, karartma ya da saydamlik konmaz; oldugu gibi durur.
+ * Resim yoksa / kaldirilinca eski desen (doodle) kendiliginden geri gelir.
+ * ====================================================================== */
+const SohbetResmi = (() => {
+  const TURLER = 'image/jpeg,image/png,image/webp,image/avif';
+  let genel = null, genelIstek = null;
+  const boyIzle = 'ResizeObserver' in window ? new ResizeObserver(l => l.forEach(({ target: kap }) => {
+    // Klavye acilinca alan kisalir; resim yeniden olceklenip ziplamasin.
+    const kat = kap.querySelector(':scope > .sohbet-resmi'); if (!kat) return;
+    const w = kap.clientWidth, h = kap.clientHeight;
+    kat.__boy = kat.__en === w ? Math.max(kat.__boy || 0, h) : h; kat.__en = w;
+    kat.style.setProperty('--boy', kat.__boy + 'px');
+  })) : null;
+  function uygula(kap, resim) {
+    if (!kap) return;
+    let kat = kap.querySelector(':scope > .sohbet-resmi');
+    if (!resim?.url) { kat?.remove(); kap.classList.remove('has-sohbet-resmi'); boyIzle?.unobserve(kap); return; }
+    if (!kat) {
+      kat = document.createElement('div');
+      kat.className = 'sohbet-resmi'; kat.setAttribute('aria-hidden', 'true');
+      kat.innerHTML = '<img class="cg-fixed-img" alt="" draggable="false" decoding="async" />';
+      kap.prepend(kat);
+      boyIzle?.observe(kap);
+    }
+    kap.classList.add('has-sohbet-resmi');
+    const img = kat.firstElementChild;
+    img.style.objectPosition = `${Number(resim.x ?? 50)}% ${Number(resim.y ?? 50)}%`;
+    if (img.dataset.adres === resim.url) return;
+    img.dataset.adres = resim.url;
+    kat.classList.remove('is-hazir');
+    img.onload = () => kat.classList.add('is-hazir');
+    img.onerror = () => uygula(kap, null); // resim yoksa desen gorunsun
+    img.src = resim.url;
+    if (img.complete && img.naturalWidth) kat.classList.add('is-hazir');
+  }
+  async function genelAl(tazele = false) {
+    if (!currentUser) return null;
+    if (genel && !tazele) return genel;
+    genelIstek = genelIstek || api('/me/chat-wallpaper').then(g => (genel = g)).finally(() => { genelIstek = null; });
+    return genelIstek;
+  }
+  const genelResim = () => genel?.url && genel.enabled ? genel : null;
+  async function gruplariUygula(tazele) {
+    const l = document.querySelectorAll('.chat-container'); if (!l.length) return;
+    try { await genelAl(tazele); } catch { return; }
+    l.forEach(k => uygula(k, genelResim()));
+  }
+  // Grup sohbeti ekrana gelince genel resim uygulanir.
+  new MutationObserver(k => {
+    if (k.some(x => [...x.addedNodes].some(n => n.nodeType === 1 && (n.matches('.chat-container') || n.querySelector('.chat-container'))))) gruplariUygula(false);
+  }).observe(document.body, { childList: true, subtree: true });
+  async function acikSohbetiTazele() {
+    genel = null;
+    gruplariUygula(true);
+    const kap = document.querySelector('.dm-chat[data-conversation-id][data-karsi]');
+    if (!kap) return;
+    try { const d = await api(`/conversation/${encodeURIComponent(kap.dataset.karsi)}/wallpaper`); if (kap.isConnected) uygula(kap, d.etkin); } catch { /* sessiz gec */ }
+  }
+
+  function dosyaSec() {
+    return new Promise(coz => {
+      const g = document.createElement('input');
+      g.type = 'file'; g.accept = TURLER; g.style.display = 'none';
+      document.body.append(g);
+      const bitir = d => { g.remove(); coz(d); };
+      g.addEventListener('change', () => bitir(g.files?.[0] || null), { once: true });
+      g.addEventListener('cancel', () => bitir(null), { once: true });
+      g.click();
+    });
+  }
+  // Uygulamadan once gercek oranla onizleme; surukleyerek gorunecek yer secilir.
+  function onizle(dosya, { baslik, tema = 'default', kaydet }) {
+    if (!dosya) return;
+    if (!dosya.type.startsWith('image/')) { toast('Bir resim seç.', 'error'); return; }
+    if (dosya.size > 25 * 1024 * 1024) { toast('Resim 25 MB’dan küçük olmalı.', 'error'); return; }
+    const adres = URL.createObjectURL(dosya);
+    const acik = document.querySelector('.dm-chat[data-conversation-id]');
+    const en = acik?.clientWidth || Math.min(innerWidth, 900), boy = acik?.clientHeight || innerHeight - 60;
+    const olcek = Math.min(Math.min(innerWidth - 64, 460) / en, Math.min(innerHeight * 0.52, 520) / boy);
+    showModal(baslik, `<div class="resim-ayar">
+      <div class="resim-ayar-cerceve dm-chat has-sohbet-resmi" data-dm-theme="${escHtml(tema)}" style="width:${Math.round(en * olcek)}px;height:${Math.round(boy * olcek)}px">
+        <div class="sohbet-resmi is-hazir"><img class="cg-fixed-img" alt="Seçtiğin arka plan" draggable="false" /></div>
+        <div class="resim-ayar-balonlar">
+          <div class="dm-msg-wrap"><div class="dm-msg-content"><div class="dm-msg-bubble">Selam, nasılsın?</div></div></div>
+          <div class="dm-msg-wrap dm-own"><div class="dm-msg-content"><div class="dm-msg-bubble">İyiyim, sen?</div></div></div>
+        </div>
+      </div>
+      <p class="resim-ayar-ipucu" id="resim-ayar-ipucu">Konumunu ayarlamak için resmi sürükle.</p>
+      <div class="resim-ayar-tuslar"><button type="button" class="btn btn-outline" id="resim-vazgec">Vazgeç</button><button type="button" class="btn btn-primary" id="resim-kaydet" disabled>Arka plan yap</button></div>
+    </div>`, 'resim-ayar-modal', { pauseMedia: false });
+    const cerceve = document.querySelector('.resim-ayar-cerceve'), img = cerceve.querySelector('img');
+    const tus = document.getElementById('resim-kaydet'), ipucu = document.getElementById('resim-ayar-ipucu');
+    let x = 50, y = 50, tut = null;
+    const birak = () => setTimeout(() => URL.revokeObjectURL(adres), 1500);
+    img.onload = () => {
+      tus.disabled = false;
+      const ihtiyac = Math.max(en / img.naturalWidth, boy / img.naturalHeight) * (window.devicePixelRatio || 1);
+      if (ihtiyac > 2.2) { ipucu.textContent = `Bu resim küçük (${img.naturalWidth}×${img.naturalHeight}), arka planda bulanık görünebilir.`; ipucu.classList.add('is-uyari'); }
+    };
+    img.onerror = () => { ipucu.textContent = 'Bu resim açılamadı. JPG, PNG veya WEBP dene.'; ipucu.classList.add('is-uyari'); };
+    img.src = adres;
+    cerceve.addEventListener('pointerdown', e => { tut = { x: e.clientX, y: e.clientY }; try { cerceve.setPointerCapture(e.pointerId); } catch { /* yoksay */ } });
+    cerceve.addEventListener('pointermove', e => {
+      if (!tut || !img.naturalWidth) return;
+      const k = cerceve.getBoundingClientRect(), o = Math.max(k.width / img.naturalWidth, k.height / img.naturalHeight);
+      const fx = img.naturalWidth * o - k.width, fy = img.naturalHeight * o - k.height;
+      if (fx > 1) x = Math.max(0, Math.min(100, x - (e.clientX - tut.x) / fx * 100));
+      if (fy > 1) y = Math.max(0, Math.min(100, y - (e.clientY - tut.y) / fy * 100));
+      tut = { x: e.clientX, y: e.clientY };
+      img.style.objectPosition = `${x}% ${y}%`;
+    });
+    ['pointerup', 'pointercancel'].forEach(o => cerceve.addEventListener(o, () => { tut = null; }));
+    document.getElementById('resim-vazgec').addEventListener('click', () => { hideModal(); birak(); });
+    tus.addEventListener('click', async () => {
+      tus.disabled = true; tus.textContent = 'Yükleniyor…';
+      const fd = new FormData();
+      fd.append('image', dosya); fd.append('x', x.toFixed(2)); fd.append('y', y.toFixed(2));
+      try { await kaydet(fd); hideModal(); birak(); toast('Arka plan ayarlandı'); }
+      catch (error) {
+        tus.disabled = false; tus.textContent = 'Tekrar dene';
+        ipucu.textContent = error.message || 'Resim yüklenemedi.'; ipucu.classList.add('is-uyari');
+      }
+    });
+  }
+
+  // Sohbet seceneklerindeki "Arka plan" bolumu
+  async function sohbetBolumu(kutu, username, tema) {
+    let d;
+    const yol = `/conversation/${encodeURIComponent(username)}/wallpaper`;
+    const sohbeteYansit = () => { const kap = document.querySelector(`.dm-chat[data-conversation-id="${CSS.escape(String(d.conversation_id))}"]`); uygula(kap, d.etkin); };
+    const ciz = () => {
+      const ozel = d.ozel === 'image', genelden = !ozel && Boolean(d.etkin);
+      kutu.innerHTML = `<h4>Arka plan</h4>
+        <div class="arkaplan-satir">
+          <span class="arkaplan-kucuk">${d.etkin ? `<img class="cg-fixed-img" src="${escHtml(d.etkin.url)}" alt="" style="object-position:${Number(d.etkin.x)}% ${Number(d.etkin.y)}%" />` : '<i class="fas fa-image" aria-hidden="true"></i>'}</span>
+          <span class="arkaplan-yazi"><b>${ozel ? 'Bu sohbete özel resim' : genelden ? 'Tüm sohbetlerdeki resmin' : 'Desen'}</b><small>Arka planı yalnızca sen görürsün.</small></span>
+        </div>
+        <div class="arkaplan-tuslar">
+          <button type="button" class="btn btn-outline" data-is="sec"><i class="fas fa-image"></i> ${d.etkin ? 'Resmi değiştir' : 'Resim koy'}</button>
+          ${d.etkin ? '<button type="button" class="btn btn-outline" data-is="kaldir"><i class="fas fa-trash"></i> Kaldır</button>' : ''}
+          ${!genelden && d.genel_var ? '<button type="button" class="btn btn-outline" data-is="genel"><i class="fas fa-images"></i> Tüm sohbetlerdeki resmi kullan</button>' : ''}
+        </div>`;
+      kutu.querySelectorAll('[data-is]').forEach(b => b.addEventListener('click', async () => {
+        if (b.dataset.is === 'sec') {
+          const dosya = await dosyaSec();
+          return onizle(dosya, { baslik: 'Sohbet arka planı', tema, kaydet: async fd => { fd.append('mode', 'image'); d = await apiForm(yol, fd, 'PUT'); sohbeteYansit(); } });
+        }
+        kutu.querySelectorAll('button').forEach(t => { t.disabled = true; });
+        try {
+          d = await api(yol, { method: 'PUT', body: JSON.stringify({ mode: b.dataset.is === 'genel' ? 'general' : 'doodle' }) });
+          sohbeteYansit(); toast(d.etkin ? 'Arka plan güncellendi' : 'Desene dönüldü');
+        } catch (error) { toast(error.message, 'error'); }
+        if (kutu.isConnected) ciz();
+      }));
+    };
+    try { d = await api(yol); if (kutu.isConnected) ciz(); } catch { kutu.remove(); }
+  }
+
+  // Ayarlar -> Mesajlar
+  async function ayarBolumu(kutu, temaAl) {
+    let g;
+    const onizlemeKabi = () => document.querySelector('.settings-dm-theme-bubbles');
+    const yansit = () => { genel = g; uygula(onizlemeKabi(), genelResim()); gruplariUygula(false); };
+    const ciz = () => {
+      kutu.innerHTML = `<div class="settings-dm-theme-heading"><span><i class="fas fa-image"></i></span><div><strong>Sohbet arka planı</strong><small>Seçtiğin resim tüm sohbetlerinde görünür. Yalnızca sen görürsün; bir sohbete ayrıca farklı resim de koyabilirsin.</small></div></div>
+        ${g.url ? `<label class="profile-visibility-option">
+          <span class="arkaplan-kucuk"><img class="cg-fixed-img" src="${escHtml(g.url)}" alt="" style="object-position:${Number(g.x)}% ${Number(g.y)}%" /></span>
+          <span><b>Resmi kullan</b><small>Kapatınca desene döner, resmin silinmez.</small></span>
+          <input type="checkbox" id="arkaplan-acik" ${g.enabled ? 'checked' : ''} />
+        </label>` : ''}
+        <div class="arkaplan-tuslar">
+          <button type="button" class="btn btn-outline" id="arkaplan-sec"><i class="fas fa-image"></i> ${g.url ? 'Resmi değiştir' : 'Resim seç'}</button>
+          ${g.url ? '<button type="button" class="btn btn-outline" id="arkaplan-kaldir"><i class="fas fa-trash"></i> Kaldır</button>' : ''}
+        </div>`;
+      kutu.querySelector('#arkaplan-sec').addEventListener('click', async () => {
+        const dosya = await dosyaSec();
+        onizle(dosya, { baslik: 'Tüm sohbetlerin arka planı', tema: temaAl(), kaydet: async fd => { g = await apiForm('/me/chat-wallpaper', fd, 'PUT'); if (kutu.isConnected) ciz(); yansit(); } });
+      });
+      kutu.querySelector('#arkaplan-acik')?.addEventListener('change', async e => {
+        const k = e.currentTarget; k.disabled = true;
+        try { g = await api('/me/chat-wallpaper', { method: 'PUT', body: JSON.stringify({ enabled: k.checked }) }); yansit(); }
+        catch (error) { k.checked = !k.checked; toast(error.message, 'error'); }
+        k.disabled = false;
+      });
+      kutu.querySelector('#arkaplan-kaldir')?.addEventListener('click', async e => {
+        e.currentTarget.disabled = true;
+        try { g = await api('/me/chat-wallpaper', { method: 'DELETE' }); toast('Resim kaldırıldı, desene dönüldü'); } catch (error) { toast(error.message, 'error'); }
+        ciz(); yansit();
+      });
+    };
+    try { g = await genelAl(true); if (kutu.isConnected) { ciz(); yansit(); } } catch { kutu.remove(); }
+  }
+  return { uygula, sohbetBolumu, ayarBolumu, acikSohbetiTazele, sifirla: () => { genel = null; } };
+})();
 
 // Admin panelinden ayarlanan sohbet arka plan deseni (WhatsApp "doodle")
 let chatWallpaperLoadedAt = 0;
@@ -23553,6 +23805,7 @@ function showDmOptionsMenu(username, convId, isMuted = false, onMuteChange = () 
           <button type="button" class="btn btn-primary" id="dm-theme-save" style="width:100%;margin-top:10px">Temayı uygula</button>
         </div>
       </div>
+      <div class="dm-options-section" id="dm-opt-arkaplan"></div>
       <div class="dm-options-section">
         ${isMuted
           ? '<button class="btn btn-outline" id="dm-opt-unmute"><i class="fas fa-bell"></i> Sesi Aç</button>'
@@ -23568,6 +23821,7 @@ function showDmOptionsMenu(username, convId, isMuted = false, onMuteChange = () 
       <p class="dm-options-note"><i class="fas fa-circle-info"></i> Mesajlar sohbet görünümünden kaldırılır; Kurucu yetkisiyle yapılan denetimler için silinmiş mesaj arşivinde korunabilir. “Kendi mesajlarımı temizle” yalnızca sizin mesajlarınızı etkiler.</p>
     </div>
   `);
+  SohbetResmi.sohbetBolumu(document.getElementById('dm-opt-arkaplan'), username, themeKey);
   let selectedTheme = DM_THEME_LABELS[themeKey] ? themeKey : 'default';
   document.getElementById('dm-theme-open')?.addEventListener('click', event => {
     const button = event.currentTarget;
@@ -25015,6 +25269,7 @@ function clearSavedMusicPlayback() {
 }
 
 function stopMusicPlaybackForAccountChange() {
+  SohbetResmi.sifirla();
   MuzikSinyal.bitir('kapandi');
   bekleyenMuzikReklami = null;
   akilliKuyrukSifirla();
@@ -32765,14 +33020,14 @@ async function renderStore(app) {
           ${hasSale ? `<span class="store-price-old">${parseFloat(p.original_price).toFixed(2)} ₺</span>` : ''}
           <span class="store-price-new${Number(p.purchase_enabled) === 1 ? '' : ' is-status'}">${Number(p.purchase_enabled) === 1 ? `${parseFloat(p.price).toFixed(2)} ₺` : 'Satın alım kapalı'}</span>
         </div>
-        <div class="store-card-duration">${p.type === 'red_tick' ? '<img class="store-red-tick-mini" src="/gobolog.png" alt="" aria-hidden="true" /> Doğrulanmış hesap rozeti' : `<i class="fas fa-clock"></i> ${p.duration_days} günlük üyelik`}</div>
+        <div class="store-card-duration">${p.type === 'red_tick' ? '<img class="store-red-tick-mini" src="/gobolog.png" alt="" aria-hidden="true" /> Doğrulanmış hesap rozeti' : `<i class="fas fa-clock"></i> ${Number(p.duration_days) > 0 ? `${p.duration_days} günlük üyelik` : 'Süresiz'}`}</div>
       </div>
       <div class="store-card-body">
         ${descriptionPreviewHTML(p.description, 'store-card-desc', 120)}
         ${renderStoreFeatures(p.features, cfg.color)}
         ${activeSub ? `
           <div class="store-active-badge"><i class="fas fa-check-circle"></i> Aktif Üyeliğin Var</div>
-          <div class="store-active-info"><i class="fas fa-calendar-alt"></i> ${daysLeft(activeSub.expires_at)} gün kaldı · ${new Date(activeSub.expires_at).toLocaleDateString('tr-TR')} bitiyor</div>
+          <div class="store-active-info"><i class="fas fa-calendar-alt"></i> ${daysLeft(activeSub.expires_at) > 20000 ? 'Süresiz' : `${daysLeft(activeSub.expires_at)} gün kaldı · ${new Date(activeSub.expires_at).toLocaleDateString('tr-TR')} bitiyor`}</div>
           <button class="btn btn-outline store-buy-btn" style="width:100%;margin-top:12px;opacity:0.6;cursor:default" disabled>Aktif Üyelik</button>
         ` : Number(p.purchase_enabled) !== 1 ? `
           <button class="btn btn-outline store-buy-btn" style="width:100%;margin-top:12px;opacity:.65;cursor:not-allowed" disabled>
@@ -32950,6 +33205,7 @@ async function renderProfileSubscriptions(container, username) {
     vip:   { icon: 'fas fa-gem',        color: '#fbbf24', label: 'VIP',   gradient: 'linear-gradient(135deg,#f59e0b,#d97706)' },
     plus:  { icon: 'fas fa-plus', color: '#818cf8', label: 'Plus',  gradient: 'linear-gradient(135deg,#6366f1,#4f46e5)' },
     admin: { icon: 'fas fa-shield-alt',  color: '#22c55e', label: 'Admin', gradient: 'linear-gradient(135deg,#16a34a,#15803d)' },
+    red_tick: { icon: 'fas fa-check', color: '#ef3340', label: 'Kırmızı Tik', gradient: 'linear-gradient(135deg,#ef3340,#b91c1c)' },
   };
 
   function daysLeft(expiresAt) {
@@ -33023,6 +33279,7 @@ async function renderMyOrders(app) {
     vip:   { icon: 'fas fa-gem',        color: '#fbbf24', label: 'VIP',   gradient: 'linear-gradient(135deg,#f59e0b,#d97706)' },
     plus:  { icon: 'fas fa-plus', color: '#818cf8', label: 'Plus',  gradient: 'linear-gradient(135deg,#6366f1,#4f46e5)' },
     admin: { icon: 'fas fa-shield-alt',  color: '#22c55e', label: 'Admin', gradient: 'linear-gradient(135deg,#16a34a,#15803d)' },
+    red_tick: { icon: 'fas fa-check', color: '#ef3340', label: 'Kırmızı Tik', gradient: 'linear-gradient(135deg,#ef3340,#b91c1c)' },
   };
 
   function daysLeft(expiresAt) {
@@ -33278,7 +33535,8 @@ init();
 
     const sleeve = $n('gpn-sleeve'), ph = $n('gpn-sleeve-ph');
     if (coverSrc) {
-      if (sleeve.getAttribute('src') !== coverSrc) sleeve.src = coverSrc;
+      // Yuksek kaliteliye gecildiyse her yenilemede kucugune geri donme.
+      if (sleeve.dataset.kaynak !== coverSrc) { sleeve.dataset.kaynak = coverSrc; sleeve.src = coverSrc; }
       sleeve.hidden = false; ph.hidden = true;
       root.style.setProperty('--gpn-cover', `url("${coverSrc.replace(/"/g, '%22')}")`);
     } else {
