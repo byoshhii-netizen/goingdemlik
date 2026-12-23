@@ -25384,24 +25384,83 @@ function calinabilirKuyrukIndeksleri() {
   return currentQueue.map((t, i) => (t && t.audio_url ? i : -1)).filter(i => i >= 0);
 }
 
-// Karisik sirayi kurar: calan sarki basa, kalanlar karisik. Boylece bir tur
-// bitmeden ayni sarki tekrar gelmez ve kuyrugun disina asla cikilmaz.
+// --- Karisik calma destesi --------------------------------------------------
+// Iskambil destesi gibi: bir sarki cekildiyse, destedeki BUTUN sarkilar
+// cekilene kadar bir daha gelmez. Deste playlist basina saklanir; "Karistir"a
+// yeniden basmak, sayfayi yenilemek ya da elle sarki secmek turu sifirlamaz.
+const KARISIK_DESTE_ANAHTARI = 'cigcig_karisik_deste';
+let karisikTurSonu = 0; // siranin bu noktasindan sonrasi bu turda zaten caldi
+function desteAnahtari() {
+  return `${currentUser?.id || 'misafir'}:${currentQueueScope ? currentQueueScope.tur + ':' + currentQueueScope.id : 'serbest'}`;
+}
+function desteSarki(t) { return String(t?.id || t?.youtube_id || t?.slug || t?.audio_url || ''); }
+function desteOku() {
+  try {
+    const hepsi = JSON.parse(localStorage.getItem(KARISIK_DESTE_ANAHTARI) || '{}');
+    const l = hepsi[desteAnahtari()]?.c;
+    return Array.isArray(l) ? l : [];
+  } catch { return []; }
+}
+function desteYaz(calinanlar) {
+  try {
+    const hepsi = JSON.parse(localStorage.getItem(KARISIK_DESTE_ANAHTARI) || '{}');
+    hepsi[desteAnahtari()] = { t: Date.now(), c: calinanlar.slice(-1000) };
+    // En son kullanilan 40 listeyi tut.
+    const kalan = Object.entries(hepsi).sort((x, y) => (y[1]?.t || 0) - (x[1]?.t || 0)).slice(0, 40);
+    localStorage.setItem(KARISIK_DESTE_ANAHTARI, JSON.stringify(Object.fromEntries(kalan)));
+  } catch { /* depolama kapaliysa deste yalnizca bu siralama icinde gecerli */ }
+}
+// Her calan sarki (sirayla, elle ya da karisik) destede "cekildi" sayilir.
+function desteIsle(song) {
+  const k = desteSarki(song);
+  if (!k || !currentQueueScope) return;
+  desteYaz([...desteOku().filter(x => x !== k), k]);
+}
+// Bu turda henuz calmamis kuyruk indeksleri. Hepsi caldiysa yeni tur baslar.
+function karisikKalanlar(haricIndeks) {
+  const uygun = calinabilirKuyrukIndeksleri().filter(i => i !== haricIndeks);
+  const sira = new Map(desteOku().map((k, i) => [k, i]));
+  const calmis = i => sira.has(desteSarki(currentQueue[i]));
+  const eskiden = l => l.sort((x, y) => sira.get(desteSarki(currentQueue[x])) - sira.get(desteSarki(currentQueue[y])));
+  return { kalan: uygun.filter(i => !calmis(i)), calan: eskiden(uygun.filter(calmis)) };
+}
+// "Karistir"a basinca ilk sarki: bu turda calmamislar arasindan.
+function karisikBaslangic() {
+  const { kalan, calan } = karisikKalanlar(-1);
+  // Tur bittiyse en eskiden calan yaridan basla; az once calani tekrar acma.
+  const havuz = kalan.length ? kalan : calan.slice(0, Math.max(1, Math.ceil(calan.length / 2)));
+  if (!kalan.length) desteYaz([]);
+  return havuz.length ? havuz[Math.floor(Math.random() * havuz.length)] : -1;
+}
 function karisikSirayiKur(baslangicIndeksi) {
   const uygun = calinabilirKuyrukIndeksleri();
-  if (!uygun.length) { playerShuffleOrder = []; playerShufflePos = -1; return; }
-  const bastaMi = uygun.indexOf(baslangicIndeksi) >= 0;
-  const kalan = uygun.filter(i => i !== baslangicIndeksi);
-  // Birkac rastgele sira uret, en az tekrar edeni sec.
+  if (!uygun.length) { playerShuffleOrder = []; playerShufflePos = -1; karisikTurSonu = 0; return; }
+  const basta = uygun.indexOf(baslangicIndeksi) >= 0 ? [baslangicIndeksi] : [];
+  let { kalan, calan } = karisikKalanlar(baslangicIndeksi);
+  let sonCalanlar = [];
+  if (!kalan.length && calan.length) {
+    // Tur bitti, herkes caldi: yeni tur. En son calanlar yeni turun basina
+    // gelmesin; aksi halde biten sarkinin hemen ardindan yine o calardi.
+    sonCalanlar = calan.slice(-Math.floor(calan.length / 3));
+    kalan = calan; calan = [];
+    desteYaz(basta.map(i => desteSarki(currentQueue[i])));
+  }
+  // Birkac rastgele sira uret; ayni sanatciyi en az yan yana getireni sec.
   const deneme = muzikAyar.azTekrar && kalan.length > 3 ? Math.max(1, Number(muzikAyar.azTekrarAday) || 1) : 1;
-  const sonlar = deneme > 1 ? MuzikSinyal.sonCalinanlar() : [];
   let enIyi = null, enPuan = Infinity;
   for (let d = 0; d < deneme; d++) {
-    const aday = (bastaMi ? [baslangicIndeksi] : []).concat(shuffleArray([...kalan]));
-    const puan = deneme > 1 ? karisikSiraPuani(aday, sonlar) : 0;
+    let aday = shuffleArray([...kalan]);
+    if (sonCalanlar.length) {
+      const son = new Set(sonCalanlar), on = aday.filter(i => !son.has(i)), bas = on.slice(0, sonCalanlar.length);
+      aday = bas.concat(shuffleArray(on.slice(bas.length).concat(sonCalanlar)));
+    }
+    const puan = deneme > 1 ? karisikSiraPuani(basta.concat(aday), []) : 0;
     if (puan < enPuan) { enPuan = puan; enIyi = aday; }
   }
-  playerShuffleOrder = enIyi;
-  playerShufflePos = Math.max(0, playerShuffleOrder.indexOf(baslangicIndeksi));
+  // Sira: calan + bu turda kalanlar | bu turda calmis olanlar ("geri" icin).
+  playerShuffleOrder = basta.concat(enIyi, calan);
+  karisikTurSonu = basta.length + enIyi.length;
+  playerShufflePos = 0;
 }
 
 function karisikSiraGecerliMi() {
@@ -25423,13 +25482,16 @@ function sonrakiCalmaIndeksi(yon) {
     if (!karisikSiraGecerliMi() || playerShuffleOrder[playerShufflePos] !== aktif) karisikSirayiKur(aktif);
     if (playerShuffleOrder.length < 2) return null;
     let yeniPos = playerShufflePos + yon;
-    if (yeniPos >= playerShuffleOrder.length) {
-      // Tur bitti: ayni kuyrugu yeniden karistirip devam et, disari cikma.
+    if (yon > 0 && yeniPos >= karisikTurSonu) {
+      // Siranin sonu: calmayan kaldiysa onlarla surdur, kalmadiysa yeni tur.
       karisikSirayiKur(aktif);
       if (playerShuffleOrder.length < 2) return null;
       yeniPos = 1;
     }
-    if (yeniPos < 0) yeniPos = playerShuffleOrder.length - 1;
+    if (yeniPos < 0) {
+      if (karisikTurSonu >= playerShuffleOrder.length) return null; // daha once calan yok
+      yeniPos = playerShuffleOrder.length - 1;
+    }
     playerShufflePos = yeniPos;
     return playerShuffleOrder[yeniPos];
   }
@@ -27000,6 +27062,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     } : { slug, audio_url: audioUrl, youtube_id: youtubeId || '', source: youtubeId ? 'youtube' : '' }
   };
   bindMusicPlaybackPersistence(audio);
+  if (!song?.is_music_ad) desteIsle(song || { slug });
   if (options.countPlay !== false && slug) {
     // DIKKAT: burada duz fetch kullanilamaz. optionalAuth yalnizca
     // Authorization basligini okuyor (cerez yedegi yok); baslik gitmeyince
@@ -31845,7 +31908,8 @@ async function renderPlaylistDetail(app, plId) {
       setActivePlaylistContext(plId, songs);
       const calinabilir = songs.map((t, i) => (t && t.audio_url ? i : -1)).filter(i => i >= 0);
       if (!calinabilir.length) return;
-      const ilk = calinabilir[Math.floor(Math.random() * calinabilir.length)];
+      const ilk = karisikBaslangic();
+      if (ilk < 0) return;
       currentQueueIndex = ilk;
       karisikSirayiKur(ilk);
       openMiniPlayer(songs[ilk].audio_url, songs[ilk].slug, songs[ilk], songs, ilk);

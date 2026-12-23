@@ -100,6 +100,7 @@ const MZ_AYAR = [
     ['gecis', 'Yumuşak geçiş', 'Ardışık şarkılar arasında ani enerji sıçramasını azaltır', '%'],
     ['sanatciAralik', 'Sanatçı aralığı', 'Aynı sanatçı en az bu kadar şarkı sonra gelir', ' şarkı'],
     ['tekrarDakika', 'Tekrar etmeme süresi', 'Yeni çalan bir şarkı bu süre dolmadan önerilmez', ' dk'],
+    ['cesitlilik', 'Çeşitlilik', 'Son bir haftada çok çalanları geri atar, çalmayanlara sıra verir', '%'],
     ['erkenGecCeza', 'Geçilen şarkının cezası', 'İlk saniyelerde geçilen şarkı ne kadar geriye düşer', '%']]],
   ['Keşif ve öğrenme', 'fa-compass', [
     ['kesif', 'Keşif oranı', 'Her 100 öneriden kaçı, kişinin hiç duymadığı bir şarkı', '%'],

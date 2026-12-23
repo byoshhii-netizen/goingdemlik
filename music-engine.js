@@ -34,6 +34,7 @@ const VARSAYILAN = {
   // Siralama
   sanatciAralik: 3,    // ayni sanatci en az kac sarki sonra
   tekrarDakika: 180,   // yeni calan sarki kac dakika geri gelmesin
+  cesitlilik: 70,      // son gunlerde calanlari geri at
   erkenGecCeza: 60,
   gecis: 40,           // enerji/duygu ziplamasini cezalandir
   // Calma davranisi
@@ -48,7 +49,7 @@ const SINIRLAR = {
   mood: [0, 100], tur: [0, 100], duygu: [0, 100], sanatci: [0, 100], ortak: [0, 100],
   kisisel: [0, 100], kalite: [0, 100], tazelik: [0, 100], oturum: [0, 100], zaman: [0, 100],
   turSadakati: [0, 100], kesif: [0, 50], sanatciAralik: [0, 10], tekrarDakika: [0, 1440],
-  erkenGecCeza: [0, 100], gecis: [0, 100], basariSaniye: [10, 60], azTekrarAday: [1, 20]
+  cesitlilik: [0, 100], erkenGecCeza: [0, 100], gecis: [0, 100], basariSaniye: [10, 60], azTekrarAday: [1, 20]
 };
 const AGIRLIK_ADLARI = ['mood', 'tur', 'duygu', 'sanatci', 'ortak', 'kisisel', 'kalite', 'tazelik'];
 
@@ -150,7 +151,7 @@ function komsudanTahmin(katalog, yakinlik) {
 /* ---------- 2) Dinleyici profili ---------------------------------------- */
 function profilKur({ dinlemeler = [], sinyaller = [], tepkiler = [], playlist = [], simdi = Date.now(), saat = null }, dizin) {
   const p = {
-    sarki: new Map(), gecis: new Map(), sonCalma: new Map(), gizli: new Set(), begeni: new Set(),
+    sarki: new Map(), gecis: new Map(), sonCalma: new Map(), yorgun: new Map(), gizli: new Set(), begeni: new Set(),
     ruh: new Map(), tur: new Map(), sanatci: new Map(), enerji: null, keyif: null,
     zamanFark: { enerji: 0, keyif: 0, adet: 0 }, dinlemeSayisi: 0
   };
@@ -160,6 +161,7 @@ function profilKur({ dinlemeler = [], sinyaller = [], tepkiler = [], playlist = 
     const taze = Math.exp(-(simdi - z) / (60 * GUN));
     p.sarki.set(id, (p.sarki.get(id) || 0) + taze);
     p.sonCalma.set(id, Math.max(p.sonCalma.get(id) || 0, z));
+    p.yorgun.set(id, (p.yorgun.get(id) || 0) + Math.exp(-(simdi - z) / (7 * GUN)));
     p.dinlemeSayisi++;
   }
   // Sinyal varsa ham "calindi" bilgisini kaliteyle duzelt: bitirilen sarki
@@ -308,11 +310,10 @@ function puanla({ katalog, yakinlik, profil, oturum, ayar, mod, simdi = Date.now
     }
     const gec = profil.gecis.get(s.id) || 0;
     if (gec > 0) ceza.gecildi = (a.erkenGecCeza / 100) * gec * 0.6;
-    const son = profil.sonCalma.get(s.id);
-    if (son) {
-      const saatOnce = (simdi - son) / 3600000;
-      ceza.yeniCaldi = (mod === 'siradaki' ? 0.25 : 0.12) * Math.exp(-saatOnce / 12);
-    }
+    // Son bir haftada ne kadar cok caldiysa o kadar geride durur. Yoksa ayni
+    // sarkiyla baslayan her oturum ayni birkac sarkida doner, digerleri hic gelmez.
+    const yorgun = profil.yorgun.get(s.id) || 0;
+    if (yorgun > 0.02) ceza.yeniCaldi = (a.cesitlilik / 100) * (mod === 'siradaki' ? 0.7 : 0.3) * (1 - Math.exp(-1.3 * yorgun));
     for (const v of Object.values(ceza)) puan -= v;
     // Oneriyi hangi yontem getirdi? Uc sinyalden olusan "benzer" her zaman
     // kazanmasin diye toplam puan degil, yontemin kendi gucu kiyaslanir.
@@ -395,7 +396,7 @@ function oner({ katalog, yakinlik, profil, oturumListesi = [], ayar, mod = 'sira
   let onceki = oturum.son;
   // Liste her acilista ayni gelmesin diye kucuk rastgelelik; "bana gore"de
   // daha genis, cunku o bir seckidir.
-  const sicaklik = mod === 'siradaki' ? 0.035 : 0.09;
+  const sicaklik = mod === 'siradaki' ? 0.055 : 0.09;
   const gumbel = () => -Math.log(-Math.log(Math.max(1e-12, Math.min(1 - 1e-12, rng()))));
   ana.forEach(x => { x.taban = x.puan * carpan[x.havuz] + sicaklik * gumbel(); });
   kesifHavuzu.forEach(x => { x.taban = x.ucb + sicaklik * 1.5 * gumbel(); });
