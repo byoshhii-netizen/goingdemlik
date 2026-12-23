@@ -6334,3 +6334,80 @@ html[data-theme="light"] .kesfet-ara, html[data-theme="light"] .playlist-detail-
   .navbar .nav-links .nav-link[hidden] { display: none; }
   .navbar .nav-links .nav-link i { width: 20px; text-align: center; }
 }
+
+/* === Aktif isareti === yesil halka + nokta + "Simdi aktif" */
+:root { --aktif: #23d366; }
+html[data-theme="light"] { --aktif: #12a150; }
+.dm-presence-dot { right: -3px !important; bottom: -3px !important; box-sizing: border-box; width: 17px; height: 17px; border: 3px solid var(--bg-primary, #0b0c10); background: var(--aktif); box-shadow: none; z-index: 2; }
+.dm-presence-dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--aktif); animation: aktifNabiz 2.4s ease-out infinite; }
+@keyframes aktifNabiz { 0% { transform: scale(1); opacity: .55; } 70%, 100% { transform: scale(2.1); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .dm-presence-dot::after { animation: none; opacity: 0; } }
+.dm-presence-avatar:has(> .dm-presence-dot) > :is(img, .avatar-sm, .avatar-md) { box-shadow: 0 0 0 2px var(--bg-primary, #0b0c10), 0 0 0 4px var(--aktif); }
+.dm-presence-label { font-size: 12px; }
+.dm-presence-label.is-online { color: var(--aktif); font-weight: 600; }
+.dm-presence-indicator { display: none; }
+
+/* --- Arkadaslar sayfasi --- */
+.arkadas-yuz { display: inline-flex; flex: 0 0 auto; border-radius: 50%; }
+.friend-card .arkadas-yuz > .avatar-md { width: 46px !important; height: 46px !important; flex: 0 0 46px; }
+.friend-card .dm-presence-slot:not(:empty), .close-friend-card .dm-presence-slot:not(:empty) { display: block; margin-top: 3px; }
+.friend-card.card { overflow: visible; }
+.aktifler { margin: 0 0 24px; }
+.aktifler[hidden] { display: none; }
+.aktifler h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--text-primary); font-size: 16px; font-weight: 700; }
+.aktifler h2 span { color: var(--aktif); }
+.aktifler-serit { display: flex; gap: 8px; margin: 0 -8px; padding: 8px 8px 4px; overflow-x: auto; scrollbar-width: none; }
+.aktifler-serit::-webkit-scrollbar { display: none; }
+.aktifler-serit > a { display: grid; justify-items: center; gap: 11px; width: 80px; flex: 0 0 80px; color: inherit; }
+.aktifler-serit .avatar-md { width: 60px !important; height: 60px !important; flex: 0 0 60px; }
+.aktifler-serit .dm-presence-dot { right: 0 !important; bottom: 0 !important; width: 19px; height: 19px; }
+.aktifler-serit b { width: 100%; overflow: hidden; color: var(--text-secondary); font-size: 12.5px; font-weight: 500; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.aktifler-serit > a:hover b { color: var(--text-primary); }
+
+/* === Kayit sonrasi profil fotografi === */
+.pfoto { position: fixed; inset: 0; z-index: 11000; display: grid; place-items: center; padding: 20px; background: rgba(0,0,0,.66); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); animation: pfotoPerde .2s ease; }
+.pfoto-kart { position: relative; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; width: 100%; max-width: 400px; max-height: calc(100dvh - 40px); padding: 44px 32px 24px; overflow-y: auto; border: 1px solid var(--border); border-radius: 24px; background: var(--bg-card); box-shadow: 0 30px 80px rgba(0,0,0,.5); text-align: center; animation: pfotoKart .28s cubic-bezier(.2,.8,.3,1); }
+@keyframes pfotoPerde { from { opacity: 0; } }
+@keyframes pfotoKart { from { opacity: 0; transform: translateY(24px); } }
+.pfoto.is-kapaniyor { opacity: 0; transition: opacity .18s; }
+.pfoto.is-kapaniyor .pfoto-kart { transform: translateY(12px); transition: transform .18s; }
+.pfoto-kapat { position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-secondary); font-size: 18px; }
+.pfoto-kapat:hover { background: var(--bg-card2); color: var(--text-primary); }
+.pfoto-daire { position: relative; width: 148px; height: 148px; flex: 0 0 148px; padding: 0; border: 0; border-radius: 50%; background: none; }
+.pfoto-resim { display: grid; place-items: center; width: 100%; height: 100%; overflow: hidden; border-radius: 50%; background: var(--bg-card2); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-muted); transition: background .15s; }
+.pfoto-daire:hover .pfoto-resim { background: var(--bg-hover, var(--bg-card2)); }
+.pfoto-resim b { font-size: 60px; font-weight: 700; line-height: 1; }
+.pfoto-resim img { display: block; width: 100% !important; height: 100% !important; animation: pfotoResim .3s ease; }
+@keyframes pfotoResim { from { opacity: 0; transform: scale(.92); } }
+.pfoto-kamera { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 42px; height: 42px; box-sizing: border-box; border: 4px solid var(--bg-card); border-radius: 50%; background: var(--text-primary); color: var(--bg-card); font-size: 15px; }
+.pfoto-kim { display: grid; gap: 2px; max-width: 100%; margin: 16px 0 0; }
+.pfoto-kim b, .pfoto-kim span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pfoto-kim b { color: var(--text-primary); font-size: 16px; font-weight: 700; }
+.pfoto-kim span { color: var(--text-muted); font-size: 13.5px; }
+.pfoto h2 { margin: 28px 0 8px; color: var(--text-primary); font-size: 22px; font-weight: 800; line-height: 1.25; letter-spacing: -.02em; text-wrap: balance; }
+.pfoto-aciklama { margin: 0; color: var(--text-secondary); font-size: 14.5px; line-height: 1.5; }
+.pfoto-hata { margin: 12px 0 0; color: #f87171; font-size: 13.5px; }
+.pfoto-hata:empty { display: none; }
+.pfoto-ana, .pfoto-ikinci { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; flex: 0 0 auto; border: 0; border-radius: 14px; font-size: 15.5px; font-weight: 700; }
+.pfoto-ana { min-height: 50px; margin-top: 26px; background: var(--text-primary); color: var(--bg-card); }
+.pfoto-ana:hover { opacity: .92; }
+.pfoto-ikinci { min-height: 46px; margin-top: 6px; background: transparent; color: var(--text-secondary); font-weight: 600; }
+.pfoto-ikinci:hover { color: var(--text-primary); }
+.pfoto button:disabled { opacity: .6; cursor: default; }
+.pfoto.is-mesgul .pfoto-kapat { visibility: hidden; }
+.pfoto button:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 3px; }
+.pfoto-donen { width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: pfotoDon .7s linear infinite; }
+@keyframes pfotoDon { to { transform: rotate(1turn); } }
+@media (max-width: 600px) {
+  .pfoto { place-items: end stretch; padding: 0; }
+  .pfoto-kart { max-width: none; max-height: 94dvh; padding: 48px 24px calc(18px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 26px 26px 0 0; }
+}
+@media (prefers-reduced-motion: reduce) { .pfoto, .pfoto-kart, .pfoto-resim img { animation: none; } }
+@media (max-width: 768px) {
+  .friend-card[data-type="accepted"] { flex-wrap: nowrap !important; align-items: center !important; overflow: visible; }
+  .friend-card[data-type="accepted"] > div[style*="flex:1"] { flex: 1 1 0 !important; }
+  .friend-card[data-type="accepted"] > div:last-child { flex: 0 0 auto; width: auto; margin-left: 0; flex-wrap: nowrap; }
+  .friend-card[data-type="accepted"] > div:last-child .btn { display: grid; place-items: center; width: 42px; min-width: 42px; height: 42px; min-height: 42px; flex: 0 0 42px; padding: 0; border-radius: 50%; }
+  .friend-card[data-type="accepted"] .friend-msg span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+.dm-conv-item:has(> .dm-presence-avatar > .dm-presence-dot), .dm-conv-item:has(> .dm-conv-avatar-link > .dm-presence-dot) { column-gap: 15px; }

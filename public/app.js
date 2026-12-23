@@ -1723,13 +1723,15 @@ function isDmPresenceOnline(lastActive) {
 function dmPresenceMarkup(_isOnline, lastActive, visible = true) {
   if (!visible) return '';
   if (isDmPresenceOnline(lastActive)) {
-    return '<span class="dm-presence-label is-online"><span class="dm-presence-indicator"></span>Çevrimiçi</span>';
+    return '<span class="dm-presence-label is-online"><span class="dm-presence-indicator"></span>Şimdi aktif</span>';
   }
-  if (!lastActive) return '<span class="dm-presence-label">Çevrimdışı</span>';
+  if (!lastActive) return '<span class="dm-presence-label">Aktif değil</span>';
+  const dakika = Math.floor((Date.now() - new Date(lastActive).getTime()) / 60000);
   const lastActiveLabel = timeAgo(lastActive);
+  if (dakika >= 0 && dakika < 60) return `<span class="dm-presence-label" title="Son aktiflik: ${escHtml(lastActiveLabel)}">${dakika < 1 ? 'Az önce aktifti' : `${dakika} dk önce aktifti`}</span>`;
   return lastActiveLabel
     ? `<span class="dm-presence-label" title="Son aktiflik: ${escHtml(lastActiveLabel)}">Son aktif ${escHtml(lastActiveLabel)}</span>`
-    : '<span class="dm-presence-label">Çevrimdışı</span>';
+    : '<span class="dm-presence-label">Aktif değil</span>';
 }
 
 function updateDmPresence(root, _isOnline, lastActive, visible = true) {
@@ -1742,7 +1744,7 @@ function updateDmPresence(root, _isOnline, lastActive, visible = true) {
   if (!avatar) return;
   const dot = avatar.querySelector('.dm-presence-dot');
   if (visible && online && !dot) {
-    avatar.insertAdjacentHTML('beforeend', '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>');
+    avatar.insertAdjacentHTML('beforeend', '<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span>');
   } else if (!visible || !online) {
     dot?.remove();
   }
@@ -16925,7 +16927,7 @@ async function renderSettingsSection(section) {
             </label>
             <label class="profile-visibility-option">
               <span class="profile-visibility-icon"><i class="fas fa-circle"></i></span>
-              <span><b>Çevrimiçi durumunu göster</b><small>Kapatınca ne sen başkalarının çevrimiçi durumunu görürsün ne de onlar seninkini.</small></span>
+              <span><b>Aktif olduğumu göster</b><small>Kapatınca ne sen başkalarının aktif olduğunu görürsün ne de onlar seninkini.</small></span>
               <input type="checkbox" id="dm-online-status-enabled" ${privacySettings.show_online_status ? 'checked' : ''} />
             </label>
           </section>
@@ -17881,6 +17883,101 @@ function renderLogin(app) {
   $('#login-pw').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 }
 
+// Kayittan hemen sonra bir kez sorulur: "Profil fotografi eklemek ister misin?"
+// Carpi, "Simdi degil", Esc ya da disari dokunma ile gecilir.
+function profilFotografiSor() {
+  if (!currentUser || hasUsableAvatar(currentUser)) return Promise.resolve(false);
+  return new Promise(bitir => {
+    const ad = currentUser.nickname || currentUser.username;
+    const perde = document.createElement('div');
+    perde.className = 'pfoto';
+    perde.innerHTML = `<section class="pfoto-kart" role="dialog" aria-modal="true" aria-labelledby="pfoto-baslik">
+      <button type="button" class="pfoto-kapat" aria-label="Geç"><i class="fas fa-xmark"></i></button>
+      <button type="button" class="pfoto-daire" aria-label="Fotoğraf seç">
+        <span class="pfoto-resim"><b aria-hidden="true">${escHtml([...ad][0]?.toLocaleUpperCase('tr-TR') || '')}</b></span>
+        <span class="pfoto-kamera" aria-hidden="true"><i class="fas fa-camera"></i></span>
+      </button>
+      <p class="pfoto-kim"><b>${escHtml(ad)}</b><span>@${escHtml(currentUser.username)}</span></p>
+      <h2 id="pfoto-baslik">Profil fotoğrafı eklemek ister misin?</h2>
+      <p class="pfoto-aciklama">Arkadaşların seni daha kolay tanır.</p>
+      <p class="pfoto-hata" role="alert"></p>
+      <button type="button" class="pfoto-ana">Fotoğraf ekle</button>
+      <button type="button" class="pfoto-ikinci">Şimdi değil</button>
+      <input type="file" accept="image/jpeg,image/png,image/webp" hidden />
+    </section>`;
+    document.body.append(perde);
+    const sec = s => perde.querySelector(s);
+    const girdi = sec('input'), ana = sec('.pfoto-ana'), ikinci = sec('.pfoto-ikinci'), hata = sec('.pfoto-hata');
+    const onceki = document.activeElement;
+    let dosya = null, adres = '', mesgul = false;
+    const kapat = eklendi => {
+      if (mesgul) return;
+      document.removeEventListener('keydown', tus, true);
+      if (adres) URL.revokeObjectURL(adres);
+      perde.classList.add('is-kapaniyor');
+      setTimeout(() => { perde.remove(); onceki?.focus?.({ preventScroll: true }); bitir(eklendi); }, 180);
+    };
+    const tus = event => {
+      if (document.querySelector('.avatar-cropper') && !document.getElementById('modal-overlay').classList.contains('hidden')) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); kapat(false); return; }
+      if (event.key !== 'Tab') return;
+      const odak = [...perde.querySelectorAll('button:not(:disabled)')];
+      const i = odak.indexOf(document.activeElement), son = odak.length - 1;
+      if (event.shiftKey ? i <= 0 : i === son || i < 0) { event.preventDefault(); odak[event.shiftKey ? son : 0].focus(); }
+    };
+    const fotografSec = () => { if (!mesgul) girdi.click(); };
+    girdi.addEventListener('change', () => {
+      const secilen = girdi.files?.[0];
+      girdi.value = '';
+      if (!secilen) return;
+      hata.textContent = '';
+      openAvatarCrop(secilen, kirpilan => {
+        dosya = kirpilan;
+        if (adres) URL.revokeObjectURL(adres);
+        adres = URL.createObjectURL(kirpilan);
+        sec('.pfoto-resim').innerHTML = `<img class="av-foto" src="${adres}" alt="Seçtiğin profil fotoğrafı" />`;
+        perde.classList.add('is-secildi');
+        sec('h2').textContent = 'Harika görünüyor';
+        sec('.pfoto-aciklama').textContent = 'Profilinde böyle görünecek.';
+        ana.textContent = 'Kaydet';
+        ikinci.textContent = 'Başka fotoğraf seç';
+        ana.focus();
+      });
+    });
+    ana.addEventListener('click', async () => {
+      if (!dosya) return fotografSec();
+      mesgul = true;
+      perde.classList.add('is-mesgul');
+      ana.disabled = ikinci.disabled = true;
+      ana.innerHTML = '<span class="pfoto-donen" aria-hidden="true"></span> Kaydediliyor';
+      hata.textContent = '';
+      try {
+        const fd = new FormData();
+        fd.append('avatar', dosya);
+        fd.append('avatar_removed', '0');
+        currentUser = await apiForm('/profile', fd, 'PUT');
+        updateNavUI();
+        mesgul = false;
+        toast('Profil fotoğrafın eklendi');
+        kapat(true);
+      } catch (error) {
+        mesgul = false;
+        perde.classList.remove('is-mesgul');
+        ana.disabled = ikinci.disabled = false;
+        ana.textContent = 'Tekrar dene';
+        hata.textContent = error.message || 'Fotoğraf kaydedilemedi.';
+      }
+    });
+    ikinci.addEventListener('click', () => dosya ? fotografSec() : kapat(false));
+    sec('.pfoto-daire').addEventListener('click', fotografSec);
+    sec('.pfoto-kapat').addEventListener('click', () => kapat(false));
+    // Secilmis fotograf varken yanlislikla disari dokunmak onu kaybettirmesin.
+    perde.addEventListener('click', event => { if (event.target === perde && !dosya) kapat(false); });
+    document.addEventListener('keydown', tus, true);
+    setTimeout(() => ana.focus({ preventScroll: true }), 60);
+  });
+}
+
 function renderRegister(app) {
   if (currentUser) { navigate('/'); return; }
   const requestedPath = new URLSearchParams(location.search).get('returnTo');
@@ -17888,7 +17985,6 @@ function renderRegister(app) {
     ? requestedPath
     : '/';
   const inviteCode = String(new URLSearchParams(location.search).get('invite') || '').trim().toUpperCase();
-  let selectedRegisterAvatar = null;
   document.title = 'Kayıt Ol - ' + siteName;
   app.innerHTML = `<div class="auth-page">
     <div class="auth-card auth-card--enhanced auth-card--register card card-body">
@@ -17897,16 +17993,6 @@ function renderRegister(app) {
       <div class="auth-title">Kayıt Ol</div>
       <p class="auth-subtitle">CigCig'de kendi alanını oluştur.</p>
       ${inviteCode ? `<div class="register-invite-notice"><i class="fas fa-ticket"></i><span>Davet kodu <strong>${escHtml(inviteCode)}</strong> ile kayıt oluyorsun.</span></div>` : ''}
-      <div class="register-profile-photo">
-        <div class="register-avatar-preview" id="reg-avatar-preview" role="button" tabindex="0" aria-disabled="true" aria-label="Profil fotoğrafı önizlemesi"><i class="fas fa-user"></i></div>
-        <div class="register-profile-copy">
-          <strong>Profil fotoğrafın</strong>
-          <span>İstersen şimdi ekle, daha sonra da değiştirebilirsin.</span>
-          <label class="btn btn-outline btn-sm register-photo-button" for="reg-avatar">Fotoğraf seç</label>
-          <input type="file" id="reg-avatar" accept="image/jpeg,image/png,image/gif,image/webp,image/avif" hidden />
-          <small id="reg-avatar-name">JPG, PNG, WEBP veya GIF · en fazla 5 MB</small>
-        </div>
-      </div>
       <div class="form-group"><label>Kullanıcı Adı</label><input type="text" id="reg-username" maxlength="30" placeholder="3-30 karakter, harf/rakam/nokta/alt çizgi" autocomplete="username" /></div>
       <div class="form-group"><label>Takma Ad</label><input type="text" id="reg-nickname" maxlength="32" placeholder="Ekranda görünecek adın (en fazla 32 karakter)" autocomplete="nickname" /><div class="form-hint">Boşluk kullanabilirsin; takma adın benzersiz olmak zorunda değil.</div></div>
       <div class="form-group">
@@ -17952,51 +18038,6 @@ function renderRegister(app) {
     else { pw.type = 'password'; icon.className = 'fas fa-eye'; }
   });
 
-  const setRegisterAvatarPreview = content => {
-    const preview = $('#reg-avatar-preview');
-    preview.innerHTML = content;
-    const hasImage = Boolean(preview.querySelector('img'));
-    preview.setAttribute('aria-disabled', String(!hasImage));
-    preview.setAttribute('aria-label', hasImage ? 'Profil fotoğrafını büyüt' : 'Profil fotoğrafı önizlemesi');
-  };
-  $('#reg-avatar').addEventListener('change', e => {
-    const file = e.target.files[0];
-    const name = $('#reg-avatar-name');
-    if (!file) {
-      setRegisterAvatarPreview('<i class="fas fa-user"></i>');
-      name.textContent = 'JPG, PNG, WEBP veya GIF · en fazla 5 MB';
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      e.target.value = '';
-      name.textContent = 'Fotoğraf 5 MB\'dan küçük olmalı';
-      return;
-    }
-    openAvatarCrop(file, croppedFile => {
-      selectedRegisterAvatar = croppedFile;
-      setRegisterAvatarPreview(`<img src="${URL.createObjectURL(croppedFile)}" alt="Profil fotoğrafı önizleme" />`);
-      name.textContent = 'Kırpılmış fotoğraf hazır';
-    });
-  });
-
-  const openRegisterAvatarPreview = () => {
-    const image = $('#reg-avatar-preview img');
-    if (!image) return;
-    showModal('Profil fotoğrafı önizlemesi', `
-      <div class="register-avatar-viewer">
-        <div class="register-avatar-viewer-image"><img src="${escHtml(image.src)}" alt="Büyütülmüş profil fotoğrafı" referrerpolicy="no-referrer" /></div>
-        <p><i class="fas fa-magnifying-glass-plus"></i> Profil fotoğrafını büyük görünümde inceliyorsun.</p>
-      </div>
-    `, 'register-avatar-viewer-modal');
-  };
-  $('#reg-avatar-preview').addEventListener('click', openRegisterAvatarPreview);
-  $('#reg-avatar-preview').addEventListener('keydown', event => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    if (!$('#reg-avatar-preview img')) return;
-    event.preventDefault();
-    openRegisterAvatarPreview();
-  });
-
   $('#kvkk-btn').addEventListener('click', async () => {
     try {
       const r = await api('/kvkk');
@@ -18011,7 +18052,6 @@ function renderRegister(app) {
     const kvkk_accepted = $('#reg-kvkk').checked;
     const birth_date = $('#reg-birth-date').value;
     const is_private = $('#reg-private').checked;
-    const avatar = selectedRegisterAvatar;
     if (!username || !nickname || !password || !birth_date) { $('#reg-error').textContent = 'Kullanıcı adı, takma ad, şifre ve doğum tarihini doldurun'; return; }
     if (birth_date < '1900-01-01') { $('#reg-error').textContent = 'Doğum tarihi 1 Ocak 1900 veya sonrası olmalıdır'; return; }
     const birth = new Date(`${birth_date}T00:00:00`);
@@ -18026,12 +18066,12 @@ function renderRegister(app) {
     try {
       const formData = new FormData();
       Object.entries({ username, nickname, password, kvkk_accepted, birth_date, is_private, invite_code: inviteCode }).forEach(([key, value]) => formData.append(key, value));
-      if (avatar) formData.append('avatar', avatar);
       const data = await api('/auth/register', { method: 'POST', body: formData });
       currentToken = data.token; currentUser = data.user;
       localStorage.setItem('token', currentToken);
       updateNavUI(); toast('Hoş geldiniz, ' + currentUser.username + '!');
       navigate(returnTo); showPendingWarning();
+      await profilFotografiSor();
       // Yeni kullaniciya ana sayfasini sekillendiren ilgi alani adimini goster.
       try {
         const publicSettings = await api('/settings/public').catch(() => ({}));
@@ -19371,8 +19411,8 @@ async function renderMessages(app, targetUsername, rotateSuggestions = false) {
     const presenceHTML = isSelf ? '' : dmPresenceMarkup(c.other_is_online, c.other_last_active, c.other_presence_visible);
     const dmStory = dmStoryByUsername.get(String(c.other_username || '').toLowerCase());
     const storyAvatarHTML = dmStory
-      ? `<button type="button" class="dm-story-avatar-link" data-story-id="${escHtml(dmStory.public_id || dmStory.id)}" aria-label="${escHtml(c.other_nickname || c.other_username)} hikayesini aç"><span class="dm-story-ring${isStoryViewed(dmStory) ? ' viewed' : ''}">${hasUsableAvatar({ avatar: c.other_avatar, avatar_removed: c.other_avatar_removed }) ? `<img src="${escHtml(c.other_avatar)}" class="av-foto dm-story-avatar-media" alt="" />` : '<span class="dm-story-avatar-media avatar-placeholder"><i class="fas fa-user"></i></span>'}</span>${!isSelf && c.other_presence_visible && isDmPresenceOnline(c.other_last_active) ? '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>' : ''}</button>`
-      : `<span class="dm-conv-avatar-link dm-presence-avatar" aria-label="${escHtml(c.other_username)} sohbetini aç">${avatarHTML}${!isSelf && c.other_presence_visible && isDmPresenceOnline(c.other_last_active) ? '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>' : ''}</span>`;
+      ? `<button type="button" class="dm-story-avatar-link" data-story-id="${escHtml(dmStory.public_id || dmStory.id)}" aria-label="${escHtml(c.other_nickname || c.other_username)} hikayesini aç"><span class="dm-story-ring${isStoryViewed(dmStory) ? ' viewed' : ''}">${hasUsableAvatar({ avatar: c.other_avatar, avatar_removed: c.other_avatar_removed }) ? `<img src="${escHtml(c.other_avatar)}" class="av-foto dm-story-avatar-media" alt="" />` : '<span class="dm-story-avatar-media avatar-placeholder"><i class="fas fa-user"></i></span>'}</span>${!isSelf && c.other_presence_visible && isDmPresenceOnline(c.other_last_active) ? '<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span>' : ''}</button>`
+      : `<span class="dm-conv-avatar-link dm-presence-avatar" aria-label="${escHtml(c.other_username)} sohbetini aç">${avatarHTML}${!isSelf && c.other_presence_visible && isDmPresenceOnline(c.other_last_active) ? '<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span>' : ''}</span>`;
     const isUser1 = String(c.user1_id) === String(currentUser.id);
     const muteForever = Number(c[isUser1 ? 'mute_forever_user1' : 'mute_forever_user2']) === 1;
     const mutedUntil = c[isUser1 ? 'muted_until_user1' : 'muted_until_user2'];
@@ -20440,7 +20480,7 @@ async function renderDMChat(username) {
           ${hasUsableAvatar(other)
             ? `<img src="${escHtml(other.avatar)}" class="av-foto avatar-sm" style="flex-shrink:0" />`
             : `<div class="avatar-sm avatar-placeholder" style="flex-shrink:0"><i class="fas fa-user"></i></div>`}
-          ${!isSelfConversation && other.presence_visible && isDmPresenceOnline(other.last_active) ? '<span class="dm-presence-dot" aria-label="Çevrimiçi"></span>' : ''}
+          ${!isSelfConversation && other.presence_visible && isDmPresenceOnline(other.last_active) ? '<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span>' : ''}
         </a>
         <div class="dm-chat-identity-wrap" style="display:flex;flex-direction:column;min-width:0">
           <a href="${profileRoute(other.username)}" data-link class="dm-chat-identity" style="color:${other.name_color || 'var(--text-primary)'}">
@@ -24069,6 +24109,45 @@ async function renderVmbPageReader(app, folderId, pageSlug) {
   });
 }
 
+// Arkadaslar sayfasinda kim aktif: 15 saniyede bir yenilenir, sayfadan
+// cikilinca kendiliginden durur.
+let aktifArkadasSaati = null;
+function aktifArkadaslariIzle(app, arkadaslar) {
+  clearInterval(aktifArkadasSaati);
+  const kutu = app.querySelector('#aktif-arkadaslar');
+  const liste = app.querySelector('#tab-content-friends .friends-panel');
+  const kisiler = new Map(arkadaslar.map(f => [String(f.other_id), f]));
+  const ilkSira = [...(liste?.querySelectorAll('.friend-card') || [])];
+  let imza = null;
+  const yenile = async () => {
+    if (!kutu?.isConnected) { clearInterval(aktifArkadasSaati); return; }
+    if (document.hidden) return;
+    let satirlar;
+    try { satirlar = await api('/friends/presence'); } catch { return; }
+    if (!kutu.isConnected) return;
+    const son = new Map(satirlar.map(s => [String(s.id), s.last_active]));
+    app.querySelectorAll('[data-aktif-id]').forEach(el => {
+      const zaman = son.get(el.dataset.aktifId);
+      updateDmPresence(el, false, zaman, Boolean(zaman)); // bilgi yoksa hicbir sey yazma
+    });
+    const aktifMi = id => isDmPresenceOnline(son.get(String(id)));
+    // Aktifler listenin basina gelir; digerlerinin sirasi bozulmaz.
+    const yeniSira = [...ilkSira.filter(k => aktifMi(k.dataset.aktifId)), ...ilkSira.filter(k => !aktifMi(k.dataset.aktifId))].filter(k => k.isConnected);
+    if (yeniSira.some((k, i) => liste.querySelectorAll('.friend-card')[i] !== k)) yeniSira.forEach(k => liste.append(k));
+    const aktifler = [...kisiler.values()].filter(f => aktifMi(f.other_id) && !(Number(f.other_is_deleted) === 1));
+    const yeniImza = aktifler.map(f => f.other_id).join();
+    if (yeniImza === imza) return;
+    imza = yeniImza;
+    kutu.hidden = !aktifler.length;
+    kutu.innerHTML = aktifler.length ? `<h2>Şu an aktif <span>${aktifler.length}</span></h2>
+      <div class="aktifler-serit">${aktifler.map(f => `<a href="/mesajlar/${encodeURIComponent(f.other_username)}" data-link title="${escHtml(f.other_nickname || f.other_username)} ile mesajlaş">
+        <span class="dm-presence-avatar arkadas-yuz">${avatarImg({ avatar: f.other_avatar, avatar_removed: f.other_avatar_removed }, 'avatar-md')}<span class="dm-presence-dot" role="img" aria-label="Şimdi aktif"></span></span>
+        <b>${escHtml(f.other_nickname || f.other_username)}</b></a>`).join('')}</div>` : '';
+  };
+  yenile();
+  aktifArkadasSaati = setInterval(yenile, 15000);
+}
+
 async function renderFriends(app) {
   if (!currentUser) { navigate('/giris'); return; }
   document.title = 'Arkadaşlar - ' + siteName;
@@ -24099,6 +24178,7 @@ async function renderFriends(app) {
       </div>
       <div id="friend-search-results" style="margin-top:12px"></div>
     </div>
+ <section class="aktifler" id="aktif-arkadaslar" aria-label="Şu an aktif arkadaşların" hidden></section>
     <div class="friends-page-grid">
       <div>
         <div class="tabs" style="margin-bottom:16px">
@@ -24118,10 +24198,10 @@ async function renderFriends(app) {
           <div id="tab-content-close" style="display:none">
             <div class="friends-panel">
               <div class="friends-panel-heading"><span class="friends-panel-icon"><i class="fas fa-star"></i></span><span><b>Yakın arkadaşların</b><small>Profildeki üç nokta menüsünden karşılıklı arkadaşlarını ekleyebilirsin.</small></span></div>
-              ${closeFriendsError ? `<div class="empty-state"><i class="fas fa-triangle-exclamation"></i><p>${escHtml(closeFriendsError)}</p></div>` : closeFriends.length ? closeFriends.map(friend => `<div class="friend-suggestion-card close-friend-card">
+              ${closeFriendsError ? `<div class="empty-state"><i class="fas fa-triangle-exclamation"></i><p>${escHtml(closeFriendsError)}</p></div>` : closeFriends.length ? closeFriends.map(friend => `<div class="friend-suggestion-card close-friend-card" data-aktif-id="${escHtml(friend.id)}">
                 <a class="friend-suggestion-identity" href="${profileRoute(friend.username)}" data-link>
-                  ${hasUsableAvatar(friend) ? `<img src="${escHtml(friend.avatar)}" class="av-foto avatar-sm" alt="" />` : '<div class="avatar-sm avatar-placeholder"><i class="fas fa-user"></i></div>'}
-                  <span><strong>${escHtml(friend.nickname || friend.username)}</strong><small>@${escHtml(friend.username)}</small></span>
+                  <span class="dm-presence-avatar arkadas-yuz">${avatarImg(friend)}</span>
+                  <span><strong>${escHtml(friend.nickname || friend.username)}</strong><small>@${escHtml(friend.username)}</small><span class="dm-presence-slot"></span></span>
                 </a>
                 <button type="button" class="btn btn-ghost btn-sm close-friend-remove" data-username="${escHtml(friend.username)}" title="Yakın arkadaşlardan çıkar" aria-label="@${escHtml(friend.username)} kullanıcısını yakın arkadaşlardan çıkar"><i class="fas fa-star"></i></button>
               </div>`).join('') : '<div class="empty-state"><i class="fas fa-star"></i><p>Henüz yakın arkadaş eklemedin.</p></div>'}
@@ -24162,6 +24242,8 @@ async function renderFriends(app) {
       </aside>
     </div>
   </div>`;
+
+  aktifArkadaslariIzle(app, accepted);
 
   window.showFriendsTab = (tab) => {
     $$('.tab').forEach(t => t.classList.remove('active'));
@@ -24308,15 +24390,16 @@ function friendItemHTML(f, type, myId) {
       ${type === 'accepted' || type === 'outgoing' ? `<button class="btn btn-ghost btn-sm friend-remove" data-id="${f.id}" title="Sil"><i class="fas fa-user-minus"></i></button>` : ''}
     </div>`;
   }
-  return `<div class="card card-body friend-card" data-type="${type}" data-username="${escHtml(other_username)}" style="margin-bottom:8px;display:flex;align-items:center;gap:10px;${type === 'accepted' ? 'cursor:pointer;' : ''}">
-    ${other_avatar ? `<img src="${escHtml(other_avatar)}" class="av-foto avatar-md" />` : `<div class="avatar-md avatar-placeholder"><i class="fas fa-user"></i></div>`}
-    <div style="flex:1">
+  return `<div class="card card-body friend-card" data-type="${type}" data-username="${escHtml(other_username)}"${type === 'accepted' ? ` data-aktif-id="${escHtml(f.other_id)}"` : ''} style="margin-bottom:8px;display:flex;align-items:center;gap:12px;${type === 'accepted' ? 'cursor:pointer;' : ''}">
+    <span class="dm-presence-avatar arkadas-yuz">${avatarImg({ avatar: other_avatar, avatar_removed: f.other_avatar_removed }, 'avatar-md')}</span>
+    <div style="flex:1;min-width:0">
       <a href="${profileRoute(other_username)}" data-link class="user-identity" style="font-weight:600;font-size:14px;color:var(--text-primary)"><strong>${escHtml(other_nickname)} ${redVerificationIconHTML(f.other_is_red_verified, f.other_red_verified_at)}</strong><small>@${escHtml(other_username)}</small></a>
+      ${type === 'accepted' ? '<span class="dm-presence-slot"></span>' : ''}
       ${type === 'outgoing' ? `<div style="font-size:11px;color:var(--text-muted)"><i class="fas fa-clock"></i> Beklemede</div>` : ''}
       ${type === 'incoming' ? `<div style="font-size:11px;color:var(--accent-red2)"><i class="fas fa-user-plus"></i> Arkadaşlık isteği gönderdi</div>` : ''}
     </div>
     <div style="display:flex;gap:6px">
-      ${type === 'accepted' ? `<button class="btn btn-outline btn-sm friend-msg" data-username="${escHtml(other_username)}"><i class="fas fa-envelope"></i> Mesaj</button>` : ''}
+      ${type === 'accepted' ? `<button class="btn btn-outline btn-sm friend-msg" data-username="${escHtml(other_username)}"><i class="fas fa-paper-plane"></i> <span>Mesaj</span></button>` : ''}
       ${type === 'incoming' ? `<button class="btn btn-primary btn-sm friend-accept" data-id="${f.id}"><i class="fas fa-check"></i> Kabul</button><button class="btn btn-danger btn-sm friend-reject" data-id="${f.id}"><i class="fas fa-times"></i> Reddet</button>` : ''}
       ${type === 'outgoing' ? `<button class="btn btn-ghost btn-sm friend-remove" data-id="${f.id}" title="İsteği İptal Et"><i class="fas fa-ban"></i> İptal</button>` : ''}
       ${type === 'accepted' ? `<button class="btn btn-ghost btn-sm friend-block" data-username="${escHtml(other_username)}" title="Engelle" style="color:var(--accent-red2)"><i class="fas fa-ban"></i></button>` : ''}

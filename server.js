@@ -17105,6 +17105,26 @@ app.get('/api/friends', authMiddleware, async (req, res) => {
   res.json(rows.filter(row => row.status !== 'following'));
 });
 
+// Arkadaslarin aktiflik bilgisi. Yalnizca karsilikli takiplesilen, engel olmayan
+// ve iki tarafin da "aktifligimi goster" ayari acik olan kisiler doner.
+app.get('/api/friends/presence', authMiddleware, async (req, res) => {
+  const { rows } = await query(`
+    SELECT u.id, MAX(p.last_heartbeat) AS last_active
+    FROM follows f
+    JOIN follows karsi ON karsi.follower_id=f.following_id AND karsi.following_id=f.follower_id AND karsi.status='accepted'
+    JOIN users u ON u.id=f.following_id AND COALESCE(u.is_deleted,0)=0
+    JOIN user_presence_sessions p ON p.user_id=u.id
+    LEFT JOIN dm_user_settings benim ON benim.user_id=$1
+    LEFT JOIN dm_user_settings onun ON onun.user_id=u.id
+    WHERE f.follower_id=$1 AND f.status='accepted' AND u.id<>$1
+      AND COALESCE(benim.show_online_status,1)=1 AND COALESCE(onun.show_online_status,1)=1
+      AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$1))
+    GROUP BY u.id
+  `, [req.user.id]);
+  res.set('Cache-Control', 'no-store');
+  res.json(rows);
+});
+
 app.get('/api/friends/close', authMiddleware, async (req, res) => {
   const { rows } = await query(`
     SELECT u.id, u.username, u.nickname, u.avatar, u.avatar_removed,
