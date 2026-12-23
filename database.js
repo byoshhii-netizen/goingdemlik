@@ -2192,6 +2192,79 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    // === Muzik motoru: dinleme sinyalleri ve dinleyici tepkileri ===
+    `CREATE TABLE IF NOT EXISTS song_traits (
+      song_id BIGINT PRIMARY KEY REFERENCES songs(id) ON DELETE CASCADE,
+      mood TEXT NOT NULL DEFAULT 'nötr', genre TEXT NOT NULL DEFAULT 'diğer',
+      energy REAL NOT NULL DEFAULT 0.5, valence REAL NOT NULL DEFAULT 0.5, confidence REAL NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'auto', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS music_signals (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+      guest_key TEXT NOT NULL DEFAULT '',
+      song_id BIGINT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+      listened_seconds REAL NOT NULL DEFAULT 0,
+      duration_seconds REAL NOT NULL DEFAULT 0,
+      completion REAL NOT NULL DEFAULT 0,
+      end_reason TEXT NOT NULL DEFAULT '',
+      is_success BOOLEAN NOT NULL DEFAULT FALSE,
+      is_skip BOOLEAN NOT NULL DEFAULT FALSE,
+      source TEXT NOT NULL DEFAULT 'diger',
+      pool TEXT NOT NULL DEFAULT '',
+      device TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_music_signals_kisi ON music_signals(user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_music_signals_sarki ON music_signals(song_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_music_signals_zaman ON music_signals(created_at DESC)",
+    `CREATE TABLE IF NOT EXISTS music_feedback (
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      song_id BIGINT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      until TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_id, song_id)
+    )`,
+    // === Muzik reklamlari: kampanya > set > reklam ve gosterim olcumu ===
+    `CREATE TABLE IF NOT EXISTS music_ad_campaigns (
+      id BIGSERIAL PRIMARY KEY,
+      name TEXT NOT NULL, advertiser TEXT NOT NULL DEFAULT '', objective TEXT NOT NULL DEFAULT 'bilinirlik',
+      status TEXT NOT NULL DEFAULT 'paused', start_at TIMESTAMPTZ, end_at TIMESTAMPTZ,
+      goal_impressions INTEGER NOT NULL DEFAULT 0, daily_impressions INTEGER NOT NULL DEFAULT 0,
+      budget_amount DOUBLE PRECISION NOT NULL DEFAULT 0, cpm DOUBLE PRECISION NOT NULL DEFAULT 0,
+      notes TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS music_ad_sets (
+      id BIGSERIAL PRIMARY KEY,
+      campaign_id BIGINT NOT NULL REFERENCES music_ad_campaigns(id) ON DELETE CASCADE,
+      name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', priority INTEGER NOT NULL DEFAULT 5,
+      rotation TEXT NOT NULL DEFAULT 'even', pacing TEXT NOT NULL DEFAULT 'even',
+      cap_day INTEGER NOT NULL DEFAULT 5, cap_week INTEGER NOT NULL DEFAULT 0, cap_month INTEGER NOT NULL DEFAULT 0,
+      free_minutes INTEGER NOT NULL DEFAULT 0, targeting JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    "ALTER TABLE music_ads ADD COLUMN IF NOT EXISTS set_id BIGINT REFERENCES music_ad_sets(id) ON DELETE SET NULL",
+    "ALTER TABLE music_ads ADD COLUMN IF NOT EXISTS sequence INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE music_ads ADD COLUMN IF NOT EXISTS cta_text TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE music_ads ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE music_ad_states ADD COLUMN IF NOT EXISTS ad_clock_at TIMESTAMPTZ",
+    "ALTER TABLE music_ad_states ADD COLUMN IF NOT EXISTS free_until TIMESTAMPTZ",
+    `CREATE TABLE IF NOT EXISTS music_ad_events (
+      id BIGSERIAL PRIMARY KEY, token UUID NOT NULL UNIQUE,
+      ad_id BIGINT NOT NULL REFERENCES music_ads(id) ON DELETE CASCADE,
+      set_id BIGINT, campaign_id BIGINT,
+      user_id BIGINT REFERENCES users(id) ON DELETE CASCADE, guest_key TEXT NOT NULL DEFAULT '',
+      song_id BIGINT, genre TEXT NOT NULL DEFAULT '', mood TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '',
+      hour SMALLINT NOT NULL DEFAULT 0, cpm DOUBLE PRECISION NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), started_at TIMESTAMPTZ, q25_at TIMESTAMPTZ, q50_at TIMESTAMPTZ, q75_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ, clicked_at TIMESTAMPTZ, error_at TIMESTAMPTZ
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_mae_kisi ON music_ad_events(user_id, started_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_mae_misafir ON music_ad_events(guest_key, started_at DESC) WHERE guest_key <> ''",
+    "CREATE INDEX IF NOT EXISTS idx_mae_reklam ON music_ad_events(ad_id, started_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_mae_kampanya ON music_ad_events(campaign_id, started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_mae_zaman ON music_ad_events(created_at DESC)",
     "ALTER TABLE song_traits ADD COLUMN IF NOT EXISTS work_key TEXT NOT NULL DEFAULT ''",
     "CREATE INDEX IF NOT EXISTS idx_song_traits_eser ON song_traits(work_key)",
     "ALTER TABLE song_traits ADD COLUMN IF NOT EXISTS classifier_version INTEGER NOT NULL DEFAULT 0",

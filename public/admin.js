@@ -66,11 +66,17 @@ function applyThemeColor(hex) {
   const toHex = (v) => v.toString(16).padStart(2,'0');
   const hex2 = '#' + toHex(l(r)) + toHex(l(g)) + toHex(l(b));
   const hexDark = '#' + toHex(d(r)) + toHex(d(g)) + toHex(d(b));
+  // admin.html'deki ayni adli islevi bu ezer; yazi rengi burada da hesaplanmali.
+  // Yoksa acik vurgu renginde (beyaz) dugme yazilari gorunmez olur.
+  const acikMi = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.62;
+  const murekkep = acikMi ? '#14141c' : '#ffffff';
   const variables = {
     '--accent-red': hex,
     '--accent-red2': hex2,
     '--accent-red-dark': hexDark,
-    '--accent-contrast': '#ffffff',
+    '--accent-contrast': murekkep,
+    '--adm-accent-ink': murekkep,
+    '--adm-accent-edge': acikMi ? 'rgba(0,0,0,.18)' : 'transparent',
     '--accent-rgb': `${r},${g},${b}`,
     '--red': hex,
     '--red2': hex2,
@@ -2941,62 +2947,7 @@ function showVideoEditModal(video) {
   });
 }
 
-// ===== MÜZİK REKLAMLARI =====
-async function renderMusicAds(main) {
-  let ads = [], settings;
-  try {
-    [ads, settings] = await Promise.all([adminApi('/music-ads'), adminApi('/music-ad-settings')]);
-  } catch (e) { main.innerHTML = `<p style="padding:20px;color:var(--red2)">${escHtml(e.message)}</p>`; return; }
-  main.innerHTML = `<div class="adm-section-header"><div class="adm-section-title"><div class="icon-pill"><i class="fas fa-headphones"></i></div> Müzik Reklamları</div><button class="btn btn-primary" id="ma-new"><i class="fas fa-plus"></i> Reklam Ekle</button></div>
-    <div class="card" style="margin-bottom:18px"><div class="card-body"><h3 style="margin:0 0 6px">Reklam sıklığı</h3><p style="margin:0 0 16px;color:var(--text-muted)">Dinleme en az 20 saniye doğrulanınca şarkı sayısına göre veya rastgele reklam gösterilir. Aynı şarkı günde bir kez sayılır.</p>
-      <div class="form-row"><div class="form-group"><label for="ma-frequency-mode">Yayın yöntemi</label><select id="ma-frequency-mode"><option value="interval" ${settings.mode === 'interval' ? 'selected' : ''}>Her belirli sayıda şarkıda</option><option value="random" ${settings.mode === 'random' ? 'selected' : ''}>Rastgele</option></select></div>
-      <div class="form-group" id="ma-interval-wrap"><label for="ma-interval">Kaç şarkıda bir?</label><input id="ma-interval" type="number" min="1" max="20" value="${settings.interval}" /></div>
-      <div class="form-group" id="ma-random-wrap"><label for="ma-random-frequency">Rastgele reklam sıklığı</label><select id="ma-random-frequency"><option value="rare" ${settings.random_frequency === 'rare' ? 'selected' : ''}>Nadir — her uygun şarkıda %15</option><option value="medium" ${settings.random_frequency === 'medium' ? 'selected' : ''}>Orta — her uygun şarkıda %30</option><option value="frequent" ${settings.random_frequency === 'frequent' ? 'selected' : ''}>Sık — her uygun şarkıda %50</option></select></div></div>
-      <div class="form-group" style="max-width:320px"><label for="ma-ad-count">Bir seferde kaç reklam oynatılsın?</label><input id="ma-ad-count" type="number" min="1" max="10" step="1" value="${settings.ad_count}" /><small style="display:block;margin-top:6px;color:var(--text-muted)">Tetiklenince seçilen sayıda reklam sırayla oynar; en fazla 10 reklam. Aktif reklam sayısı daha azsa bulunanlar gösterilir.</small></div>
-      <button class="btn btn-outline" id="ma-settings-save"><i class="fas fa-save"></i> Sıklık ayarını kaydet</button><span id="ma-settings-status" style="margin-left:10px"></span>
-    </div></div>
-    <div class="card"><div class="table-wrap"><table><thead><tr><th>Panel ID</th><th>Başlık</th><th>Öncelik</th><th>Boost</th><th>Dinlenme</th><th>Tıklama</th><th>Durum</th><th></th></tr></thead><tbody>
-      ${ads.length ? ads.map(a => `<tr><td><code>${escHtml(a.portal_code)}</code></td><td>${escHtml(a.title)}</td><td>${a.priority}</td><td>${a.boost_points}</td><td>${a.play_count}</td><td>${a.click_count}</td><td>${a.active ? 'Aktif' : 'Pasif'}</td><td><button class="btn btn-outline btn-xs ma-edit" data-id="${a.id}">Düzenle</button> <button class="btn btn-danger btn-xs ma-delete" data-id="${a.id}">Sil</button></td></tr>`).join('') : '<tr><td colspan="8" style="text-align:center;padding:28px">Henüz ses reklamı yok.</td></tr>'}
-    </tbody></table></div></div>`;
-  const updateFrequencyFields = () => {
-    const randomMode = $('#ma-frequency-mode').value === 'random';
-    $('#ma-interval-wrap').style.display = randomMode ? 'none' : '';
-    $('#ma-random-wrap').style.display = randomMode ? '' : 'none';
-  };
-  $('#ma-frequency-mode')?.addEventListener('change', updateFrequencyFields);
-  updateFrequencyFields();
-  $('#ma-settings-save')?.addEventListener('click', async event => {
-    const button = event.currentTarget, status = $('#ma-settings-status');
-    button.disabled = true;
-    status.textContent = 'Kaydediliyor…';
-    try {
-      await adminApi('/music-ad-settings', { method: 'PUT', body: JSON.stringify({
-        mode: $('#ma-frequency-mode').value,
-        interval: Number($('#ma-interval').value),
-        random_frequency: $('#ma-random-frequency').value,
-        ad_count: Number($('#ma-ad-count').value)
-      }) });
-      status.style.color = '';
-      status.textContent = 'Kaydedildi';
-    } catch (error) {
-      status.textContent = error.message;
-      status.style.color = 'var(--red2)';
-    } finally {
-      button.disabled = false;
-    }
-  });
-  $('#ma-new')?.addEventListener('click', () => showMusicAdModal());
-  main.querySelectorAll('.ma-edit').forEach(btn => btn.addEventListener('click', () => showMusicAdModal(ads.find(a => String(a.id) === btn.dataset.id))));
-  main.querySelectorAll('.ma-delete').forEach(btn => btn.addEventListener('click', async () => { if (!await CigCigDialogs.confirm('Reklam silinsin mi?')) return; try { await adminApi('/music-ads/'+btn.dataset.id,{method:'DELETE'}); renderMusicAds(main); } catch(e) { toast(e.message,'error'); } }));
-}
-function showMusicAdModal(ad = null) {
-  showModal(ad ? 'Ses Reklamını Düzenle' : 'Yeni Ses Reklamı', `<div class="form-group"><label>Reklam başlığı</label><input id="ma-title" value="${escHtml(ad?.title||'')}" /></div>
-    <div class="form-group"><label>Site adresi</label><input id="ma-site" value="${escHtml(ad?.site_url||'')}" placeholder="https://ornek.com" /></div>
-    <div class="form-row"><div class="form-group"><label>Öncelik</label><input id="ma-priority" type="number" value="${ad?.priority||0}" /></div><div class="form-group"><label>Boost puanı</label><input id="ma-boost" type="number" value="${ad?.boost_points||0}" /></div></div>
-    <div class="form-group"><label>Ses dosyası ${ad ? '(değiştirmek için seçin)' : ''}</label><input id="ma-audio" type="file" accept="audio/*" /></div><div class="form-group"><label>Kapak görseli</label><input id="ma-cover" type="file" accept="image/*" /></div>
-    <label class="checkbox-label" style="margin-bottom:16px"><input id="ma-active" type="checkbox" ${!ad || ad.active ? 'checked':''} /> Aktif</label><button id="ma-save" class="btn btn-primary" style="width:100%">Kaydet</button><div id="ma-err" class="form-error mt-4"></div>`);
-  $('#ma-save')?.addEventListener('click', async () => { const fd=new FormData(); fd.append('title',$('#ma-title').value.trim()); fd.append('site_url',$('#ma-site').value.trim()); fd.append('priority',$('#ma-priority').value); fd.append('boost_points',$('#ma-boost').value); fd.append('active',$('#ma-active').checked); const au=$('#ma-audio').files[0], co=$('#ma-cover').files[0]; if(au)fd.append('audio',au); if(co)fd.append('cover',co); try { const r=await fetch('/api/admin/music-ads'+(ad?'/'+ad.id:''),{method:ad?'PUT':'POST',headers:{'X-Admin-Token':adminToken},body:fd}); const d=await r.json(); if(!r.ok)throw new Error(d.error||'Hata'); hideModal(); loadSection('music-ads'); }catch(e){$('#ma-err').textContent=e.message;} });
-}
+// Muzik reklamlari ve muzik algoritmasi ekranlari: admin-muzik.js
 
 // ===== REALS REKLAMLARI =====
 async function renderRealsAds(main) {
@@ -4404,183 +4355,6 @@ async function renderFounderPage(main) {
       toast('Kurucu sayfası güncellendi', 'success');
     } catch (error) {
       durum.textContent = '';
-      toast('Kaydedilemedi: ' + (error.message || 'bilinmeyen hata'), 'error');
-    }
-  });
-}
-
-async function renderMusicAlgorithm(main) {
-  const veri = await adminApi('/music-algorithm');
-  const a = veri.weights || {};
-  const kapsam = veri.coverage || {};
-  const MOOD_ETIKET = {
-    huzunlu:'Hüzünlü', romantik:'Romantik', neseli:'Neşeli', enerjik:'Enerjik',
-    ofkeli:'Öfkeli', karanlik:'Karanlık', sakin:'Sakin', epik:'Epik',
-    nostaljik:'Nostaljik', 'nötr':'Nötr'
-  };
-  const kaydirici = (ad, etiket, aciklama, deger) => `
-    <div class="malg-row">
-      <label for="malg-${ad}"><b>${etiket}</b><small>${aciklama}</small></label>
-      <input type="range" id="malg-${ad}" min="0" max="100" value="${Number(deger) || 0}">
-      <output id="malg-${ad}-out">${Number(deger) || 0}</output>
-    </div>`;
-
-  main.innerHTML = `
-    <div class="adm-section-head">
-      <h2><i class="fas fa-wave-square"></i> Müzik Algoritması</h2>
-      <p class="adm-section-desc">Bir şarkı bittiğinde sıradakinin nasıl seçileceğini belirler. Her şarkı ruh hali ve türe göre sınıflandırılır; aşağıdaki oranlar bu sinyallerin ağırlığıdır.</p>
-    </div>
-
-    <div class="malg-grid">
-      <section class="adm-card">
-        <h3>Sinyal ağırlıkları</h3>
-        ${kaydirici('mood', 'Ruh hali', 'Aynı duyguyu taşıyan şarkılar', a.mood)}
-        ${kaydirici('tur', 'Tür', 'Aynı müzik türü', a.tur)}
-        ${kaydirici('duygu', 'Enerji ve duygu yakınlığı', 'Tempo ve pozitiflik olarak benzeyenler', a.duygu)}
-        ${kaydirici('sanatci', 'Aynı sanatçı', 'Yüksek tutarsan liste tek sanatçıya saplanır', a.sanatci)}
-        ${kaydirici('ortak', 'Ortak dinleyiş', '"Bunu dinleyenler şunu da dinledi"', a.ortak)}
-        <div class="malg-total">Dağılım: <b id="malg-dagilim">—</b></div>
-        <label class="adm-check">
-          <input type="checkbox" id="malg-enabled" ${a.enabled === false ? '' : 'checked'}>
-          Akıllı sıradaki şarkı önerisi açık
-        </label>
-        <button class="btn btn-primary" id="malg-save"><i class="fas fa-save"></i> Kaydet</button>
-      </section>
-
-      <section class="adm-card">
-        <h3>Katalog kapsamı</h3>
-        <div class="malg-stats">
-          <div><strong>${Number(kapsam.toplam) || 0}</strong><small>aktif şarkı</small></div>
-          <div><strong>${Number(kapsam.islenmis) || 0}</strong><small>sınıflandırıldı</small></div>
-          <div><strong>${Number(kapsam.elle) || 0}</strong><small>elle düzeltildi</small></div>
-        </div>
-        <p class="adm-hint">Tarama, sınıflandırılmamış şarkıları işler. Elle düzelttiklerine dokunmaz.</p>
-        <div class="malg-scan-actions">
-          <button class="btn btn-outline" id="malg-scan"><i class="fas fa-rotate"></i> Eksikleri tara</button>
-          <button class="btn btn-ghost" id="malg-rescan"><i class="fas fa-rotate-right"></i> Hepsini yeniden tara</button>
-        </div>
-        <div id="malg-scan-result" class="adm-hint"></div>
-
-        <h4 class="malg-sub">Ruh hali dağılımı</h4>
-        <div class="malg-bars">
-          ${(veri.moods || []).map(m => {
-            const enBuyuk = Math.max(1, ...(veri.moods || []).map(x => Number(x.adet) || 0));
-            const yuzde = Math.round(((Number(m.adet) || 0) / enBuyuk) * 100);
-            return `<div class="malg-bar"><span>${escHtml(MOOD_ETIKET[m.mood] || m.mood)}</span>
-              <i style="width:${yuzde}%"></i><b>${m.adet}</b></div>`;
-          }).join('') || '<p class="adm-empty">Henüz sınıflandırma yok.</p>'}
-        </div>
-
-        <h4 class="malg-sub">Tür dağılımı</h4>
-        <div class="malg-chips">
-          ${(veri.genres || []).map(g => `<span class="malg-chip">${escHtml(g.genre)} <b>${g.adet}</b></span>`).join('') || '<p class="adm-empty">—</p>'}
-        </div>
-      </section>
-    </div>
-
-    <section class="adm-card">
-      <h3>Şarkı düzeltme</h3>
-      <p class="adm-hint">Yanlış sınıflanan bir şarkıyı burada elle düzeltebilirsin; tarama bir daha onu değiştirmez.</p>
-      <input type="search" id="malg-song-search" class="adm-input" placeholder="Şarkı veya sanatçı ara...">
-      <div id="malg-song-list" class="malg-song-list"></div>
-    </section>`;
-
-  const dagilimYaz = () => {
-    const alanlar = ['mood', 'tur', 'duygu', 'sanatci', 'ortak'];
-    const degerler = alanlar.map(ad => Number(main.querySelector(`#malg-${ad}`).value));
-    const toplam = degerler.reduce((t, v) => t + v, 0);
-    main.querySelector('#malg-dagilim').textContent = toplam === 0
-      ? 'oranlar sıfır olamaz'
-      : alanlar.map((ad, i) => `%${Math.round((degerler[i] / toplam) * 100)}`).join(' · ');
-  };
-  ['mood', 'tur', 'duygu', 'sanatci', 'ortak'].forEach(ad => {
-    const el = main.querySelector(`#malg-${ad}`);
-    el.addEventListener('input', () => {
-      main.querySelector(`#malg-${ad}-out`).textContent = el.value;
-      dagilimYaz();
-    });
-  });
-  dagilimYaz();
-
-  main.querySelector('#malg-save').addEventListener('click', async () => {
-    const govde = { enabled: main.querySelector('#malg-enabled').checked };
-    for (const ad of ['mood', 'tur', 'duygu', 'sanatci', 'ortak']) {
-      govde[ad] = Number(main.querySelector(`#malg-${ad}`).value);
-    }
-    try {
-      await adminApi('/music-algorithm', { method: 'PUT', body: JSON.stringify(govde) });
-      toast('Müzik algoritması kaydedildi', 'success');
-    } catch (error) {
-      toast('Kaydedilemedi: ' + (error.message || 'bilinmeyen hata'), 'error');
-    }
-  });
-
-  const tara = async (zorla) => {
-    const kutu = main.querySelector('#malg-scan-result');
-    kutu.textContent = 'Taranıyor...';
-    try {
-      const sonuc = await adminApi('/music-algorithm/scan', {
-        method: 'POST', body: JSON.stringify({ force: zorla })
-      });
-      kutu.textContent = `${sonuc.toplam} şarkı tarandı · ${sonuc.islenen} güncellendi · ${sonuc.atlanan} atlandı (elle düzeltilmiş).`;
-      renderMusicAlgorithm(main);
-    } catch (error) {
-      kutu.textContent = 'Tarama başarısız: ' + (error.message || 'bilinmeyen hata');
-    }
-  };
-  main.querySelector('#malg-scan').addEventListener('click', () => tara(false));
-  main.querySelector('#malg-rescan').addEventListener('click', async () => {
-    if (!await ccConfirm('Bütün şarkılar yeniden sınıflandırılsın mı? Elle düzelttiklerin korunur.')) return;
-    tara(false);
-  });
-
-  let aramaZaman;
-  main.querySelector('#malg-song-search').addEventListener('input', event => {
-    clearTimeout(aramaZaman);
-    const terim = event.target.value.trim();
-    const liste = main.querySelector('#malg-song-list');
-    if (!terim) { liste.innerHTML = ''; return; }
-    aramaZaman = setTimeout(async () => {
-      try {
-        const sonuclar = await adminApi('/music-algorithm/song?q=' + encodeURIComponent(terim));
-        liste.innerHTML = sonuclar.map(s => `
-          <div class="malg-song" data-id="${s.id}">
-            <div class="malg-song-head">
-              <b>${escHtml(s.title)}</b><small>${escHtml(s.artist_name || '')}</small>
-              ${s.source === 'manual' ? '<span class="malg-manual">elle</span>' : ''}
-            </div>
-            <div class="malg-song-fields">
-              <label>Ruh hali
-                <select data-field="mood">
-                  ${Object.entries(MOOD_ETIKET).map(([k, v]) =>
-                    `<option value="${k}" ${s.mood === k ? 'selected' : ''}>${v}</option>`).join('')}
-                </select>
-              </label>
-              <label>Tür<input data-field="genre" value="${escHtml(s.genre || 'diğer')}"></label>
-              <label>Enerji<input type="number" min="0" max="1" step="0.05" data-field="energy" value="${Number(s.energy ?? 0.5)}"></label>
-              <label>Pozitiflik<input type="number" min="0" max="1" step="0.05" data-field="valence" value="${Number(s.valence ?? 0.5)}"></label>
-              <button class="btn btn-sm btn-primary malg-song-save">Kaydet</button>
-            </div>
-          </div>`).join('') || '<p class="adm-empty">Sonuç yok.</p>';
-      } catch (error) {
-        liste.innerHTML = `<p class="adm-empty">Arama başarısız: ${escHtml(error.message || '')}</p>`;
-      }
-    }, 300);
-  });
-
-  main.querySelector('#malg-song-list').addEventListener('click', async event => {
-    const dugme = event.target.closest('.malg-song-save');
-    if (!dugme) return;
-    const kutu = dugme.closest('.malg-song');
-    const al = alan => kutu.querySelector(`[data-field="${alan}"]`).value;
-    try {
-      await adminApi('/music-algorithm/song/' + kutu.dataset.id, {
-        method: 'PUT',
-        body: JSON.stringify({ mood: al('mood'), genre: al('genre'), energy: Number(al('energy')), valence: Number(al('valence')) })
-      });
-      toast('Şarkı güncellendi', 'success');
-      kutu.querySelector('.malg-song-head').insertAdjacentHTML('beforeend', '<span class="malg-manual">elle</span>');
-    } catch (error) {
       toast('Kaydedilemedi: ' + (error.message || 'bilinmeyen hata'), 'error');
     }
   });

@@ -1466,6 +1466,8 @@ function invalidateRouteDataCache() {
 
 function isRouteDataCacheable(path) {
   const routePath = path.split('?')[0];
+  // "Bana gore" her acilista taze gelmeli; onbellekten ayni liste donmesin.
+  if (routePath === '/songs/for-me') return false;
   return /^\/(?:forums|books|groups|photos|videos|songs|poems|newspapers|settings\/public|profile\/[^/?]+|users\/[^/?]+\/follow-status|songs\/[^/?]+|forum\/[^/?]+|newspapers\/[^/?]+|photos\/[^/?]+|playlists\/[^/?]+)$/.test(routePath);
 }
 
@@ -24386,7 +24388,22 @@ function musicSortTabsHTML() {
   if (currentUser) tabs.push({ id: 'mine', icon: 'fa-wand-magic-sparkles', label: 'Bana göre' });
   return `<div class="music-sort-tabs" id="music-sort-tabs" role="tablist" aria-label="Müzik sıralaması">
       ${tabs.map(tab => `<button type="button" class="music-sort-tab${tab.id === active ? ' is-active' : ''}" data-mode="${tab.id}" role="tab" aria-selected="${tab.id === active}"><i class="fas ${tab.icon}" aria-hidden="true"></i><span>${tab.label}</span></button>`).join('')}
-    </div>`;
+    </div>
+    <div class="music-ruh" id="music-ruh" role="group" aria-label="Ruh hali" hidden></div>`;
+}
+// "Bana gore" acikken ruh hali secenekleri. Secim kalici degildir: bugunku
+// ruh halin yarin seni kisitlamasin.
+let muzikRuhHali = '';
+async function ruhHaliSeridiCiz() {
+  const kutu = document.getElementById('music-ruh');
+  if (!kutu) return;
+  if (getMusicSortMode() !== 'mine') { kutu.hidden = true; return; }
+  const ayar = await muzikAyarYukle();
+  if (!kutu.isConnected) return;
+  if (!ayar.ruhHalleri.length || getMusicSortMode() !== 'mine') { kutu.hidden = true; return; }
+  kutu.innerHTML = [{ id: '', ad: 'Karışık' }, ...ayar.ruhHalleri]
+    .map(m => `<button type="button" class="music-ruh-btn${m.id === muzikRuhHali ? ' is-active' : ''}" data-ruh="${escHtml(m.id)}" aria-pressed="${m.id === muzikRuhHali}">${escHtml(m.ad)}</button>`).join('');
+  kutu.hidden = false;
 }
 // Fisher-Yates: "Tum muzikler" sekmesi her acilista gercekten farkli sirada gelsin.
 function shuffleSongs(list) {
@@ -24524,7 +24541,7 @@ async function renderMusicList(app) {
       // Bana gore: sunucudaki oneri ucu siralar (gecmis + ruh hali/tur/sanatci).
       const url = q
         ? `/songs?q=${encodeURIComponent(q)}`
-        : (mode === 'mine' ? '/songs/for-me' : mode === 'all' ? '/songs' : '/songs?sort=popular');
+        : (mode === 'mine' ? '/songs/for-me' + (muzikRuhHali ? '?mood=' + encodeURIComponent(muzikRuhHali) : '') : mode === 'all' ? '/songs' : '/songs?sort=popular');
       const youtubeAllowed = isMusicYouTubeEnabled();
       // Oynatici iframe'ini sarki secilmeden once hazirla. Boylece "oynat"a basildigi
       // anda baslatma komutu dogrudan kullanici hareketi icinde calisir ve tarayici
@@ -24676,12 +24693,22 @@ async function renderMusicList(app) {
     const tab = event.target.closest('.music-sort-tab');
     if (!tab || tab.classList.contains('is-active')) return;
     setMusicSortMode(tab.dataset.mode);
+    ruhHaliSeridiCiz();
     document.querySelectorAll('.music-sort-tab').forEach(item => {
       const active = item === tab;
       item.classList.toggle('is-active', active);
       item.setAttribute('aria-selected', active ? 'true' : 'false');
     });
     loadSongs(document.getElementById('music-search')?.value.trim() || '');
+  });
+  ruhHaliSeridiCiz();
+  document.getElementById('music-ruh')?.addEventListener('click', event => {
+    const dugme = event.target.closest('[data-ruh]');
+    if (!dugme || dugme.dataset.ruh === muzikRuhHali) return;
+    muzikRuhHali = dugme.dataset.ruh;
+    ruhHaliSeridiCiz();
+    const arama = document.getElementById('music-search'); if (arama) arama.value = '';
+    loadSongs();
   });
   // YouTube salteri artik Ayarlar > Muzik altinda; tercih degisince liste tazelensin.
   window.addEventListener('cigcig:music-youtube-pref', () => {
@@ -24783,6 +24810,9 @@ function clearSavedMusicPlayback() {
 }
 
 function stopMusicPlaybackForAccountChange() {
+  MuzikSinyal.bitir('kapandi');
+  bekleyenMuzikReklami = null;
+  akilliKuyrukSifirla();
   if (currentAudio) {
     stopMusicAdTracking(currentAudio);
     currentAudio.musicResume = null;
@@ -24880,15 +24910,24 @@ async function countGuestMusicListen(song, onComplete) {
   if (!songKey || state.listenedSongs.includes(songKey)) return;
   state.listenedSongs.push(songKey);
   state.countSinceAd += 1;
-  const { settings, ad, ads = [] } = await api('/music-ads/guest');
+  const simdi = Date.now();
+  // Yarim saatten uzun ara yeni oturumdur; sure bastan sayilir.
+  if (!state.clockAt || simdi - (state.seenAt || 0) > 30 * 60000) state.clockAt = simdi;
+  state.seenAt = simdi;
+  const settings = await api('/music-ads/settings');
   const due = settings.mode === 'random'
     ? Math.random() < ({ rare: 0.15, medium: 0.3, frequent: 0.5 }[settings.random_frequency] || 0.3)
-    : state.countSinceAd >= settings.interval;
-  if (due && ad) {
-    state.countSinceAd = 0;
-    localStorage.setItem(GUEST_MUSIC_AD_STATE_KEY, JSON.stringify(state));
-    playQueuedMusicAds(ad, onComplete, ads.filter(item => String(item.id) !== String(ad.id)));
-    return;
+    : settings.mode === 'time' ? simdi - state.clockAt >= settings.minutes * 60000 : state.countSinceAd >= settings.interval;
+  if (due) {
+    const { ad, ads = [] } = await api(`/music-ads/guest?g=${muzikMisafirAnahtari()}&song_id=${Number(song.id) || ''}&device=${muzikCihazi()}`);
+    if (ad) {
+      state.countSinceAd = 0; state.clockAt = simdi;
+      localStorage.setItem(GUEST_MUSIC_AD_STATE_KEY, JSON.stringify(state));
+      const kalan = ads.filter(item => String(item.id) !== String(ad.id));
+      if (settings.placement === 'between') bekleyenMuzikReklami = { ad, kalan };
+      else playQueuedMusicAds(ad, onComplete, kalan);
+      return;
+    }
   }
   localStorage.setItem(GUEST_MUSIC_AD_STATE_KEY, JSON.stringify(state));
 }
@@ -24949,13 +24988,15 @@ function bindMusicAdTracking(audio, song) {
     try {
       const result = await api(`/music-listens/${encodeURIComponent(tracking.sessionId)}/heartbeat`, {
         method: 'POST',
-        body: JSON.stringify({ position: audio.currentTime, playing: !audio.paused })
+        body: JSON.stringify({ position: audio.currentTime, playing: !audio.paused, device: muzikCihazi() })
       });
       if (result.counted) {
         tracking.completed = true;
         tracking.sessionId = null;
       }
-      if (result.ad) {
+      if (result.ad && result.placement === 'between') {
+        bekleyenMuzikReklami = { ad: result.ad, kalan: [] };
+      } else if (result.ad) {
         audio.pause();
         playQueuedMusicAds(result.ad, resumeAfterAd);
       }
@@ -25010,7 +25051,7 @@ function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
   currentAudio = audio;
   audio.musicResume = {
     type: 'ad',
-    ad: { id: ad.id, audio_url: ad.audio_url, title: ad.title, cover_url: ad.cover_url, site_url: ad.site_url },
+    ad: { id: ad.id, audio_url: ad.audio_url, title: ad.title, cover_url: ad.cover_url, site_url: ad.site_url, cta_text: ad.cta_text || '', imp: ad.imp || '' },
     queued_ads: Array.isArray(options.queuedAds) ? options.queuedAds : []
   };
   bindMusicPlaybackPersistence(audio);
@@ -25021,7 +25062,7 @@ function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
     </div>
     <div class="gplayer-controls">
       <button id="music-ad-toggle" class="gplayer-btn gplayer-play" type="button" title="${options.autoplay === false ? 'Devam et' : 'Durdur'}"><i class="fas fa-${options.autoplay === false ? 'play' : 'pause'}"></i></button>
-      ${ad.site_url ? `<button id="music-ad-link" class="btn btn-outline btn-sm">Siteye Git</button>` : ''}
+      ${ad.site_url ? `<button id="music-ad-link" class="btn btn-outline btn-sm">${escHtml(ad.cta_text || 'Siteye Git')}</button>` : ''}
     </div>
     <div class="gplayer-progress-wrap music-ad-progress">
       <span class="gplayer-time" id="music-ad-cur">0:00</span>
@@ -25030,9 +25071,15 @@ function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
     </div>
   </div>`;
   player.style.display = 'block';
-  if (!options.restore) api('/music-ads/' + ad.id + '/start', { method:'POST' }).catch(() => {});
+  audio.addEventListener('playing', () => {
+    // Reklam gercekten calmaya baslayinca say; tarayici engellerse sayma.
+    if (audio.__reklamBasladi) return;
+    audio.__reklamBasladi = true;
+    if (currentUser) muzikSessizPost('/music-ads/' + ad.id + '/start', {}).catch(() => {});
+    reklamOlc(ad, 'start');
+  });
   document.getElementById('music-ad-link')?.addEventListener('click', () => {
-    api('/music-ads/' + ad.id + '/click', { method:'POST' }).catch(() => {});
+    reklamOlc(ad, 'click');
     window.open(normalizeExternalUrl(ad.site_url), '_blank', 'noopener,noreferrer');
   });
   document.getElementById('music-ad-toggle')?.addEventListener('click', e => {
@@ -25065,17 +25112,28 @@ function playMusicAd(ad, onComplete, startAt = 0, options = {}) {
       return;
     }
     audio.__reklamSonKonum = audio.currentTime;
+    for (const [esik, adim] of [[25, 'q25'], [50, 'q50'], [75, 'q75']]) {
+      if (percent >= esik && !audio['__' + adim]) { audio['__' + adim] = true; reklamOlc(ad, adim); }
+    }
   });
   audio.addEventListener('ended', async () => {
     window.__muzikReklamiAktif = false;
-    await api('/music-ads/' + ad.id + '/complete', { method:'POST' }).catch(() => {});
+    reklamOlc(ad, 'complete');
+    if (currentUser) {
+      const sonuc = await muzikSessizPost('/music-ads/' + ad.id + '/complete', {}).catch(() => null);
+      if (Number(sonuc?.free_minutes) > 0) toast(`${sonuc.free_minutes} dakika reklamsız dinleyeceksin.`);
+    }
     currentAudio = null;
     if (onComplete) onComplete(); else player.style.display = 'none';
   });
   audio.addEventListener('error', () => {
     // Reklam yuklenemezse kullanici sonsuza dek kilitli kalmasin.
+    if (audio.__reklamBozuk) return;
+    audio.__reklamBozuk = true;
     window.__muzikReklamiAktif = false;
-    toast('Reklam ses dosyası yüklenemedi. Reklam tamamlanana kadar müzik duraklatıldı.', 'error');
+    reklamOlc(ad, 'error');
+    const devam = () => { if (currentAudio === audio) currentAudio = null; if (onComplete) onComplete(); else player.style.display = 'none'; };
+    if (currentUser) muzikSessizPost('/music-ads/' + ad.id + '/broken', {}).catch(() => {}).then(devam); else devam();
   });
 
   // Uzun reklam basliklari telefonda tasiyordu; sigmiyorsa bant gibi kaysin.
@@ -25108,7 +25166,7 @@ function playQueuedMusicAds(ad, onComplete, remainingAds = [], firstOptions = {}
       }
       if (currentUser) {
         try {
-          const pending = await api('/music-ads/pending');
+          const pending = await api('/music-ads/pending?device=' + muzikCihazi());
           if (pending?.ad) {
             playNext(pending.ad);
             return;
@@ -25121,6 +25179,174 @@ function playQueuedMusicAds(ad, onComplete, remainingAds = [], firstOptions = {}
     }, Number(options.startAt) || 0, { ...options, queuedAds: guestQueue });
   };
   playNext(ad, remainingAds, firstOptions);
+}
+
+
+/* ======================================================================
+ * MUZIK MOTORU - ISTEMCI
+ * 1) Sinyal: bir sarki gercekten kac saniye dinlendi, bitti mi, gecildi mi
+ * 2) Akilli siradaki: karisik modda (playlist disinda) siradaki sarkiyi
+ *    listedeki rastgele bir sey degil, oneri motoru secer
+ * 3) Az tekrar: karistirirken yeni calanlari arkaya atan sirayi secer
+ * ====================================================================== */
+let muzikAyar = { akilliSiradaki: true, azTekrar: true, azTekrarAday: 8, sanatciAralik: 3, ruhHalleri: [] };
+let muzikAyarIstegi = null;
+function muzikAyarYukle() {
+  if (!muzikAyarIstegi) {
+    muzikAyarIstegi = api('/music/config').then(a => { muzikAyar = { ...muzikAyar, ...a }; return muzikAyar; })
+      .catch(() => { muzikAyarIstegi = null; return muzikAyar; });
+  }
+  return muzikAyarIstegi;
+}
+function muzikMisafirAnahtari() {
+  try {
+    let k = localStorage.getItem('cigcig_misafir');
+    if (!k) { k = 'm' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join(''); localStorage.setItem('cigcig_misafir', k); }
+    return k;
+  } catch { return ''; }
+}
+function muzikCihazi() {
+  try { return matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900 ? 'telefon' : 'bilgisayar'; } catch { return 'bilgisayar'; }
+}
+// api() her POST'ta sayfa onbellegini bosaltir; olcum istekleri bunu yapmasin.
+function muzikSessizPost(yol, govde, acil = false) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (currentToken) headers.Authorization = 'Bearer ' + currentToken;
+  return fetch('/api' + yol, { method: 'POST', headers, body: JSON.stringify(govde), keepalive: acil })
+    .then(async res => { const veri = await res.json().catch(() => ({})); if (!res.ok) { const e = new Error(veri.error || 'Hata'); e.status = res.status; throw e; } return veri; });
+}
+
+const MuzikSinyal = (() => {
+  const SON_ANAHTAR = 'cigcig_son_calinan';
+  let aktif = null, sebep = null, oturum = [], oturumZamani = 0;
+  function sonCalinanlar() { try { const l = JSON.parse(localStorage.getItem(SON_ANAHTAR) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } }
+  function sonaYaz(slug) {
+    if (!slug) return;
+    try { localStorage.setItem(SON_ANAHTAR, JSON.stringify([slug, ...sonCalinanlar().filter(x => x !== slug)].slice(0, 60))); } catch { /* yoksay */ }
+  }
+  function kaynakBul(song) {
+    if (song.oneri_havuz) return 'oneri';
+    if (currentQueueScope && currentQueueScope.tur === 'playlist') return 'playlist';
+    if (document.body.classList.contains('song-detail-route')) return 'sayfa';
+    if (document.getElementById('music-search')?.value.trim()) return 'arama';
+    return 'liste';
+  }
+  function bitir(neden, acil = false) {
+    if (!aktif) return;
+    const a = aktif; aktif = null;
+    const son = neden || (sebep && Date.now() - sebep.at < 8000 ? sebep.ad : 'degisti');
+    sebep = null;
+    const sure = Number(a.audio.duration) || Number(a.song.duration_seconds) || 0;
+    const tamam = sure > 0 ? a.dinlenen / sure : 0;
+    const gecti = a.dinlenen < 30 && tamam < 0.5 && (son === 'ileri' || son === 'degisti');
+    if (Date.now() - oturumZamani > 45 * 60000) oturum = [];
+    oturumZamani = Date.now();
+    oturum = [...oturum, { id: a.song.id, sonuc: gecti ? 'gecti' : 'iyi' }].slice(-12);
+    if (a.dinlenen < 1 && son !== 'ileri') return;
+    muzikSessizPost('/music/signal', {
+      song_id: a.song.id, listened: Math.round(a.dinlenen * 10) / 10, duration: Math.round(sure), end: son,
+      source: a.kaynak, pool: a.song.oneri_havuz || '', device: muzikCihazi(), guest: currentUser ? undefined : muzikMisafirAnahtari()
+    }, acil).catch(() => { /* olcum kaybi calmayi etkilemesin */ });
+  }
+  function basla(audio, song) {
+    if (aktif && aktif.audio === audio) return;
+    // Reklamdan donunce ayni sarki yeni bir ses nesnesiyle surer: ayni dinleme.
+    if (aktif && String(aktif.song.id) === String(song.id)) { aktif.audio = audio; aktif.konum = Number(audio.currentTime) || 0; aktif.an = Date.now(); return; }
+    bitir();
+    aktif = { audio, song, dinlenen: 0, konum: Number(audio.currentTime) || 0, an: Date.now(), kaynak: kaynakBul(song) };
+    sonaYaz(song.slug);
+  }
+  function bagla(audio, song) {
+    if (!audio || !song?.id || song.is_music_ad || audio.__sinyalSarki === String(song.id)) return;
+    audio.__sinyalSarki = String(song.id);
+    audio.addEventListener('play', () => { if (currentAudio === audio) basla(audio, song); });
+    audio.addEventListener('timeupdate', () => {
+      if (!aktif || aktif.audio !== audio) return;
+      const simdi = Date.now(), konum = Number(audio.currentTime) || 0;
+      const fark = konum - aktif.konum, gecen = (simdi - aktif.an) / 1000;
+      // Ileri sarma dinleme degildir: konum gecen sureden hizli ilerleyemez.
+      if (!audio.paused && fark > 0 && fark <= gecen * 1.5 + 1) aktif.dinlenen += Math.min(fark, gecen + 0.5);
+      aktif.konum = konum; aktif.an = simdi;
+    });
+    audio.addEventListener('ended', () => { if (aktif && aktif.audio === audio) bitir('bitti'); });
+    if (!audio.paused && currentAudio === audio) basla(audio, song);
+  }
+  window.addEventListener('pagehide', () => bitir('ayrildi', true));
+  return { bagla, bitir, sebep(ad) { sebep = { ad, at: Date.now() }; }, oturum: () => (Date.now() - oturumZamani > 45 * 60000 ? [] : oturum.slice()), sonCalinanlar, get aktifSarki() { return aktif?.song || null; } };
+})();
+
+let akilliKuyruk = { aktif: false, istek: null, sira: 0, asil: null };
+function akilliSiradakiUygunMu() {
+  return muzikAyar.akilliSiradaki && playerAutoShuffle && !currentQueueScope && !listeningRoom;
+}
+function akilliKuyrukSifirla() { akilliKuyruk = { aktif: false, istek: null, sira: akilliKuyruk.sira + 1, asil: null }; }
+async function muzikSonrakileriGetir(song) {
+  const veri = await muzikSessizPost('/music/next', {
+    song_id: song?.id || null, session: MuzikSinyal.oturum(), limit: 12,
+    // Bu oturumda calinanlar geri gelmesin (misafirin gecmisi sunucuda yok).
+    exclude: currentQueue.slice(-40).map(t => t?.id).filter(id => id && akilliKuyruk.aktif)
+  });
+  return filterSongsByMusicSourcePref(veri.songs).filter(t => t && t.audio_url);
+}
+// Calan sarki degistikce ardini yeniden kurar. Boylece bir sey gecildiginde
+// siradaki sarkilar hemen o tepkiye gore degisir.
+function akilliKuyrukYenile(song) {
+  if (!akilliSiradakiUygunMu() || !song) return;
+  const sira = ++akilliKuyruk.sira, slug = currentSlug;
+  akilliKuyruk.istek = muzikSonrakileriGetir(song).then(yeni => {
+    if (sira !== akilliKuyruk.sira || slug !== currentSlug || !akilliSiradakiUygunMu() || !yeni.length) return false;
+    const i = aktifKuyrukIndeksi();
+    const calan = currentQueue[i] || song;
+    if (!akilliKuyruk.aktif) akilliKuyruk.asil = { queue: currentQueue, index: i };
+    const gecmis = akilliKuyruk.aktif ? currentQueue.slice(0, i + 1).slice(-50) : [calan];
+    currentQueue = gecmis.concat(yeni);
+    currentQueueIndex = gecmis.length - 1;
+    playerShuffleOrder = []; playerShufflePos = -1;
+    akilliKuyruk.aktif = true;
+    return true;
+  }).catch(() => false);
+  return akilliKuyruk.istek;
+}
+// Sarkiya basar basmaz "ileri" denirse oneriler daha gelmemis olabilir.
+function akilliKuyrukBekle() {
+  if (akilliKuyruk.aktif || !akilliSiradakiUygunMu() || !akilliKuyruk.istek) return Promise.resolve();
+  return Promise.race([akilliKuyruk.istek, new Promise(coz => setTimeout(coz, 1200))]);
+}
+// "Sirali"ya donunce kullanicinin actigi listeye kaldigi yerden don.
+function akilliKuyrukBirak() {
+  const asil = akilliKuyruk.aktif ? akilliKuyruk.asil : null;
+  akilliKuyrukSifirla();
+  if (!asil?.queue?.length) return;
+  const i = asil.queue.findIndex(t => t?.slug && t.slug === currentSlug);
+  currentQueue = asil.queue; currentQueueIndex = i >= 0 ? i : Math.max(0, asil.index);
+}
+// Dusuk puan = daha ferah sira. Yeni calanlarin basta gelmesi ve ayni
+// sanatcinin art arda dizilmesi puani yukseltir.
+function karisikSiraPuani(sira, sonlar) {
+  let puan = 0;
+  const n = sira.length, sonGorulen = new Map(), aralik = Number(muzikAyar.sanatciAralik) || 0;
+  sira.forEach((kuyrukIndeksi, i) => {
+    const t = currentQueue[kuyrukIndeksi] || {};
+    const yer = t.slug ? sonlar.indexOf(t.slug) : -1;
+    if (yer >= 0) puan += (1 - yer / 60) * (1 - i / n);
+    const sanatci = String(t.artist_name || '').toLocaleLowerCase('tr-TR');
+    if (sanatci && sonGorulen.has(sanatci)) { const uzak = i - sonGorulen.get(sanatci); if (uzak <= aralik) puan += 0.6 / uzak; }
+    if (sanatci) sonGorulen.set(sanatci, i);
+  });
+  return puan;
+}
+
+// Bekleyen reklam sarkilar ARASINDA calar. Reklam varsa onu calip sonra
+// verilen isi yapar ve true doner.
+let bekleyenMuzikReklami = null;
+function bekleyenReklamiOynat(devam) {
+  if (!bekleyenMuzikReklami || listeningRoom || currentUser?.is_vip || currentUser?.is_plus) { bekleyenMuzikReklami = null; return false; }
+  const b = bekleyenMuzikReklami; bekleyenMuzikReklami = null;
+  playQueuedMusicAds(b.ad, devam, b.kalan || []);
+  return true;
+}
+function reklamOlc(ad, adim) {
+  if (ad?.imp) muzikSessizPost('/music-ads/progress', { token: ad.imp, step: adim }, adim === 'click').catch(() => {});
 }
 
 // --- Calma modu altyapisi --------------------------------------------------
@@ -25165,7 +25391,16 @@ function karisikSirayiKur(baslangicIndeksi) {
   if (!uygun.length) { playerShuffleOrder = []; playerShufflePos = -1; return; }
   const bastaMi = uygun.indexOf(baslangicIndeksi) >= 0;
   const kalan = uygun.filter(i => i !== baslangicIndeksi);
-  playerShuffleOrder = (bastaMi ? [baslangicIndeksi] : []).concat(shuffleArray(kalan));
+  // Birkac rastgele sira uret, en az tekrar edeni sec.
+  const deneme = muzikAyar.azTekrar && kalan.length > 3 ? Math.max(1, Number(muzikAyar.azTekrarAday) || 1) : 1;
+  const sonlar = deneme > 1 ? MuzikSinyal.sonCalinanlar() : [];
+  let enIyi = null, enPuan = Infinity;
+  for (let d = 0; d < deneme; d++) {
+    const aday = (bastaMi ? [baslangicIndeksi] : []).concat(shuffleArray([...kalan]));
+    const puan = deneme > 1 ? karisikSiraPuani(aday, sonlar) : 0;
+    if (puan < enPuan) { enPuan = puan; enIyi = aday; }
+  }
+  playerShuffleOrder = enIyi;
   playerShufflePos = Math.max(0, playerShuffleOrder.indexOf(baslangicIndeksi));
 }
 
@@ -25183,7 +25418,8 @@ function sonrakiCalmaIndeksi(yon) {
   const uygun = calinabilirKuyrukIndeksleri();
   if (uygun.length < 2) return null;
 
-  if (playerAutoShuffle) {
+  // Akilli kuyrukta sira zaten motorun kurdugu sira; tekrar karistirma.
+  if (playerAutoShuffle && !(akilliKuyruk.aktif && !currentQueueScope)) {
     if (!karisikSiraGecerliMi() || playerShuffleOrder[playerShufflePos] !== aktif) karisikSirayiKur(aktif);
     if (playerShuffleOrder.length < 2) return null;
     let yeniPos = playerShufflePos + yon;
@@ -25233,7 +25469,12 @@ async function playRandomNextTrack() {
   // Serbest dinlemede algoritmaya gore devam: once benzer muzik onerisi,
   // o yoksa tum kutuphane.
   let adaylar = [];
-  if (currentSlug && playerAutoShuffle) {
+  let motordan = false;
+  if (muzikAyar.akilliSiradaki) {
+    adaylar = await muzikSonrakileriGetir(currentQueue[currentQueueIndex] || MuzikSinyal.aktifSarki).catch(() => []);
+    motordan = adaylar.length > 0;
+  }
+  if (!motordan && currentSlug && playerAutoShuffle) {
     adaylar = await api(`/songs/${encodeURIComponent(currentSlug)}/similar?limit=25`).catch(() => []);
   }
   if (!Array.isArray(adaylar)) adaylar = [];
@@ -25243,7 +25484,8 @@ async function playRandomNextTrack() {
     adaylar = (Array.isArray(kutuphane) ? kutuphane : []).filter(track => track && track.audio_url && track.slug !== currentSlug);
   }
   if (!adaylar.length) return false;
-  const secim = playerAutoShuffle ? Math.floor(Math.random() * adaylar.length) : 0;
+  // Motorun listesi en uygundan baslar; rastgele secip sirayi bozma.
+  const secim = playerAutoShuffle && !motordan ? Math.floor(Math.random() * adaylar.length) : 0;
   const next = adaylar[secim];
   currentQueue = adaylar;
   currentQueueIndex = secim;
@@ -26675,6 +26917,9 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     return;
   }
   if (!options.restore) localStorage.removeItem(MUSIC_RESUME_DISMISSED_KEY);
+  // Sirasi gelmis reklam, yeni sarki baslamadan calar.
+  if (bekleyenMuzikReklami && !options.restore && !options.skipPendingAd && !song?.is_music_ad
+    && bekleyenReklamiOynat(() => openMiniPlayer(audioUrl, slug, song, queue, queueIndex, { ...options, skipPendingAd: true }))) return;
   // Zorunlu reklam önce kontrol edilir; yenileme veya şarkı değiştirme reklamı atlatmaz.
   const __isYouTubeSong = !!(song?.youtube_id || song?.source === 'youtube' || parseYouTubeIdFromUrl(audioUrl));
   if (!options.skipPendingAd && currentUser && !listeningRoomAdsDisabled() && !musicAdBypass && !song?.is_music_ad && !__isYouTubeSong) {
@@ -26689,7 +26934,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     };
     startSong();
     const startedAudio = currentAudio;
-    api('/music-ads/pending').then(result => {
+    api('/music-ads/pending?device=' + muzikCihazi()).then(result => {
       if (!result?.ad) return;
       // Kullanici bu arada baska bir seye gectiyse reklamla bolme.
       if (currentAudio !== startedAudio) return;
@@ -26716,6 +26961,8 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     } catch (e) { setQueueScope(null, null); }
     // Kuyruk gercekten degistiyse karisik sirayi sifirla.
     if (oncekiKuyruk !== queue && oncekiKuyruk.length !== queue.length) { playerShuffleOrder = []; playerShufflePos = -1; }
+    // Kullanici baska bir listeden sarki secti: akilli kuyruk yeniden kurulacak.
+    if (oncekiKuyruk !== queue) akilliKuyrukSifirla();
   } else if (!queue && currentQueue.length === 0) {
     // Single song – create a one-item queue
     currentQueue = [song || { slug, audio_url: audioUrl }];
@@ -26908,6 +27155,8 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       return;
     }
     const continueQueue = async () => {
+      if (bekleyenReklamiOynat(() => continueQueue())) return;
+      await akilliKuyrukBekle();
       // Tek yol: mod ne olursa olsun once kuyrugun icinde ilerlemeyi dene.
       const next = sonrakiCalmaIndeksi(1);
       if (next !== null) { playQueueTrack(next); return; }
@@ -26997,6 +27246,8 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     }).then(refreshListeningRoom).catch(error => toast(error.message, 'error'));
   });
   document.getElementById('gp-close')?.addEventListener('click', () => {
+    MuzikSinyal.bitir('kapandi');
+    akilliKuyrukSifirla();
     stopMusicAdTracking(audio);
     audio.musicResume = null;
     audio.pause();
@@ -27027,10 +27278,15 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
       return;
     }
     if (CigCigCalma.uzaktanMi()) { CigCigCalma.komut('next'); return; }
-    const next = sonrakiCalmaIndeksi(1);
-    if (next !== null) { playQueueTrack(next); return; }
-    // Kuyruk bittiyse kapsam kurallarina gore devam et.
-    playRandomNextTrack().then(oldu => { if (!oldu) toast('Çalınacak başka şarkı yok.'); }).catch(() => {});
+    MuzikSinyal.sebep('ileri');
+    const ilerle = () => {
+      const next = sonrakiCalmaIndeksi(1);
+      if (next !== null) { playQueueTrack(next); return; }
+      // Kuyruk bittiyse kapsam kurallarina gore devam et.
+      playRandomNextTrack().then(oldu => { if (!oldu) toast('Çalınacak başka şarkı yok.'); }).catch(() => {});
+    };
+    if (akilliKuyruk.aktif || !akilliSiradakiUygunMu()) ilerle();
+    else akilliKuyrukBekle().then(() => { if (currentAudio === audio) ilerle(); });
   });
 
   // Otomatik karışık çalma tercihi yenilemeler arasında saklanır.
@@ -27042,7 +27298,9 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     // Mod degisti: siradaki sarki yeni moda gore secilsin.
     playerShuffleOrder = [];
     playerShufflePos = -1;
-    if (playerAutoShuffle) karisikSirayiKur(aktifKuyrukIndeksi());
+    if (!playerAutoShuffle) akilliKuyrukBirak();
+    else if (akilliSiradakiUygunMu()) akilliKuyrukYenile(song);
+    else karisikSirayiKur(aktifKuyrukIndeksi());
 
     const button = event.currentTarget;
     button.classList.toggle('active', playerAutoShuffle);
@@ -27055,7 +27313,7 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
     if (etiket) etiket.textContent = playerAutoShuffle ? 'Karışık' : 'Sıralı';
 
     const playlistte = !!currentQueueScope && currentQueueScope.tur === 'playlist';
-    if (playerAutoShuffle) toast(playlistte ? 'Karışık çalıyor (playlistin içinde)' : 'Karışık çalıyor');
+    if (playerAutoShuffle) toast(playlistte ? 'Karışık çalıyor (playlistin içinde)' : (akilliSiradakiUygunMu() ? 'Çalan şarkıya uygun devam edecek' : 'Karışık çalıyor'));
     else toast(playlistte ? 'Playlist sırasıyla çalıyor' : 'Liste sırasıyla çalıyor');
   });
 
@@ -27102,7 +27360,9 @@ function openMiniPlayer(audioUrl, slug, song, queue, queueIndex, options = {}) {
   if (detailPlay) detailPlay.innerHTML = '<i class="fas fa-pause"></i> Durdur';
 
   bindMusicAdTracking(audio, song);
+  MuzikSinyal.bagla(audio, song);
   if (options.autoplay !== false) audio.play().catch(() => {});
+  if (!listeningRoom) muzikAyarYukle().then(() => { if (currentAudio === audio) akilliKuyrukYenile(song); });
 }
 
 // Kuyrukta önceki/sonraki indeksi hesapla
@@ -27298,6 +27558,7 @@ async function renderMusicDetail(app, slug) {
   };
   bindMusicPlaybackPersistence(audio);
   bindMusicAdTracking(audio, song);
+  MuzikSinyal.bagla(audio, song);
   if (playBtn && !audio.paused) playBtn.innerHTML = '<i class="fas fa-pause"></i>';
   // Plak dönüşü: çalarken döner, durunca durur
   const songPage = document.querySelector('.song-detail-page');
@@ -27416,7 +27677,7 @@ async function renderMusicDetail(app, slug) {
       if (started?.catch) started.catch(() => toast('Oynatmak için tekrar dokun.', 'error'));
       playBtn.innerHTML = '<i class="fas fa-pause"></i>';
       if (currentUser && !listeningRoomAdsDisabled()) {
-        const pending = await api('/music-ads/pending').catch(() => null);
+        const pending = await api('/music-ads/pending?device=' + muzikCihazi()).catch(() => null);
         if (pending?.ad && currentAudio === audio) {
           const resumeAt = Number(audio.currentTime) || 0;
           stopMusicAdTracking(audio);
@@ -32318,6 +32579,11 @@ init();
         <div class="gpn-title" id="gpn-title"></div>
         <div class="gpn-artist" id="gpn-artist"></div>
       </section>
+      <section class="gpn-tepki" id="gpn-tepki" hidden>
+        <button type="button" class="gpn-tepki-btn" data-tepki="like" aria-pressed="false"><i class="far fa-heart"></i><span>Beğen</span></button>
+        <button type="button" class="gpn-tepki-btn" data-tepki="hide" aria-pressed="false"><i class="fas fa-ban"></i><span>Önerme</span></button>
+        <p class="gpn-neden" id="gpn-neden" hidden></p>
+      </section>
       <section class="gpn-progress">
         <input type="range" id="gpn-seek" min="0" max="100" step="0.1" value="0" aria-label="Şarkı konumu" />
         <div class="gpn-times"><span id="gpn-cur">0:00</span><span id="gpn-dur">0:00</span></div>
@@ -32361,6 +32627,17 @@ init();
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openSongPage(); }
       });
     }
+    $n('gpn-tepki').addEventListener('click', async event => {
+      const b = event.target.closest('[data-tepki]');
+      const id = window.currentAudio?.musicResume?.song?.id;
+      if (!b || !id) return;
+      const tur = b.dataset.tepki, ac = b.getAttribute('aria-pressed') !== 'true';
+      try {
+        const sonuc = await muzikSessizPost('/music/feedback', { song_id: id, kind: tur, on: ac });
+        tepkiGoster(sonuc);
+        if (ac) toast(tur === 'like' ? 'Beğenildi, buna benzer şarkılar artacak.' : '30 gün boyunca sana önerilmeyecek.');
+      } catch (error) { toast(error.message || 'Kaydedilemedi.', 'error'); }
+    });
     const seek = $n('gpn-seek');
     seek.addEventListener('input', () => {
       const audio = window.currentAudio;
@@ -32375,7 +32652,29 @@ init();
     return root;
   }
 
+  let tepkiSarki = null;
+  function tepkiGoster(durum) {
+    root.querySelectorAll('[data-tepki]').forEach(b => {
+      const acik = !!durum[b.dataset.tepki];
+      b.setAttribute('aria-pressed', acik ? 'true' : 'false');
+      if (b.dataset.tepki === 'like') { b.querySelector('i').className = `${acik ? 'fas' : 'far'} fa-heart`; b.querySelector('span').textContent = acik ? 'Beğenildi' : 'Beğen'; }
+      else b.querySelector('span').textContent = acik ? 'Önerilmiyor' : 'Önerme';
+    });
+  }
+  function tepkiEsitle() {
+    const sarki = window.currentAudio?.musicResume?.type === 'song' ? window.currentAudio.musicResume.song : null;
+    const id = sarki?.id || null;
+    if (id === tepkiSarki) return;
+    tepkiSarki = id;
+    $n('gpn-tepki').hidden = !id || !currentUser;
+    const neden = currentQueue.find(t => t && String(t.id) === String(id))?.oneri_neden || '';
+    $n('gpn-neden').textContent = neden; $n('gpn-neden').hidden = !neden;
+    tepkiGoster({});
+    if (id && currentUser) api('/music/feedback/' + id).then(d => { if (tepkiSarki === id) tepkiGoster(d); }).catch(() => {});
+  }
+
   function syncMeta() {
+    tepkiEsitle();
     const title = document.querySelector('#global-music-player .gplayer-title')?.textContent || '';
     const artist = document.querySelector('#global-music-player .gplayer-artist')?.textContent || '';
     const cover = document.querySelector('#global-music-player .gplayer-cover');

@@ -5975,3 +5975,18 @@ html, body { overflow-x: clip; max-width: 100%; }
 .cg-gif-icon--add i {
   color: inherit !important;
 }
+
+/* === Muzik motoru: ruh hali serigi ve tam ekran tepki dugmeleri === */
+.music-ruh { display: flex; gap: 8px; margin: 12px 0 10px; padding-bottom: 4px; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+.music-ruh[hidden], .gpn-tepki[hidden], .gpn-neden[hidden] { display: none !important; }
+.music-ruh::-webkit-scrollbar { display: none; }
+.music-ruh-btn { flex: 0 0 auto; min-height: 36px; padding: 0 15px; border-radius: 999px; border: 1px solid var(--border, rgba(255,255,255,.12)); background: transparent; color: var(--text-muted, #a5a5b0); font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1; cursor: pointer; transition: color .15s ease, background .15s ease; }
+.music-ruh-btn:hover { color: var(--text, #fff); }
+.music-ruh-btn.is-active { background: var(--accent-red); border-color: transparent; color: var(--accent-contrast, #111318); }
+.music-ruh-btn:focus-visible, .gpn-tepki-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.gpn-tepki { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 8px; width: 100%; max-width: 460px; margin: 10px auto 2px; }
+#gp-now .gpn-tepki-btn { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.07); color: rgba(255,255,255,.86); font-family: inherit; font-size: 12.5px; font-weight: 600; line-height: 1; cursor: pointer; }
+#gp-now .gpn-tepki-btn:hover { background: rgba(255,255,255,.14); }
+#gp-now .gpn-tepki-btn[aria-pressed="true"] { background: #fff; border-color: #fff; color: #111318; }
+.gpn-neden { flex: 1 0 100%; margin: 2px 0 0; font-size: 12px; line-height: 1.4; color: rgba(255,255,255,.62); }
+@media (max-height: 700px) { .gpn-neden { display: none; } .gpn-tepki { margin: 6px auto 0; } }

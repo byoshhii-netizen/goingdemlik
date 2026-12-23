@@ -22,6 +22,9 @@ const { query: databaseQuery, pool, initDb } = require('./database');
 const { hashPassword, verifyPassword, needsRehash } = require('./password');
 const { createFirewall } = require('./firewall');
 const { registerAdminControl } = require('./admin-control');
+const { bilgiBul: muzikBilgiBul } = require('./music-knowledge');
+const { registerMusicService } = require('./music-service');
+const { registerMusicAds } = require('./music-ads');
 
 const webPushPublicKey = String(process.env.WEB_PUSH_PUBLIC_KEY || '').trim();
 const webPushPrivateKey = String(process.env.WEB_PUSH_PRIVATE_KEY || '').trim();
@@ -337,7 +340,7 @@ function closeFriendsVisibilitySql(contentAlias, viewerIdParam) {
 app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 const appAssetHash = crypto.createHash('sha256');
-for (const file of ['server.js', 'public/index.html', 'public/admin.html', 'public/app.js', 'public/admin.js', 'public/admin-pro.css', 'public/style.css', 'public/cigcig-pro.css', 'public/voice-notes.js', 'public/calls.js', 'public/stories.js', 'public/dialogs.js', 'public/dialogs.css', 'public/theme.js', 'public/homepage-sections.js']) {
+for (const file of ['server.js', 'public/index.html', 'public/admin.html', 'public/app.js', 'public/admin.js', 'public/admin-pro.css', 'public/style.css', 'public/cigcig-pro.css', 'public/voice-notes.js', 'public/calls.js', 'public/stories.js', 'public/dialogs.js', 'public/dialogs.css', 'public/theme.js', 'public/homepage-sections.js', 'public/cigcig-upgrade.css', 'public/admin-muzik.js', 'public/admin-muzik.css', 'music-engine.js', 'music-service.js', 'music-ads.js']) {
   appAssetHash.update(fs.readFileSync(path.join(__dirname, file)));
 }
 const APP_ASSET_VERSION = appAssetHash.digest('hex').slice(0, 16);
@@ -2224,7 +2227,7 @@ function renderAdminPanelHtml() {
     const template = fs.readFileSync(path.join(__dirname, 'public', 'admin.html'), 'utf8');
     adminPanelHtmlCache = template
       .replace(/__ADMIN_BASE__/g, adminPanelPath)
-      .replace(/((?:src|href)=["']\/(?:admin|admin-pro|dialogs)\.(?:js|css))\?v=[^"']*/g, `$1?v=${APP_ASSET_VERSION}`);
+      .replace(/((?:src|href)=["']\/(?:admin|admin-pro|admin-muzik|dialogs)\.(?:js|css))\?v=[^"']*/g, `$1?v=${APP_ASSET_VERSION}`);
   }
   return adminPanelHtmlCache;
 }
@@ -14073,77 +14076,12 @@ app.delete('/api/playback/device', authMiddleware, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.get('/api/songs/for-me', authMiddleware, async (req, res) => {
-  try {
-    const istenen = Number.parseInt(req.query.limit, 10);
-    const limit = Number.isInteger(istenen) ? Math.min(Math.max(istenen, 1), 100) : 100;
-    const a = await muzikAgirliklariOku();
-    // Algoritma kapaliysa nesnel populerlige don.
-    const gecmisAgirlik = a.enabled ? 30 : 0;
-    const popAgirlik = a.enabled ? 8 : 100;
-
-    const { rows } = await query(
-      `SELECT * FROM (
-       WITH gecmis AS (
-         SELECT p.song_id, COUNT(*)::real AS calma,
-                SUM(EXP(-EXTRACT(EPOCH FROM (NOW()-p.played_at))/5184000.0))::real AS taze
-         FROM user_song_plays p
-         WHERE p.user_id=$1 AND p.played_at >= NOW() - INTERVAL '365 days'
-         GROUP BY p.song_id
-       ),
-       -- 'nötr'/'diğer' bir zevk degil, "bilinmiyor" demek: zevk profiline girmez.
-       ruh AS (SELECT t.mood AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id
-               WHERE t.mood IS NOT NULL AND t.mood <> 'nötr' GROUP BY t.mood),
-       tur AS (SELECT t.genre AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id
-               WHERE t.genre IS NOT NULL AND t.genre <> 'diğer' GROUP BY t.genre),
-       snt AS (SELECT lower(s.artist_name) AS ad, SUM(g.taze) AS puan FROM gecmis g JOIN songs s ON s.id=g.song_id GROUP BY lower(s.artist_name)),
-       duygu AS (
-         SELECT SUM(t.energy*g.taze)/NULLIF(SUM(g.taze),0) AS enerji,
-                SUM(t.valence*g.taze)/NULLIF(SUM(g.taze),0) AS keyif
-         FROM gecmis g JOIN song_traits t ON t.song_id=g.song_id
-       ),
-       ust AS (
-         SELECT GREATEST(COALESCE((SELECT MAX(puan) FROM ruh),0),0.0001) AS ruh_ust,
-                GREATEST(COALESCE((SELECT MAX(puan) FROM tur),0),0.0001) AS tur_ust,
-                GREATEST(COALESCE((SELECT MAX(puan) FROM snt),0),0.0001) AS snt_ust,
-                GREATEST(COALESCE((SELECT MAX(taze) FROM gecmis),0),0.0001) AS gec_ust,
-                GREATEST(COALESCE((SELECT MAX(play_count) FROM songs WHERE status='active'),0),1)::real AS pop_ust
-       )
-       SELECT s.id, s.title, s.artist_name, s.distributor, s.genre, s.cover_url, s.audio_url,
-              s.source, s.youtube_id, s.remastered_audio_url, s.play_count, s.slug,
-              s.song_type, s.published_at, s.share_reason,
-              u.username AS uploader, u.avatar AS uploader_avatar,
-              COALESCE(g.calma,0)::int AS my_plays,
-              (   $2 * (CASE WHEN t.mood IS NOT NULL AND t.mood <> 'nötr' THEN COALESCE(r.puan,0)/ust.ruh_ust ELSE 0 END)
-                + $3 * (CASE WHEN t.genre IS NOT NULL AND t.genre <> 'diğer' THEN COALESCE(tr.puan,0)/ust.tur_ust ELSE 0 END)
-                + $4 * (1 - LEAST(1,(ABS(COALESCE(t.energy,0.5)-COALESCE(d.enerji,0.5))+ABS(COALESCE(t.valence,0.5)-COALESCE(d.keyif,0.5)))/2))
-                + $5 * COALESCE(sn.puan,0)/ust.snt_ust
-                + $6 * COALESCE(g.taze,0)/ust.gec_ust
-                + $7 * (s.play_count::real/ust.pop_ust)
-              )::real AS for_me_score
-       FROM songs s
-       JOIN users u ON s.uploader_id=u.id AND COALESCE(u.is_deleted,0)=0
-       LEFT JOIN song_traits t ON t.song_id=s.id
-       LEFT JOIN gecmis g ON g.song_id=s.id
-       LEFT JOIN ruh r ON r.ad=t.mood
-       LEFT JOIN tur tr ON tr.ad=t.genre
-       LEFT JOIN snt sn ON sn.ad=lower(s.artist_name)
-       CROSS JOIN duygu d CROSS JOIN ust
-       WHERE s.status='active'
-         AND (s.song_type <> 'other' OR COALESCE((SELECT value FROM settings WHERE key='other_songs_enabled'), '1') <> '0')
-         AND NOT EXISTS (SELECT 1 FROM user_content_archive ar WHERE ar.content_type='song' AND ar.content_id=s.id::text)
-       ORDER BY for_me_score DESC
-       LIMIT 300
-     ) secilen
-     -- "Bana gore" bir siralama degil, bir SECKI. Puan hangi sarkilarin
-     -- listeye girecegini belirler; sira ise her acilista degisir. Boylece
-     -- en cok dinlediklerin hep tepede cakili kalmaz.
-     ORDER BY power(random(), 1.0 / GREATEST(secilen.for_me_score, 0.01)) DESC
-     LIMIT $8`,
-      [req.user.id, a.mood, a.tur, a.duygu, a.sanatci, gecmisAgirlik, popAgirlik, limit]
-    );
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+// '/api/songs/for-me' artik music-service.js icinde (oneri motoru).
+registerMusicService(app, {
+  query, authMiddleware, optionalAuth, adminMiddleware, hasAdminPermission,
+  logAction: (...args) => logAction(...args),
+  siniflandir: (...args) => muzikOzellikYaz(...args),
+  eserleriEsitle: () => muzikEserEtiketleriniEsitle()
 });
 
 app.get('/api/songs/:slug/auto-lyrics', optionalAuth, async (req, res) => {
@@ -14254,7 +14192,7 @@ const MUZIK_TUR_MOOD_EGILIMI = {
 // Siniflandirici her degistiginde bu sayi artar; eski surumle yazilmis
 // song_traits satirlari kendiliginden yeniden hesaplanir. Boylece elle
 // "yeniden tarama" calistirmaya gerek kalmaz.
-const MUZIK_SINIFLAYICI_SURUMU = 2;
+const MUZIK_SINIFLAYICI_SURUMU = 3;
 const MUZIK_AGIRLIK_VARSAYILAN = { mood: 35, tur: 25, duygu: 15, sanatci: 10, ortak: 15 };
 
 // Turkce ve Ingilizce kucultme ayri yapilir: toLocaleLowerCase('tr-TR')
@@ -14362,10 +14300,14 @@ async function muzikOzellikYaz(song, { zorla = false } = {}) {
   if (!song?.id) return null;
   if (!zorla) {
     const { rows } = await query("SELECT source FROM song_traits WHERE song_id=$1", [song.id]);
-    if (rows.length && rows[0].source === 'manual') return null;
+    if (rows.length && ['manual', 'ai'].includes(rows[0].source)) return null;
   }
-  const tur = muzikTurBelirle(song.genre, song.title, song.artist_name);
-  const ruh = muzikRuhHaliBelirle(song.title, song.lyrics, song.genre, tur);
+  // Once eseri/sanatciyi taniyor muyuz? Tanimiyorsak kelimelerden tahmin.
+  const bilgi = muzikBilgiBul(song.title, song.artist_name);
+  const tur = bilgi ? bilgi.tur : muzikTurBelirle(song.genre, song.title, song.artist_name);
+  const ruh = bilgi
+    ? { mood: bilgi.mood, enerji: bilgi.enerji, valans: bilgi.valans, guven: bilgi.guven }
+    : muzikRuhHaliBelirle(song.title, song.lyrics, song.genre, tur);
   await query(
     `INSERT INTO song_traits (song_id, mood, genre, energy, valence, confidence, source, classifier_version, updated_at)
      VALUES ($1,$2,$3,$4,$5,$6,'auto',$7,NOW())
@@ -14373,7 +14315,7 @@ async function muzikOzellikYaz(song, { zorla = false } = {}) {
        SET mood=EXCLUDED.mood, genre=EXCLUDED.genre, energy=EXCLUDED.energy,
            valence=EXCLUDED.valence, confidence=EXCLUDED.confidence,
            source='auto', classifier_version=EXCLUDED.classifier_version, updated_at=NOW()
-     WHERE song_traits.source <> 'manual'`,
+     WHERE song_traits.source NOT IN ('manual','ai')`,
     [song.id, ruh.mood, tur, ruh.enerji, ruh.valans, ruh.guven, MUZIK_SINIFLAYICI_SURUMU]
   );
   return { mood: ruh.mood, genre: tur, energy: ruh.enerji, valence: ruh.valans, confidence: ruh.guven };
@@ -14458,12 +14400,16 @@ async function muzikEserEtiketleriniEsitle() {
     if (!enTur && !enRuh) continue;
     const ornek = kume.find(x => x.genre === enTur) || kume.find(x => x.mood === enRuh) || kume[0];
     for (const x of kume) {
-      if (x.source === 'manual') continue;
       await query(
-        `UPDATE song_traits SET genre = COALESCE($2, genre), mood = COALESCE($3, mood),
-                energy = COALESCE($4, energy), valence = COALESCE($5, valence),
+        // Guvenilir etiketler (elle, yapay zeka, bilgi tabani) ezilmez: bir
+        // turkunun rock yorumu rock kalir. Eser anahtari hepsine yazilir.
+        `UPDATE song_traits SET
+                genre = CASE WHEN confidence >= 0.85 THEN genre ELSE COALESCE($2, genre) END,
+                mood = CASE WHEN confidence >= 0.85 THEN mood ELSE COALESCE($3, mood) END,
+                energy = CASE WHEN confidence >= 0.85 THEN energy ELSE COALESCE($4, energy) END,
+                valence = CASE WHEN confidence >= 0.85 THEN valence ELSE COALESCE($5, valence) END,
                 work_key = $6, updated_at = NOW()
-         WHERE song_id = $1 AND source <> 'manual'`,
+         WHERE song_id = $1`,
         [x.id, enTur, enRuh, ornek.energy, ornek.valence, anahtar]);
       yazilan++;
     }
@@ -14487,7 +14433,7 @@ async function muzikEskimisOzellikleriTazele({ batch = 200, maxBatches = 60 } = 
          LEFT JOIN song_traits t ON t.song_id = s.id
          WHERE s.status='active'
            AND (t.song_id IS NULL
-                OR (COALESCE(t.classifier_version,0) < $1 AND COALESCE(t.source,'auto') <> 'manual'))
+                OR (COALESCE(t.classifier_version,0) < $1 AND COALESCE(t.source,'auto') NOT IN ('manual','ai')))
          LIMIT $2`,
         [MUZIK_SINIFLAYICI_SURUMU, batch]
       );
@@ -20575,205 +20521,11 @@ app.get('/api/shop/my-orders', authMiddleware, async (req, res) => {
 
 // ===== SPA FALLBACK — Tüm API dışı route'lar index.html'e yönlendirilir =====
 // ===== MÜZİK SES REKLAMLARI =====
-function newMusicAdPortalCode() { return String(Math.floor(100000 + Math.random() * 900000)); }
 function isAdFreeUser(user) { return !!(user && (user.is_vip || user.is_plus)); }
-const MUSIC_AD_SETTINGS_DEFAULTS = { mode: 'interval', interval: 2, random_frequency: 'medium', ad_count: 1 };
-async function getMusicAdSettings() {
-  const { rows } = await query("SELECT key,value FROM settings WHERE key = ANY($1::text[])", [
-    ['music_ad_mode', 'music_ad_interval', 'music_ad_random_frequency', 'music_ad_count']
-  ]);
-  const values = Object.fromEntries(rows.map(row => [row.key, row.value]));
-  return {
-    mode: values.music_ad_mode === 'random' ? 'random' : MUSIC_AD_SETTINGS_DEFAULTS.mode,
-    interval: Math.min(20, Math.max(1, parseInt(values.music_ad_interval, 10) || MUSIC_AD_SETTINGS_DEFAULTS.interval)),
-    random_frequency: ['rare', 'medium', 'frequent'].includes(values.music_ad_random_frequency)
-      ? values.music_ad_random_frequency
-      : MUSIC_AD_SETTINGS_DEFAULTS.random_frequency,
-    ad_count: Math.min(10, Math.max(1, parseInt(values.music_ad_count, 10) || MUSIC_AD_SETTINGS_DEFAULTS.ad_count))
-  };
-}
-function shouldShowRandomMusicAd(frequency) {
-  const odds = { rare: 0.15, medium: 0.3, frequent: 0.5 };
-  return Math.random() < (odds[frequency] || odds.medium);
-}
-app.get('/api/music-ads/guest', async (req, res) => {
-  try {
-    const settings = await getMusicAdSettings();
-    const { rows: ads } = await query(`SELECT * FROM music_ads WHERE active=1
-      ORDER BY boost_points DESC, priority DESC, created_at ASC LIMIT $1`, [settings.ad_count]);
-    res.json({ ad: ads[0] || null, ads, settings });
-  }
-  catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get('/api/music-ads/settings', async (req, res) => {
-  try { res.json(await getMusicAdSettings()); }
-  catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get('/api/music-ads/pending', authMiddleware, async (req, res) => {
-  try {
-    if (isAdFreeUser(req.user)) return res.json({ ad: null });
-    const { rows } = await query(`SELECT a.*, (SELECT COUNT(*) FROM music_ads WHERE active=1) AS ad_total FROM music_ad_states s JOIN music_ads a ON a.id=s.pending_ad_id
-      WHERE s.user_id=$1 AND a.active=1`, [req.user.id]);
-    res.json({ ad: rows[0] || null });
-  } catch (e) { res.status(500).json({ error:e.message }); }
-});
-
-app.post('/api/music-listens/start', authMiddleware, async (req, res) => {
-  try {
-    const songId = Number(req.body?.song_id);
-    if (!Number.isSafeInteger(songId) || songId < 1) return res.status(400).json({ error: 'Geçerli bir şarkı gerekli.' });
-    const song = (await query("SELECT id FROM songs WHERE id=$1 AND status='active'", [songId])).rows[0];
-    if (!song) return res.status(404).json({ error: 'Müzik bulunamadı.' });
-    if (isAdFreeUser(req.user)) return res.json({ session_id: null, ad: null });
-    const priorListen = (await query('SELECT 1 FROM music_ad_listens WHERE user_id=$1 AND song_id=$2 AND listening_date=CURRENT_DATE', [req.user.id, songId])).rows[0];
-    if (priorListen) return res.json({ session_id: null, ad: null });
-    const previousSession = (await query(`SELECT id FROM music_listen_sessions
-      WHERE user_id=$1 AND song_id=$2 AND listening_date=CURRENT_DATE AND counted_at IS NULL
-      ORDER BY created_at DESC LIMIT 1`, [req.user.id, songId])).rows[0];
-    const sessionId = previousSession?.id || randomUUID();
-    if (!previousSession) {
-      const position = Number(req.body?.position);
-      await query(`INSERT INTO music_listen_sessions (id,user_id,song_id,last_position_seconds)
-        VALUES ($1,$2,$3,$4)`, [sessionId, req.user.id, songId, Number.isFinite(position) ? Math.max(0, Math.min(position, 86400)) : 0]);
-    }
-    res.json({ session_id: sessionId, ad: null });
-  } catch (e) { res.status(500).json({ error:e.message }); }
-});
-
-app.post('/api/music-listens/:sessionId/heartbeat', authMiddleware, async (req, res) => {
-  let client;
-  try {
-    client = await pool.connect();
-    if (isAdFreeUser(req.user)) return res.json({ ad: null });
-    const position = Number(req.body?.position);
-    if (!Number.isFinite(position) || position < 0 || position > 86400) {
-      return res.status(400).json({ error: 'Geçersiz oynatma konumu.' });
-    }
-    await client.query('BEGIN');
-    const sessionResult = await client.query(`SELECT * FROM music_listen_sessions
-      WHERE id=$1 AND user_id=$2 AND listening_date=CURRENT_DATE FOR UPDATE`, [req.params.sessionId, req.user.id]);
-    const session = sessionResult.rows[0];
-    if (!session) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Dinleme oturumu bulunamadı.' });
-    }
-    if (session.counted_at) {
-      await client.query('COMMIT');
-      return res.json({ ad: null });
-    }
-    const elapsedResult = await client.query(`SELECT LEAST(30, GREATEST(0, EXTRACT(EPOCH FROM (NOW() - $1::timestamp)))) AS seconds`,
-      [session.last_ping_at]);
-    const elapsed = Number(elapsedResult.rows[0]?.seconds || 0);
-    const positionDelta = position - Number(session.last_position_seconds || 0);
-    const isPlaying = req.body?.playing === true;
-    const listenedSeconds = Number(session.listened_seconds || 0) +
-      (isPlaying && elapsed >= 0.5 && positionDelta > 0 && positionDelta <= elapsed * 1.75 + 1.5
-        ? Math.min(elapsed, positionDelta)
-        : 0);
-    const listenResult = await client.query(`UPDATE music_listen_sessions
-      SET last_position_seconds=$1,listened_seconds=$2,last_ping_at=NOW()
-      WHERE id=$3 RETURNING *`, [position, listenedSeconds, req.params.sessionId]);
-    let ad = null;
-    if (listenedSeconds >= 20) {
-      const recorded = await client.query(`INSERT INTO music_ad_listens (user_id,song_id,listening_date,listened_seconds)
-        VALUES ($1,$2,CURRENT_DATE,$3) ON CONFLICT DO NOTHING RETURNING song_id`,
-        [req.user.id, session.song_id, listenedSeconds]);
-      if (recorded.rows.length) {
-        await client.query(`INSERT INTO music_ad_states (user_id,completed_song_count,listening_date,updated_at)
-          VALUES ($1,1,CURRENT_DATE,NOW())
-          ON CONFLICT (user_id) DO UPDATE SET
-            completed_song_count=CASE WHEN music_ad_states.listening_date=CURRENT_DATE THEN music_ad_states.completed_song_count+1 ELSE 1 END,
-            listening_date=CURRENT_DATE,updated_at=NOW()`, [req.user.id]);
-        const state = (await client.query('SELECT * FROM music_ad_states WHERE user_id=$1 FOR UPDATE', [req.user.id])).rows[0];
-        if (state.pending_ad_id) {
-          ad = (await client.query(`SELECT a.*, (SELECT COUNT(*) FROM music_ads WHERE active=1) AS ad_total
-            FROM music_ads a WHERE a.id=$1 AND a.active=1`, [state.pending_ad_id])).rows[0] || null;
-        } else {
-          const settingRows = (await client.query("SELECT key,value FROM settings WHERE key = ANY($1::text[])", [
-            ['music_ad_mode', 'music_ad_interval', 'music_ad_random_frequency', 'music_ad_count']
-          ])).rows;
-          const settingValues = Object.fromEntries(settingRows.map(row => [row.key, row.value]));
-          const settings = {
-            mode: settingValues.music_ad_mode === 'random' ? 'random' : MUSIC_AD_SETTINGS_DEFAULTS.mode,
-            interval: Math.min(20, Math.max(1, parseInt(settingValues.music_ad_interval, 10) || MUSIC_AD_SETTINGS_DEFAULTS.interval)),
-            random_frequency: ['rare', 'medium', 'frequent'].includes(settingValues.music_ad_random_frequency)
-              ? settingValues.music_ad_random_frequency
-              : MUSIC_AD_SETTINGS_DEFAULTS.random_frequency,
-            ad_count: Math.min(10, Math.max(1, parseInt(settingValues.music_ad_count, 10) || MUSIC_AD_SETTINGS_DEFAULTS.ad_count))
-          };
-          const due = settings.mode === 'random'
-            ? shouldShowRandomMusicAd(settings.random_frequency)
-            : Number(state.completed_song_count) >= settings.interval;
-          if (due) {
-            const selectedAds = (await client.query(`SELECT a.*, (SELECT COUNT(*) FROM music_ads WHERE active=1) AS ad_total
-              FROM music_ads a WHERE a.active=1 ORDER BY a.boost_points DESC, a.priority DESC, a.created_at ASC LIMIT $1`,
-            [settings.ad_count])).rows;
-            ad = selectedAds[0] || null;
-            if (ad) await client.query(`UPDATE music_ad_states
-              SET pending_ad_id=$1,pending_ad_ids=$2::jsonb,completed_song_count=0,updated_at=NOW()
-              WHERE user_id=$3`,
-            [ad.id, JSON.stringify(selectedAds.slice(1).map(item => item.id)), req.user.id]);
-          }
-        }
-      }
-      await client.query('UPDATE music_listen_sessions SET counted_at=NOW() WHERE id=$1', [req.params.sessionId]);
-    }
-    await client.query('COMMIT');
-    res.json({ ad, listened_seconds: Number(listenResult.rows[0]?.listened_seconds || 0), counted: listenedSeconds >= 20 });
-  } catch (e) {
-    if (client) await client.query('ROLLBACK').catch(() => {});
-    res.status(500).json({ error:e.message });
-  } finally {
-    client?.release();
-  }
-});
-app.post('/api/music-ads/:id/start', authMiddleware, async (req, res) => {
-  try {
-    if (isAdFreeUser(req.user)) return res.json({ ok:true });
-    const { rows } = await query(`UPDATE music_ad_states SET ad_started_at=COALESCE(ad_started_at,NOW()),updated_at=NOW()
-      WHERE user_id=$1 AND pending_ad_id=$2 RETURNING ad_started_at`, [req.user.id,req.params.id]);
-    if (!rows.length) return res.status(403).json({ error:'Bu reklam oynatma sıranızda değil.' });
-    await query('UPDATE music_ads SET play_count=play_count+1 WHERE id=$1', [req.params.id]);
-    res.json({ ok:true });
-  } catch(e) { res.status(500).json({ error:e.message }); }
-});
-app.post('/api/music-ads/:id/complete', authMiddleware, async (req, res) => {
-  let client;
-  try {
-    if (isAdFreeUser(req.user)) return res.json({ ok: true });
-    client = await pool.connect();
-    await client.query('BEGIN');
-    const { rows: states } = await client.query(
-      'SELECT pending_ad_id,pending_ad_ids FROM music_ad_states WHERE user_id=$1 FOR UPDATE',
-      [req.user.id]
-    );
-    const state = states[0];
-    if (!state || String(state.pending_ad_id) !== String(req.params.id)) {
-      await client.query('ROLLBACK');
-      return res.status(403).json({ error:'Reklam tamamlanamadı.' });
-    }
-    const queuedIds = Array.isArray(state.pending_ad_ids) ? state.pending_ad_ids : [];
-    const activeIds = queuedIds.length
-      ? (await client.query('SELECT id FROM music_ads WHERE id=ANY($1::bigint[]) AND active=1', [queuedIds])).rows
-        .map(row => String(row.id))
-      : [];
-    const nextId = activeIds[0] || null;
-    const nextQueue = nextId ? activeIds.slice(1) : [];
-    await client.query(`UPDATE music_ad_states SET pending_ad_id=$1,pending_ad_ids=$2::jsonb,
-      ad_started_at=NULL,completed_song_count=0,updated_at=NOW() WHERE user_id=$3`,
-    [nextId, JSON.stringify(nextQueue), req.user.id]);
-    await client.query('COMMIT');
-    res.json({ ok:true });
-  } catch(e) {
-    if (client) await client.query('ROLLBACK').catch(() => {});
-    res.status(500).json({ error:e.message });
-  } finally { client?.release(); }
-});
-app.post('/api/music-ads/:id/click', async (req,res) => {
-  try { await query('UPDATE music_ads SET click_count=click_count+1 WHERE id=$1 AND active=1',[req.params.id]); res.json({ok:true}); }
-  catch(e) { res.status(500).json({error:e.message}); }
+registerMusicAds(app, {
+  query, pool, authMiddleware, optionalAuth, adminMiddleware, upload, handleUpload, isAdFreeUser,
+  destroyAssets: (...args) => destroyCloudinaryAssets(...args),
+  logAction: (...args) => logAction(...args)
 });
 
 app.get('/api/hashtags', optionalAuth, async (req, res) => {
@@ -21880,66 +21632,7 @@ app.delete('/api/video/:slug', authMiddleware, async (req, res) => {
   }
 });
 
-app.get('/api/admin/music-ads', adminMiddleware, async (req,res) => {
-  const { rows } = await query('SELECT * FROM music_ads ORDER BY boost_points DESC,priority DESC,created_at DESC'); res.json(rows);
-});
-app.get('/api/admin/music-ad-settings', adminMiddleware, async (req,res) => {
-  try { res.json(await getMusicAdSettings()); }
-  catch (e) { res.status(500).json({ error:e.message }); }
-});
-app.put('/api/admin/music-ad-settings', adminMiddleware, async (req,res) => {
-  const { mode, interval, random_frequency: randomFrequency, ad_count: requestedAdCount } = req.body || {};
-  const safeInterval = Number(interval);
-  const safeAdCount = Number(requestedAdCount);
-  if (!['interval', 'random'].includes(mode) || !Number.isInteger(safeInterval) || safeInterval < 1 || safeInterval > 20 ||
-      !Number.isInteger(safeAdCount) || safeAdCount < 1 || safeAdCount > 10 ||
-      !['rare', 'medium', 'frequent'].includes(randomFrequency)) {
-    return res.status(400).json({ error: 'Reklam sıklığı ayarları geçersiz.' });
-  }
-  try {
-    const values = [
-      ['music_ad_mode', mode],
-      ['music_ad_interval', String(safeInterval)],
-      ['music_ad_random_frequency', randomFrequency],
-      ['music_ad_count', String(safeAdCount)]
-    ];
-    for (const [key, value] of values) {
-      await query(`INSERT INTO settings (key,value) VALUES ($1,$2)
-        ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [key, value]);
-    }
-    res.json(await getMusicAdSettings());
-  } catch (e) { res.status(500).json({ error:e.message }); }
-});
-app.post('/api/admin/music-ads', adminMiddleware, upload.fields([{name:'audio',maxCount:1},{name:'cover',maxCount:1}]), async (req,res) => {
-  try {
-    const b=req.body, audio_url=req.files?.audio?.[0] ? await handleUpload(req.files.audio[0]) : '', cover_url=req.files?.cover?.[0] ? await handleUpload(req.files.cover[0]) : '';
-    if (!b.title?.trim() || !audio_url) return res.status(400).json({error:'Başlık ve ses dosyası zorunlu.'});
-    let code=newMusicAdPortalCode(); while ((await query('SELECT id FROM music_ads WHERE portal_code=$1',[code])).rows.length) code=newMusicAdPortalCode();
-    const {rows}=await query(`INSERT INTO music_ads (portal_code,title,site_url,audio_url,cover_url,priority,boost_points,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [code,b.title.trim(),b.site_url||'',audio_url,cover_url,parseInt(b.priority)||0,parseInt(b.boost_points)||0,b.active==='false'?0:1]);
-    res.json(rows[0]);
-  } catch(e) { res.status(500).json({error:e.message}); }
-});
-app.put('/api/admin/music-ads/:id', adminMiddleware, upload.fields([{name:'audio',maxCount:1},{name:'cover',maxCount:1}]), async (req,res) => {
-  try {
-    const old=(await query('SELECT * FROM music_ads WHERE id=$1',[req.params.id])).rows[0]; if(!old) return res.status(404).json({error:'Reklam bulunamadı.'});
-    const b=req.body, audio=req.files?.audio?.[0] ? await handleUpload(req.files.audio[0]) : old.audio_url, cover=req.files?.cover?.[0] ? await handleUpload(req.files.cover[0]) : old.cover_url;
-    const {rows}=await query(`UPDATE music_ads SET title=$1,site_url=$2,audio_url=$3,cover_url=$4,priority=$5,boost_points=$6,active=$7,updated_at=NOW() WHERE id=$8 RETURNING *`,
-      [b.title?.trim()||old.title,b.site_url??old.site_url,audio,cover,b.priority??old.priority,b.boost_points??old.boost_points,b.active===undefined?old.active:(b.active==='false'?0:1),old.id]); res.json(rows[0]);
-  } catch(e) { res.status(500).json({error:e.message}); }
-});
-app.delete('/api/admin/music-ads/:id', adminMiddleware, async (req, res) => {
-  try {
-    const { rows } = await query('SELECT * FROM music_ads WHERE id=$1', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Müzik reklamı bulunamadı.' });
-    await destroyCloudinaryAssets([{ url: rows[0].audio_url }, { url: rows[0].cover_url }]);
-    await query('DELETE FROM music_ads WHERE id=$1', [req.params.id]);
-    res.json({ ok: true });
-  } catch (error) {
-    console.error('Admin music ad deletion failed:', error);
-    res.status(500).json({ error: 'Müzik reklamı silinemedi.' });
-  }
-});
+// Muzik reklami yonetim uclari music-ads.js icinde.
 
 // 6 haneli kod reklamverenin gizli panel anahtarıdır.
 app.get('/api/reklampanel/:code', async (req,res) => {
@@ -21961,7 +21654,7 @@ app.put('/api/reklampanel/:code', authMiddleware, upload.fields([{ name: 'audio'
     if (music) {
       const audio = req.files?.audio?.[0] ? await handleUpload(req.files.audio[0]) : music.audio_url;
       const cover = req.files?.cover?.[0] ? await handleUpload(req.files.cover[0]) : music.cover_url;
-      const { rows } = await query('UPDATE music_ads SET title=$1,site_url=$2,audio_url=$3,cover_url=$4,updated_at=NOW() WHERE id=$5 RETURNING *',
+      const { rows } = await query('UPDATE music_ads SET title=$1,site_url=$2,duration_seconds=CASE WHEN audio_url=$3 THEN duration_seconds ELSE 0 END,audio_url=$3,cover_url=$4,updated_at=NOW() WHERE id=$5 RETURNING *',
         [b.title?.trim() || music.title, b.site_url ?? music.site_url, audio, cover, music.id]);
       return res.json({ ...rows[0], ad_type: 'music' });
     }
