@@ -2177,10 +2177,10 @@ async function initDb() {
     ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS moderators_can_write INTEGER DEFAULT 0;
     ALTER TABLE group_channels ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
     INSERT INTO group_channels (group_id, name, icon, is_default, created_by)
-      SELECT g.id, 'kanal', 'fas fa-hashtag', 1, g.owner_id
+      SELECT g.id, 'genel', 'fas fa-hashtag', 1, g.owner_id
       FROM groups g
       WHERE NOT EXISTS (SELECT 1 FROM group_channels gc WHERE gc.group_id = g.id);
-    UPDATE group_channels SET can_write=1 WHERE is_default=1 AND COALESCE(can_write, 0)=0;
+    UPDATE group_channels SET can_write=1 WHERE can_write IS NULL;
   `);
 
   // ---------------------------------------------------------------------
@@ -2191,6 +2191,27 @@ async function initDb() {
   // yakalayicilariyla calisir; biri patlasa digerleri yine uygulanir.
   // ---------------------------------------------------------------------
   const resilientSteps = [
+    // Gruplar: her mesaj bir kanala ait. Eski mesajlar varsayilan kanala baglanir.
+    "ALTER TABLE group_members ADD COLUMN IF NOT EXISTS inbox_muted_until TIMESTAMP",
+    "ALTER TABLE group_members ADD COLUMN IF NOT EXISTS inbox_mute_forever SMALLINT NOT NULL DEFAULT 0",
+    "ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS channel_id BIGINT REFERENCES group_channels(id) ON DELETE CASCADE",
+    "ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS is_pinned SMALLINT NOT NULL DEFAULT 0",
+    "ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMP",
+    "ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS deleted_for_all SMALLINT NOT NULL DEFAULT 0",
+    `UPDATE group_channels c SET name='genel' WHERE c.is_default=1 AND c.name='kanal'
+      AND NOT EXISTS (SELECT 1 FROM group_channels d WHERE d.group_id=c.group_id AND d.name='genel')`,
+    `UPDATE group_channels SET is_default=1 WHERE id IN (
+       SELECT MIN(c.id) FROM group_channels c GROUP BY c.group_id HAVING MAX(COALESCE(c.is_default,0))=0)`,
+    // Kanal mesajlari eskiden ayri bir tablodaydi; oraya yazilmis bir sey varsa kaybolmasin.
+    `INSERT INTO group_messages (group_id, channel_id, user_id, content, image_url, edited_at, created_at)
+     SELECT c.group_id, c.id, g.user_id, g.content, COALESCE(g.image_url,''), g.edited_at, g.created_at
+     FROM group_channel_messages g JOIN group_channels c ON c.id=g.channel_id
+     WHERE NOT EXISTS (SELECT 1 FROM group_messages m WHERE m.channel_id=g.channel_id
+       AND m.user_id IS NOT DISTINCT FROM g.user_id AND m.created_at=g.created_at)
+     ORDER BY g.id`,
+    `UPDATE group_messages m SET channel_id=c.id FROM group_channels c
+      WHERE m.channel_id IS NULL AND c.group_id=m.group_id AND c.is_default=1`,
+    "CREATE INDEX IF NOT EXISTS idx_group_messages_kanal ON group_messages(channel_id, id DESC)",
     // Sohbet arka plan resmi: genel (tum sohbetler) + sohbete ozel. Yalnizca koyan gorur.
     "ALTER TABLE dm_user_settings ADD COLUMN IF NOT EXISTS wallpaper_url TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE dm_user_settings ADD COLUMN IF NOT EXISTS wallpaper_enabled SMALLINT NOT NULL DEFAULT 1",

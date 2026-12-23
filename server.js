@@ -6225,6 +6225,98 @@ app.delete('/api/book/:slug/chapter/:id', authMiddleware, async (req, res) => {
 });
 
 // ===== GROUPS =====
+// Rollerden gelebilecek yetkiler. Kurucu hepsine sahiptir.
+const GRUP_YETKILERI = ['manage_channels', 'manage_roles', 'kick_members', 'ban_members', 'delete_messages', 'pin_messages'];
+const GRUP_MOD_YETKILERI = new Set(['manage_channels', 'kick_members', 'delete_messages', 'pin_messages']);
+
+// Bir kullanicinin gruptaki durumu ve etkin yetkileri tek yerden okunur.
+async function grupErisimi(slug, user) {
+  const { rows } = await query('SELECT * FROM groups WHERE slug=$1', [slug]);
+  if (!rows.length) return null;
+  const e = { group: rows[0], userId: Number(user?.id) || 0, member: null, isOwner: false, isMod: false, isPending: false, izin: {} };
+  if (e.userId) {
+    const { rows: uye } = await query('SELECT * FROM group_members WHERE group_id=$1 AND user_id=$2', [e.group.id, e.userId]);
+    e.member = uye[0] || null;
+    e.isOwner = Number(e.group.owner_id) === e.userId;
+    e.isMod = e.member?.role === 'moderator';
+    if (!e.member) {
+      const { rows: bekleyen } = await query("SELECT 1 FROM group_approval_requests WHERE group_id=$1 AND user_id=$2 AND status='pending'", [e.group.id, e.userId]);
+      e.isPending = bekleyen.length > 0;
+    }
+  }
+  const { rows: roller } = e.member
+    ? await query(`SELECT r.permissions FROM group_member_roles mr JOIN group_roles r ON r.id=mr.role_id
+        WHERE mr.group_id=$1 AND mr.user_id=$2`, [e.group.id, e.userId])
+    : { rows: [] };
+  for (const yetki of GRUP_YETKILERI) {
+    e.izin[yetki] = e.isOwner || (e.isMod && GRUP_MOD_YETKILERI.has(yetki)) || roller.some(r => r.permissions?.[yetki] === true);
+  }
+  return e;
+}
+
+// Kurucuya kimse, moderatore de yalnizca kurucu dokunabilir.
+async function grupUyesineDokunabilir(e, hedefId) {
+  if (Number(e.group.owner_id) === Number(hedefId)) return false;
+  if (e.isOwner) return true;
+  const { rows } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [e.group.id, hedefId]);
+  return rows[0]?.role !== 'moderator';
+}
+
+const kanalGorunur = (e, kanal) => {
+  if (e.isOwner || e.isMod || e.izin.manage_channels) return true;
+  if (e.member) return (kanal.visibility || 'all') === 'all';
+  return e.isPending && kanal.visibility === 'approval_only';
+};
+const kanalYazilir = (e, kanal) => Boolean(Number(e.group.allow_chat)) && kanalGorunur(e, kanal)
+  && (e.isOwner || e.isMod || e.izin.manage_channels || Number(kanal.can_write) === 1);
+
+async function varsayilanKanal(group) {
+  const bul = () => query('SELECT * FROM group_channels WHERE group_id=$1 ORDER BY is_default DESC, id ASC LIMIT 1', [group.id]);
+  let { rows } = await bul();
+  if (rows.length) return rows[0];
+  await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by)
+    VALUES ($1,'genel','fas fa-hashtag',1,1,$2) ON CONFLICT (group_id, name) DO NOTHING`, [group.id, group.owner_id]);
+  ({ rows } = await bul());
+  return rows[0];
+}
+
+async function grupKanali(group, kanalId) {
+  if (kanalId === undefined || kanalId === null || String(kanalId) === '') return varsayilanKanal(group);
+  if (!/^\d{1,18}$/.test(String(kanalId))) return null;
+  const { rows } = await query('SELECT * FROM group_channels WHERE id=$1 AND group_id=$2', [kanalId, group.id]);
+  return rows[0] || null;
+}
+
+// Kanali gorebilen herkes: canli olaylar ve bildirimler yalnizca onlara gider.
+async function kanalAlicilari(group, kanal) {
+  const { rows } = await query(`
+    SELECT gm.user_id, (COALESCE(gm.inbox_mute_forever,0)=1 OR gm.inbox_muted_until > NOW()) AS sessiz
+    FROM group_members gm
+    WHERE gm.group_id=$1 AND ($2='all' OR gm.user_id=$3 OR gm.role IN ('owner','moderator')
+      OR EXISTS (SELECT 1 FROM group_member_roles mr JOIN group_roles r ON r.id=mr.role_id
+                 WHERE mr.group_id=gm.group_id AND mr.user_id=gm.user_id AND r.permissions->>'manage_channels'='true'))`,
+  [group.id, kanal.visibility || 'all', group.owner_id]);
+  if (kanal.visibility === 'approval_only') {
+    const { rows: bekleyen } = await query("SELECT user_id, FALSE AS sessiz FROM group_approval_requests WHERE group_id=$1 AND status='pending'", [group.id]);
+    rows.push(...bekleyen.filter(b => !rows.some(r => String(r.user_id) === String(b.user_id))));
+  }
+  return rows;
+}
+
+async function kanalaYayinla(group, kanal, olay, veri) {
+  const alicilar = await kanalAlicilari(group, kanal);
+  if (alicilar.length) {
+    io.to(alicilar.map(a => `user:${a.user_id}`)).emit(olay, { slug: group.slug, channelId: Number(kanal.id), ...veri });
+  }
+  return alicilar;
+}
+
+// Kanal, kategori ya da rol degisince acik ekranlar kendini tazeler.
+async function grupDuzeniDegisti(group) {
+  const { rows } = await query('SELECT user_id FROM group_members WHERE group_id=$1', [group.id]);
+  if (rows.length) io.to(rows.map(r => `user:${r.user_id}`)).emit('group:channel-update', { slug: group.slug, tur: 'duzen' });
+}
+
 app.get('/api/groups', optionalAuth, async (req, res) => {
   const userId = Number(req.user?.id || 0);
   const requestedLimit = Number.parseInt(req.query.limit, 10);
@@ -6239,11 +6331,13 @@ app.get('/api/my-groups', authMiddleware, async (req, res) => {
   const { rows } = await query(`
     SELECT g.*, gm.role, gm.inbox_muted_until, gm.inbox_mute_forever,
       (SELECT gm2.content FROM group_messages gm2
-        WHERE gm2.group_id=g.id
+        WHERE gm2.group_id=g.id AND gm2.deleted_for_all=0
+          AND NOT EXISTS (SELECT 1 FROM group_channels gk WHERE gk.id=gm2.channel_id AND gk.visibility<>'all')
           AND NOT EXISTS (SELECT 1 FROM group_message_deletions d WHERE d.message_id=gm2.id AND d.user_id=$1)
         ORDER BY gm2.created_at DESC LIMIT 1) AS last_message,
       (SELECT gm2.created_at FROM group_messages gm2
-        WHERE gm2.group_id=g.id
+        WHERE gm2.group_id=g.id AND gm2.deleted_for_all=0
+          AND NOT EXISTS (SELECT 1 FROM group_channels gk WHERE gk.id=gm2.channel_id AND gk.visibility<>'all')
         ORDER BY gm2.created_at DESC LIMIT 1) AS last_message_at
     FROM groups g JOIN group_members gm ON gm.group_id=g.id
     WHERE gm.user_id=$1 ORDER BY COALESCE(
@@ -6313,7 +6407,7 @@ app.post('/api/groups', authMiddleware, async (req, res) => {
     const realSlug = makeSlug(name, id);
     await query('UPDATE groups SET slug=$1 WHERE id=$2', [realSlug, id]);
     await query('INSERT INTO group_members (group_id,user_id,role) VALUES ($1,$2,$3)', [id, req.user.id, 'owner']);
-    await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by) VALUES ($1, 'kanal', 'fas fa-hashtag', 1, 1, $2) ON CONFLICT (group_id, name) DO NOTHING`, [id, req.user.id]);
+    await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by) VALUES ($1, 'genel', 'fas fa-hashtag', 1, 1, $2) ON CONFLICT (group_id, name) DO NOTHING`, [id, req.user.id]);
     // Varsayilan roller: kurucu renkli ve uye listesinde one cikar.
     try {
       const { rows: kurucuRol } = await query(
@@ -6440,6 +6534,7 @@ app.post('/api/group/:slug/leave', authMiddleware, async (req, res) => {
   const { rows: ex } = await query('SELECT id FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
   if (!ex.length) return res.status(400).json({ error: 'Üye değilsiniz' });
   await query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
+  await query('DELETE FROM group_member_roles WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
   await query('UPDATE groups SET member_count=GREATEST(0,member_count-1) WHERE id=$1', [group.id]);
   res.json({ ok: true });
 });
@@ -6580,58 +6675,68 @@ app.get('/api/group/:slug/members', async (req, res) => {
   res.json(rows);
 });
 
+const GRUP_MESAJ_SELECT = `SELECT gm.*, u.username, u.avatar, u.avatar_removed, u.name_color, u.is_vip, u.badge_name, u.badge_icon, u.badge_color, r.content AS reply_content, r.image_url AS reply_image_url, ru.username AS reply_username, song.title AS song_title, song.artist_name AS song_artist, song.cover_url AS song_cover_url, song.audio_url AS song_audio_url, song.slug AS song_slug FROM group_messages gm LEFT JOIN users u ON gm.user_id=u.id LEFT JOIN group_messages r ON gm.reply_to_id=r.id LEFT JOIN users ru ON r.user_id=ru.id LEFT JOIN songs song ON song.id=gm.shared_song_id`;
+
+async function grupTepkileriEkle(rows) {
+  if (!rows.length) return rows;
+  const { rows: tepkiler } = await query(`SELECT reaction.message_id,
+      json_agg(json_build_object(
+        'emoji',reaction.emoji,'user_id',reaction.user_id,'username',u.username,
+        'nickname',u.nickname,'avatar',u.avatar,'avatar_removed',u.avatar_removed
+      ) ORDER BY reaction.created_at) AS reactions
+    FROM group_message_reactions reaction
+    LEFT JOIN users u ON u.id=reaction.user_id
+    WHERE reaction.message_id=ANY($1::bigint[]) GROUP BY reaction.message_id`, [rows.map(row => row.id)]);
+  const harita = new Map(tepkiler.map(row => [String(row.message_id), row.reactions || []]));
+  return rows.map(row => ({ ...row, reactions: harita.get(String(row.id)) || [] }));
+}
+
+// Kanal mesajlari. channel_id verilmezse grubun varsayilan kanali okunur.
 app.get('/api/group/:slug/messages', optionalAuth, async (req, res) => {
-  const { rows: gRows } = await query('SELECT * FROM groups WHERE slug=$1', [req.params.slug]);
-  if (!gRows.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-  const group = gRows[0];
+  const e = await grupErisimi(req.params.slug, req.user);
+  if (!e) return res.status(404).json({ error: 'Grup bulunamadı' });
+  const { group } = e;
   if (await denyIfGroupUnavailable(req, res, group)) return;
+  const kanal = await grupKanali(group, req.query.channel_id);
+  if (!kanal) return res.status(404).json({ error: 'Kanal bulunamadı' });
   const groupVisibility = group.visibility || (group.type === 'private' ? 'private' : group.invite_only ? 'invite' : 'public');
-  if (groupVisibility !== 'public') {
-    if (!req.user) return res.status(401).json({ error: 'Giriş gerekli' });
-    const { rows: m } = await query('SELECT id FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-    if (!m.length) return res.status(403).json({ error: 'Üye değilsiniz' });
+  // Acik grubun herkese acik kanallari uye olmadan da okunabilir.
+  const misafirOkur = !e.member && !e.isPending && groupVisibility === 'public' && (kanal.visibility || 'all') === 'all';
+  if (!misafirOkur && !kanalGorunur(e, kanal)) {
+    return res.status(req.user ? 403 : 401).json({ error: req.user ? 'Bu kanalı görme yetkin yok.' : 'Giriş gerekli' });
   }
-  const before_id = req.query.before_id ? parseInt(req.query.before_id) : null;
-  const limit = 60;
-  let sql, params;
-  if (before_id) {
-    sql = `SELECT gm.*, EXISTS (SELECT 1 FROM group_message_deletions gmd WHERE gmd.message_id=gm.id AND gmd.user_id=${Number(req.user?.id || 0)}) AS deleted_for_me, u.username, u.avatar, u.avatar_removed, u.name_color, u.is_vip, u.badge_name, u.badge_icon, u.badge_color, r.content AS reply_content, r.image_url AS reply_image_url, ru.username AS reply_username, song.title AS song_title, song.artist_name AS song_artist, song.cover_url AS song_cover_url, song.audio_url AS song_audio_url, song.slug AS song_slug FROM group_messages gm LEFT JOIN users u ON gm.user_id=u.id LEFT JOIN group_messages r ON gm.reply_to_id=r.id LEFT JOIN users ru ON r.user_id=ru.id LEFT JOIN songs song ON song.id=gm.shared_song_id WHERE gm.group_id=$1 AND gm.id < $2 ORDER BY gm.created_at DESC LIMIT $3`;
-    sql = sql.replace(' ORDER BY gm.created_at DESC LIMIT $3', '');
-    params = [group.id, before_id];
-  } else {
-    sql = `SELECT gm.*, EXISTS (SELECT 1 FROM group_message_deletions gmd WHERE gmd.message_id=gm.id AND gmd.user_id=${Number(req.user?.id || 0)}) AS deleted_for_me, u.username, u.avatar, u.avatar_removed, u.name_color, u.is_vip, u.badge_name, u.badge_icon, u.badge_color, r.content AS reply_content, r.image_url AS reply_image_url, ru.username AS reply_username, song.title AS song_title, song.artist_name AS song_artist, song.cover_url AS song_cover_url, song.audio_url AS song_audio_url, song.slug AS song_slug FROM group_messages gm LEFT JOIN users u ON gm.user_id=u.id LEFT JOIN group_messages r ON gm.reply_to_id=r.id LEFT JOIN users ru ON r.user_id=ru.id LEFT JOIN songs song ON song.id=gm.shared_song_id WHERE gm.group_id=$1`;
-    params = [group.id];
-  }
-  sql += ` ORDER BY gm.created_at DESC LIMIT $${params.length + 1}`;
-  params.push(limit);
-  const { rows } = await query(sql, params);
-  const messageIds = rows.map(message => message.id);
-  const { rows: reactionRows } = messageIds.length
-    ? await query(`SELECT reaction.message_id,
-        json_agg(json_build_object(
-          'emoji',reaction.emoji,'user_id',reaction.user_id,'username',u.username,
-          'nickname',u.nickname,'avatar',u.avatar,'avatar_removed',u.avatar_removed
-        ) ORDER BY reaction.created_at) AS reactions
-      FROM group_message_reactions reaction
-      LEFT JOIN users u ON u.id=reaction.user_id
-      WHERE reaction.message_id=ANY($1::bigint[]) GROUP BY reaction.message_id`, [messageIds])
-    : { rows: [] };
-  const reactionsByMessage = new Map(reactionRows.map(row => [String(row.message_id), row.reactions || []]));
-  res.json(rows.reverse().map(message => ({ ...message, reactions: reactionsByMessage.get(String(message.id)) || [] }))); // en eskiden yeniye
+  if (Number(kanal.can_view_history) === 0 && !e.isOwner && !e.isMod) return res.json([]);
+  const before = Number.parseInt(req.query.before_id, 10) || null;
+  const { rows } = await query(`${GRUP_MESAJ_SELECT}
+    WHERE gm.group_id=$1 AND gm.channel_id=$2 AND gm.deleted_for_all=0
+      AND ($3::bigint IS NULL OR gm.id < $3) AND (NOT $5::boolean OR gm.is_pinned=1)
+      AND NOT EXISTS (SELECT 1 FROM group_message_deletions d WHERE d.message_id=gm.id AND d.user_id=$4)
+    ORDER BY gm.id DESC LIMIT 60`, [group.id, kanal.id, before, e.userId, req.query.pinned === '1']);
+  res.json((await grupTepkileriEkle(rows)).reverse()); // en eskiden yeniye
 });
 
 app.post('/api/group/:slug/messages', authMiddleware, async (req, res) => {
-  const { rows: gRows } = await query('SELECT * FROM groups WHERE slug=$1', [req.params.slug]);
-  if (!gRows.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-  const group = gRows[0];
+  const e = await grupErisimi(req.params.slug, req.user);
+  if (!e) return res.status(404).json({ error: 'Grup bulunamadı' });
+  const { group } = e;
   if (await denyIfGroupUnavailable(req, res, group)) return;
   if (!group.allow_chat) return res.status(403).json({ error: 'Sohbet kapalı' });
-  const { rows: m } = await query('SELECT id, muted_until FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-  if (!m.length) return res.status(403).json({ error: 'Üye değilsiniz' });
-  if (m[0].muted_until && new Date(m[0].muted_until) > new Date()) {
-    const remainingMs = new Date(m[0].muted_until) - new Date();
+  if (!e.member && !e.isPending) return res.status(403).json({ error: 'Üye değilsiniz' });
+  const kanal = await grupKanali(group, req.body?.channel_id);
+  if (!kanal) return res.status(404).json({ error: 'Kanal bulunamadı' });
+  if (!kanalYazilir(e, kanal)) return res.status(403).json({ error: 'Bu kanala yazma yetkin yok.' });
+  const susturma = e.member?.muted_until;
+  if (susturma && new Date(susturma) > new Date()) {
+    const remainingMs = new Date(susturma) - new Date();
     const remainingMinutes = Math.max(1, Math.ceil(remainingMs / 60000));
     return res.status(403).json({ error: `SUSTURULDUN. Kalan süre: ${remainingMinutes} dakika`, muted: true, remaining_minutes: remainingMinutes });
+  }
+  const yavasMod = Number(kanal.slow_mode_seconds) || 0;
+  if (yavasMod > 0 && !e.isOwner && !e.isMod && !e.izin.manage_channels) {
+    const { rows: son } = await query(`SELECT EXTRACT(EPOCH FROM (NOW()-created_at)) AS gecen FROM group_messages
+      WHERE channel_id=$1 AND user_id=$2 ORDER BY id DESC LIMIT 1`, [kanal.id, req.user.id]);
+    const kalan = son.length ? Math.ceil(yavasMod - Number(son[0].gecen)) : 0;
+    if (kalan > 0) return res.status(429).json({ error: `Yavaş mod açık. ${kalan} saniye sonra tekrar yazabilirsin.`, retry_after: kalan });
   }
   let content = typeof req.body?.content === 'string' ? req.body.content : '';
   const requestedImageUrls = Array.isArray(req.body?.image_urls)
@@ -6676,65 +6781,83 @@ app.post('/api/group/:slug/messages', authMiddleware, async (req, res) => {
   if (reply_to_id !== undefined && reply_to_id !== null && String(reply_to_id).trim() !== '') {
     replyId = Number.parseInt(reply_to_id, 10);
     if (!Number.isInteger(replyId)) return res.status(400).json({ error: 'Geçersiz yanıt mesajı' });
-    const { rows: replyRows } = await query('SELECT id FROM group_messages WHERE id=$1 AND group_id=$2', [replyId, group.id]);
+    const { rows: replyRows } = await query('SELECT id FROM group_messages WHERE id=$1 AND channel_id=$2 AND deleted_for_all=0', [replyId, kanal.id]);
     if (!replyRows.length) return res.status(400).json({ error: 'Yanıtlanacak mesaj bulunamadı' });
   }
-  const { rows } = await query('INSERT INTO group_messages (group_id,user_id,content,image_url,image_urls,shared_gif_url,shared_song_id,song_start_seconds,reply_to_id,voice_url,voice_duration,voice_waveform) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING id',
-    [group.id, req.user.id, content, image_url, JSON.stringify(imageUrls), shared_gif_url, shared_song_id, shared_song_id ? songStartSeconds : 0, replyId, groupVoiceUrl, groupVoiceDuration, groupVoiceWaveform]);
-  await notifyGroupMentions(group, req.user, content || '').catch(() => {});
-  const { rows: msg } = await query(`SELECT gm.*, u.username, u.avatar, u.avatar_removed, u.name_color, u.is_vip, u.badge_name, u.badge_icon, u.badge_color, r.content AS reply_content, r.image_url AS reply_image_url, ru.username AS reply_username, song.title AS song_title, song.artist_name AS song_artist, song.cover_url AS song_cover_url, song.audio_url AS song_audio_url, song.slug AS song_slug FROM group_messages gm LEFT JOIN users u ON gm.user_id=u.id LEFT JOIN group_messages r ON gm.reply_to_id=r.id LEFT JOIN users ru ON r.user_id=ru.id LEFT JOIN songs song ON song.id=gm.shared_song_id WHERE gm.id=$1`, [rows[0].id]);
-  const { rows: memberRows } = await query('SELECT user_id FROM group_members WHERE group_id=$1', [group.id]);
-  io.to(memberRows.map(member => `user:${member.user_id}`)).emit('group:message', {
-    slug: group.slug,
-    messageId: msg[0].id,
-    senderId: req.user.id,
-    message: msg[0]
-  });
-  const groupPreview = content.trim() || (imageUrls.length ? 'Fotoğraf' : shared_gif_url ? 'GIF' : shared_song_id ? 'Müzik' : 'Yeni mesaj');
+  const { rows } = await query('INSERT INTO group_messages (channel_id,group_id,user_id,content,image_url,image_urls,shared_gif_url,shared_song_id,song_start_seconds,reply_to_id,voice_url,voice_duration,voice_waveform) VALUES ($13,$1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING id',
+    [group.id, req.user.id, content, image_url, JSON.stringify(imageUrls), shared_gif_url, shared_song_id, shared_song_id ? songStartSeconds : 0, replyId, groupVoiceUrl, groupVoiceDuration, groupVoiceWaveform, kanal.id]);
+  if ((kanal.visibility || 'all') === 'all') await notifyGroupMentions(group, req.user, content || '').catch(() => {});
+  const { rows: msg } = await query(`${GRUP_MESAJ_SELECT} WHERE gm.id=$1`, [rows[0].id]);
+  await query(`INSERT INTO group_channel_reads (channel_id,user_id,last_read_message_id) VALUES ($1,$2,$3)
+    ON CONFLICT (channel_id,user_id) DO UPDATE SET last_read_message_id=GREATEST(group_channel_reads.last_read_message_id,EXCLUDED.last_read_message_id), updated_at=NOW()`,
+  [kanal.id, req.user.id, rows[0].id]);
+  const memberRows = await kanalaYayinla(group, kanal, 'group:message', { messageId: msg[0].id, senderId: req.user.id, message: msg[0] });
+  const groupPreview = content.trim() || (imageUrls.length ? 'Fotoğraf' : shared_gif_url ? 'GIF' : shared_song_id ? 'Müzik' : groupVoiceUrl ? 'Sesli mesaj' : 'Yeni mesaj');
   void Promise.all(memberRows
-    .filter(member => String(member.user_id) !== String(req.user.id))
+    .filter(member => !member.sessiz && String(member.user_id) !== String(req.user.id))
     .map(member => sendWebPushToUser(member.user_id, 'communities', {
       messageId: msg[0].id,
-      thread: `group-${group.id}`,
-      title: `${group.name} · ${req.user.nickname || req.user.username}`,
+      thread: `group-${group.id}-${kanal.id}`,
+      title: `${group.name} #${kanal.name} · ${req.user.nickname || req.user.username}`,
       body: groupPreview,
-      url: `/grup/${encodeURIComponent(group.slug)}`
+      url: `/grup/${encodeURIComponent(group.slug)}?kanal=${kanal.id}`
     })))
     .catch(error => console.error('[web-push] Group message delivery failed:', error.message));
   res.json(msg[0]);
 });
 
+// Mesaja dokunan her istek ayni kapidan gecer: grup, kanal ve gorme yetkisi.
+async function grupMesajErisimi(req, res) {
+  const e = await grupErisimi(req.params.slug, req.user);
+  if (!e) { res.status(404).json({ error: 'Grup bulunamadı' }); return null; }
+  if (await denyIfGroupUnavailable(req, res, e.group)) return null;
+  if (!e.member && !e.isPending) { res.status(403).json({ error: 'Üye değilsiniz' }); return null; }
+  const { rows } = /^\d{1,15}$/.test(req.params.id)
+    ? await query('SELECT * FROM group_messages WHERE id=$1 AND group_id=$2 AND deleted_for_all=0', [req.params.id, e.group.id])
+    : { rows: [] };
+  const kanal = rows.length ? await grupKanali(e.group, rows[0].channel_id) : null;
+  if (!kanal || !kanalGorunur(e, kanal)) { res.status(404).json({ error: 'Mesaj bulunamadı' }); return null; }
+  return { ...e, mesaj: rows[0], kanal };
+}
+
 app.put('/api/group/:slug/messages/:id', authMiddleware, async (req, res) => {
-  const { rows: gRows } = await query('SELECT * FROM groups WHERE slug=$1', [req.params.slug]);
-  if (!gRows.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-  const group = gRows[0];
-  if (await denyIfGroupUnavailable(req, res, group)) return;
-  const { rows: msgRows } = await query('SELECT * FROM group_messages WHERE id=$1 AND group_id=$2', [req.params.id, group.id]);
-  if (!msgRows.length) return res.status(404).json({ error: 'Mesaj bulunamadı' });
-  const msg = msgRows[0];
-  const { rows: member } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-  if (!member.length) return res.status(403).json({ error: 'Üye değilsiniz' });
-  const canEdit = msg.user_id == req.user.id;
-  if (!canEdit) return res.status(403).json({ error: 'Bu mesajı düzenleme yetkiniz yok' });
-  const content = String(req.body.content || '').trim();
-  if (!content && !msg.image_url && !msg.shared_gif_url && !msg.shared_song_id) return res.status(400).json({ error: 'Mesaj boş olamaz' });
-  const { rows } = await query('UPDATE group_messages SET content=$1,edited_at=NOW() WHERE id=$2 RETURNING *', [content, msg.id]);
-  const { rows: full } = await query(`SELECT gm.*, u.username, u.avatar, u.avatar_removed, u.name_color, u.is_vip, u.badge_name, u.badge_icon, u.badge_color, r.content AS reply_content, r.image_url AS reply_image_url, ru.username AS reply_username, song.title AS song_title, song.artist_name AS song_artist, song.cover_url AS song_cover_url, song.audio_url AS song_audio_url, song.slug AS song_slug FROM group_messages gm LEFT JOIN users u ON gm.user_id=u.id LEFT JOIN group_messages r ON gm.reply_to_id=r.id LEFT JOIN users ru ON r.user_id=ru.id LEFT JOIN songs song ON song.id=gm.shared_song_id WHERE gm.id=$1`, [msg.id]);
-  res.json(full[0] || rows[0]);
+  const e = await grupMesajErisimi(req, res);
+  if (!e) return;
+  const { mesaj } = e;
+  if (String(mesaj.user_id) !== String(req.user.id)) return res.status(403).json({ error: 'Bu mesajı düzenleme yetkiniz yok' });
+  const content = String(req.body?.content || '').trim();
+  if (!content && !mesaj.image_url && !mesaj.shared_gif_url && !mesaj.shared_song_id) return res.status(400).json({ error: 'Mesaj boş olamaz' });
+  await query('UPDATE group_messages SET content=$1,edited_at=NOW() WHERE id=$2', [content, mesaj.id]);
+  const { rows } = await query(`${GRUP_MESAJ_SELECT} WHERE gm.id=$1`, [mesaj.id]);
+  const [guncel] = await grupTepkileriEkle(rows);
+  await kanalaYayinla(e.group, e.kanal, 'group:channel-update', { tur: 'mesaj', messageId: Number(mesaj.id), message: guncel });
+  res.json(guncel);
 });
 
+// scope=all: kendi mesajini ya da yetkin varsa baskasininkini herkesten siler.
 app.delete('/api/group/:slug/messages/:id', authMiddleware, async (req, res) => {
-  const { rows: gRows } = await query('SELECT * FROM groups WHERE slug=$1', [req.params.slug]);
-  if (!gRows.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-  const group = gRows[0];
-  if (await denyIfGroupUnavailable(req, res, group)) return;
-  const { rows: msgRows } = await query('SELECT * FROM group_messages WHERE id=$1 AND group_id=$2', [req.params.id, group.id]);
-  if (!msgRows.length) return res.status(404).json({ error: 'Mesaj bulunamadı' });
-  const msg = msgRows[0];
-  const { rows: member } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-  if (!member.length) return res.status(403).json({ error: 'Üye değilsiniz' });
-  await query('INSERT INTO group_message_deletions (message_id,user_id) VALUES ($1,$2) ON CONFLICT (message_id,user_id) DO NOTHING', [msg.id, req.user.id]);
+  const e = await grupMesajErisimi(req, res);
+  if (!e) return;
+  if (req.query.scope === 'all') {
+    if (String(e.mesaj.user_id) !== String(req.user.id) && !e.izin.delete_messages) {
+      return res.status(403).json({ error: 'Bu mesajı herkesten silemezsin.' });
+    }
+    await query('UPDATE group_messages SET deleted_for_all=1, is_pinned=0 WHERE id=$1', [e.mesaj.id]);
+    await kanalaYayinla(e.group, e.kanal, 'group:channel-update', { tur: 'silindi', messageId: Number(e.mesaj.id) });
+    return res.json({ ok: true, scope: 'all' });
+  }
+  await query('INSERT INTO group_message_deletions (message_id,user_id) VALUES ($1,$2) ON CONFLICT (message_id,user_id) DO NOTHING', [e.mesaj.id, req.user.id]);
   res.json({ ok: true, scope: 'me' });
+});
+
+app.post('/api/group/:slug/messages/:id/pin', authMiddleware, async (req, res) => {
+  const e = await grupMesajErisimi(req, res);
+  if (!e) return;
+  if (!e.izin.pin_messages) return res.status(403).json({ error: 'Mesaj sabitlemek için yetkin yok.' });
+  const sabit = req.body?.pinned !== false;
+  await query('UPDATE group_messages SET is_pinned=$1::int, pinned_at=CASE WHEN $1::int=1 THEN NOW() ELSE NULL END WHERE id=$2', [sabit ? 1 : 0, e.mesaj.id]);
+  await kanalaYayinla(e.group, e.kanal, 'group:channel-update', { tur: 'sabit', messageId: Number(e.mesaj.id), pinned: sabit });
+  res.json({ ok: true, pinned: sabit });
 });
 
 app.post('/api/group/:slug/messages/:id/reactions', authMiddleware, async (req, res) => {
@@ -6743,17 +6866,8 @@ app.post('/api/group/:slug/messages/:id/reactions', authMiddleware, async (req, 
   if (!Number.isSafeInteger(messageId) || messageId < 1) return res.status(400).json({ error: 'Geçersiz mesaj numarası.' });
   const emoji = String(req.body?.emoji || '');
   if (!DM_REACTION_EMOJIS.has(emoji)) return res.status(400).json({ error: 'Bu emoji tepkisi kullanılamıyor.' });
-  const { rows: groups } = await query('SELECT * FROM groups WHERE slug=$1', [req.params.slug]);
-  if (!groups.length) return res.status(404).json({ error: 'Grup bulunamadı.' });
-  const group = groups[0];
-  if (await denyIfGroupUnavailable(req, res, group)) return;
-  const { rows: members } = await query('SELECT id FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-  if (!members.length) return res.status(403).json({ error: 'Üye değilsiniz.' });
-  const { rows: messages } = await query(`SELECT gm.id FROM group_messages gm
-    WHERE gm.id=$1 AND gm.group_id=$2
-      AND NOT EXISTS (SELECT 1 FROM group_message_deletions gmd WHERE gmd.message_id=gm.id AND gmd.user_id=$3)`,
-  [messageId, group.id, req.user.id]);
-  if (!messages.length) return res.status(404).json({ error: 'Mesaj bulunamadı.' });
+  const e = await grupMesajErisimi(req, res);
+  if (!e) return;
   const { rows: existing } = await query(
     'SELECT id FROM group_message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3',
     [messageId, req.user.id, emoji]
@@ -6782,14 +6896,10 @@ app.post('/api/group/:slug/messages/:id/reactions', authMiddleware, async (req, 
     [messageId]
   );
   const reactions = reactionRows[0]?.reactions || [];
-  const { rows: groupMembers } = await query('SELECT user_id FROM group_members WHERE group_id=$1', [group.id]);
-  io.to(groupMembers.map(member => `user:${member.user_id}`)).emit('group:reaction', {
-    slug: group.slug,
-    messageId,
-    reactions
-  });
+  await kanalaYayinla(e.group, e.kanal, 'group:reaction', { messageId, reactions });
   res.json({ reactions });
 });
+
 
 app.post('/api/group/:slug/moderator/:userId', authMiddleware, async (req, res) => {
   const { rows: gRows } = await query('SELECT * FROM groups WHERE slug=$1', [req.params.slug]);
@@ -6832,9 +6942,11 @@ app.post('/api/group/:slug/ban/:userId', authMiddleware, async (req, res) => {
   if (await denyIfGroupUnavailable(req, res, group)) return;
   const { rows: member } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
   const { rows: perm } = await query('SELECT * FROM moderator_permissions WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-  const canBan = group.owner_id==req.user.id || (member[0]?.role==='moderator' && perm[0]?.can_ban_members);
+  const erisim = await grupErisimi(group.slug, req.user);
+  const canBan = group.owner_id==req.user.id || (member[0]?.role==='moderator' && perm[0]?.can_ban_members) || erisim.izin.ban_members;
   if (!canBan) return res.status(403).json({ error: 'Yetki yok' });
   const userId = parseInt(req.params.userId);
+  if (!await grupUyesineDokunabilir(erisim, userId)) return res.status(403).json({ error: 'Bu üye üzerinde yetkin yok.' });
   if (userId === req.user.id) return res.status(400).json({ error: 'Kendinizi yasaklayamazsınız' });
   const reason = String(req.body.reason || '').trim();
   if (!reason) return res.status(400).json({ error: 'Yasaklama nedeni zorunlu' });
@@ -6879,12 +6991,15 @@ app.post('/api/group/:slug/kick/:userId', authMiddleware, async (req, res) => {
   const group = gRows[0];
   const { rows: member } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
   const { rows: perm } = await query('SELECT * FROM moderator_permissions WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-  const canKick = group.owner_id == req.user.id || (member[0]?.role === 'moderator' && perm[0]?.can_ban_members);
+  const erisim = await grupErisimi(group.slug, req.user);
+  const canKick = group.owner_id == req.user.id || (member[0]?.role === 'moderator' && perm[0]?.can_ban_members) || erisim.izin.kick_members;
   if (!canKick) return res.status(403).json({ error: 'Yetki yok' });
   const userId = parseInt(req.params.userId);
+  if (!await grupUyesineDokunabilir(erisim, userId)) return res.status(403).json({ error: 'Bu üye üzerinde yetkin yok.' });
   if (userId === req.user.id || userId === group.owner_id) return res.status(400).json({ error: 'Bu üyeyi gruptan atamazsınız' });
   const result = await query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, userId]);
   if (!result.rowCount) return res.status(404).json({ error: 'Üye bulunamadı' });
+  await query('DELETE FROM group_member_roles WHERE group_id=$1 AND user_id=$2', [group.id, userId]);
   await query('UPDATE groups SET member_count=GREATEST(0,member_count-1) WHERE id=$1', [group.id]);
   res.json({ ok: true });
 });
@@ -6894,8 +7009,10 @@ app.post('/api/group/:slug/mute/:userId', authMiddleware, async (req, res) => {
   if (!gRows.length) return res.status(404).json({ error: 'Grup bulunamadı' });
   const group = gRows[0];
   const { rows: owner } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, req.user.id]);
-  if (group.owner_id != req.user.id && owner[0]?.role !== 'moderator') return res.status(403).json({ error: 'Yetki yok' });
+  const erisim = await grupErisimi(group.slug, req.user);
+  if (group.owner_id != req.user.id && owner[0]?.role !== 'moderator' && !erisim.izin.kick_members) return res.status(403).json({ error: 'Yetki yok' });
   const userId = parseInt(req.params.userId);
+  if (!await grupUyesineDokunabilir(erisim, userId)) return res.status(403).json({ error: 'Bu üye üzerinde yetkin yok.' });
   const minutes = Math.min(10080, Math.max(1, parseInt(req.body.minutes) || 60));
   const { rows: target } = await query('SELECT id FROM group_members WHERE group_id=$1 AND user_id=$2', [group.id, userId]);
   if (!target.length) return res.status(404).json({ error: 'Üye bulunamadı' });
@@ -17012,7 +17129,7 @@ app.get('/api/search', optionalAuth, async (req, res) => {
         FROM group_channels gc
         JOIN groups g ON g.id=gc.group_id
         LEFT JOIN users u ON u.id=g.owner_id
-        WHERE (gc.name ILIKE $1 OR gc.description ILIKE $1)
+        WHERE (gc.name ILIKE $1 OR gc.description ILIKE $1) AND COALESCE(gc.visibility,'all')='all'
           AND COALESCE(g.visibility, CASE WHEN g.type='private' THEN 'private' WHEN g.invite_only=1 THEN 'invite' ELSE 'public' END)='public'
           AND COALESCE(g.moderation_status,'active')='active'
           AND (u.id IS NULL OR COALESCE(u.is_deleted,0)=0)
@@ -21872,13 +21989,6 @@ app.put('/api/reklampanel/:code', authMiddleware, upload.fields([{ name: 'audio'
   } catch(e) { res.status(500).json({error:e.message}); }
 });
 
-app.get('*', (req, res) => {
-  if (req.path.startsWith('/api/')) {
-    return res.status(404).json({ error: 'Not found' });
-  }
-  sendUncachedAppHtml(res);
-});
-
 initDb().then(() => {
   firewall.start().catch(error => console.error('[firewall] Başlatılamadı:', error.message));
   const pushDeliveryTimer = setInterval(processPushDeliveryQueue, 2000);
@@ -21914,744 +22024,270 @@ initDb().then(() => {
   }).then(() => {
     // ===== KANAL SİSTEMİ API'LAR =====
 
-    const authorizeChannel = async (req, res, slug, channelId, permission = 'read') => {
-      const { rows } = await query(`
-        SELECT gc.*, g.id AS group_id, g.owner_id, g.allow_chat, g.status, g.suspended, g.banned
-        FROM group_channels gc JOIN groups g ON gc.group_id=g.id
-        WHERE gc.id=$1 AND g.slug=$2
-      `, [channelId, slug]);
-      if (!rows.length) { res.status(404).json({ error: 'Kanal bulunamadı' }); return null; }
-      const channel = rows[0];
-      if (await denyIfGroupUnavailable(req, res, channel)) return null;
-      if (!req.user) { res.status(401).json({ error: 'Giriş yapmalısınız' }); return null; }
-      const { rows: memberRows } = await query('SELECT * FROM group_members WHERE group_id=$1 AND user_id=$2', [channel.group_id, req.user.id]);
-      const member = memberRows[0];
-      const isOwner = Number(channel.owner_id) === Number(req.user.id);
-      const isMod = member?.role === 'moderator';
-      const { rows: approvalRows } = await query('SELECT status FROM group_approval_requests WHERE group_id=$1 AND user_id=$2', [channel.group_id, req.user.id]);
-      const isPending = !member && approvalRows[0]?.status === 'pending';
-      const canSee = isOwner || (member && channel.visibility !== 'approval_only') || (isPending && channel.visibility === 'approval_only');
-      if (!canSee) { res.status(403).json({ error: 'Bu kanalı görüntüleme yetkiniz yok' }); return null; }
-      if (permission === 'manage' && !isOwner && !(isMod && Number(channel.moderators_can_manage) === 1)) { res.status(403).json({ error: 'Kanal yönetimi için yetkiniz yok' }); return null; }
-      if (permission === 'write' && !isOwner && !(isPending && channel.visibility === 'approval_only') && !(member && Number(channel.can_write) === 1) && !(isMod && Number(channel.moderators_can_write) === 1)) { res.status(403).json({ error: 'Bu kanala yazamıyorsunuz' }); return null; }
-      if (permission === 'write' && !channel.allow_chat) { res.status(403).json({ error: 'Grup sohbeti kapatılmış' }); return null; }
-      return { channel, member, isOwner, isMod, isPending };
+    const grupKapisi = async (req, res, yetki = null) => {
+      const e = await grupErisimi(req.params.slug, req.user);
+      if (!e) { res.status(404).json({ error: 'Grup bulunamadı' }); return null; }
+      if (await denyIfGroupUnavailable(req, res, e.group)) return null;
+      if (!e.member && !e.isOwner && !e.isPending) { res.status(403).json({ error: 'Üye değilsiniz' }); return null; }
+      if (yetki && !e.izin[yetki]) { res.status(403).json({ error: 'Bu işlem için yetkin yok.' }); return null; }
+      return e;
+    };
+    const guvenli = isleyici => (req, res) => isleyici(req, res).catch(error => {
+      if (error.code === '23505') return res.status(409).json({ error: 'Bu isim zaten kullanılıyor.' });
+      console.error('[grup]', req.method, req.path, error.message);
+      if (!res.headersSent) res.status(500).json({ error: 'İşlem tamamlanamadı. Lütfen tekrar dene.' });
+    });
+    const KANAL_SIRASI = 'ORDER BY is_default DESC, position ASC, id ASC';
+
+    // Grubun butun duzeni tek istekte: kanallar, kategoriler, uyeler, roller, yetkiler.
+    app.get('/api/group/:slug/sunucu', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res);
+      if (!e) return;
+      const grupId = e.group.id;
+      await varsayilanKanal(e.group);
+      const [kanallar, kategoriler, uyeler, roller, okunmamis, onay, bekleyen] = await Promise.all([
+        query(`SELECT * FROM group_channels WHERE group_id=$1 ${KANAL_SIRASI}`, [grupId]),
+        query('SELECT id, name, position FROM group_channel_categories WHERE group_id=$1 ORDER BY position ASC, id ASC', [grupId]),
+        e.isPending ? { rows: [] } : query(`
+          SELECT gm.user_id, gm.role, gm.joined_at, gm.muted_until, u.username, u.nickname, u.avatar, u.avatar_removed, u.name_color, u.is_vip,
+            COALESCE((SELECT json_agg(mr.role_id) FROM group_member_roles mr WHERE mr.group_id=gm.group_id AND mr.user_id=gm.user_id), '[]'::json) AS role_ids
+          FROM group_members gm JOIN users u ON u.id=gm.user_id AND COALESCE(u.is_deleted,0)=0
+          WHERE gm.group_id=$1 ORDER BY LOWER(COALESCE(NULLIF(u.nickname,''),u.username))`, [grupId]),
+        query('SELECT id, name, color, position, is_hoisted, permissions FROM group_roles WHERE group_id=$1 AND COALESCE(is_default,0)=0 ORDER BY position DESC, id ASC', [grupId]),
+        query(`SELECT c.id, (SELECT COUNT(*)::int FROM (
+                 SELECT 1 FROM group_messages m
+                 WHERE m.channel_id=c.id AND m.deleted_for_all=0 AND m.user_id IS DISTINCT FROM $2
+                   AND m.id > COALESCE(r.last_read_message_id,0) AND m.created_at >= $3::timestamp
+                 LIMIT 100) x) AS sayi
+               FROM group_channels c LEFT JOIN group_channel_reads r ON r.channel_id=c.id AND r.user_id=$2
+               WHERE c.group_id=$1`, [grupId, req.user.id, e.member?.joined_at || new Date()]),
+        query('SELECT is_enabled FROM group_approval_systems WHERE group_id=$1', [grupId]),
+        query("SELECT COUNT(*)::int AS sayi FROM group_approval_requests WHERE group_id=$1 AND status='pending'", [grupId])
+      ]);
+      const sayilar = new Map(okunmamis.rows.map(row => [String(row.id), row.sayi]));
+      const yonetir = e.isOwner || e.isMod;
+      res.set('Cache-Control', 'no-store');
+      res.json({
+        channels: kanallar.rows.filter(kanal => kanalGorunur(e, kanal)).map(kanal => ({
+          id: kanal.id, name: kanal.name, icon: kanal.icon || 'fas fa-hashtag', description: kanal.description || '',
+          is_default: Number(kanal.is_default) || 0, category_id: kanal.category_id, position: kanal.position,
+          visibility: kanal.visibility || 'all', can_write: Number(kanal.can_write) || 0,
+          slow_mode_seconds: Number(kanal.slow_mode_seconds) || 0,
+          yazabilir: kanalYazilir(e, kanal), unread: sayilar.get(String(kanal.id)) || 0
+        })),
+        categories: kategoriler.rows,
+        members: uyeler.rows,
+        roles: roller.rows,
+        izin: e.izin, isOwner: e.isOwner, isMod: e.isMod, isPending: e.isPending,
+        onay: { acik: Number(onay.rows[0]?.is_enabled) === 1, bekleyen: yonetir ? bekleyen.rows[0].sayi : 0 }
+      });
+    }));
+
+    // Eski istemciler icin duz kanal listesi.
+    app.get('/api/group/:slug/channels', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res);
+      if (!e) return;
+      await varsayilanKanal(e.group);
+      const { rows } = await query(`SELECT * FROM group_channels WHERE group_id=$1 ${KANAL_SIRASI}`, [e.group.id]);
+      res.json(rows.filter(kanal => kanalGorunur(e, kanal)));
+    }));
+
+    // Discord'daki gibi: kucuk harf, bosluk yerine tire.
+    const kanalAdi = ham => String(ham || '').trim().toLocaleLowerCase('tr-TR')
+      .replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '').replace(/-{2,}/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+    const kanalAyarlari = async (govde, grupId) => {
+      const ayar = {};
+      if (govde.name !== undefined) {
+        ayar.name = kanalAdi(govde.name);
+        if (!ayar.name) return { hata: 'Kanal adı gerekli.' };
+      }
+      if (govde.description !== undefined) ayar.description = String(govde.description || '').trim().slice(0, 200);
+      if (govde.can_write !== undefined) ayar.can_write = [1, true, '1', 'true'].includes(govde.can_write) ? 1 : 0;
+      if (govde.visibility !== undefined) {
+        if (!['all', 'moderators', 'approval_only'].includes(govde.visibility)) return { hata: 'Görünürlük geçersiz.' };
+        ayar.visibility = govde.visibility;
+      }
+      if (govde.slow_mode_seconds !== undefined) ayar.slow_mode_seconds = Math.min(Math.max(Number.parseInt(govde.slow_mode_seconds, 10) || 0, 0), 3600);
+      if (govde.category_id !== undefined) {
+        ayar.category_id = Number(govde.category_id) || null;
+        if (ayar.category_id) {
+          const { rows } = await query('SELECT 1 FROM group_channel_categories WHERE id=$1 AND group_id=$2', [ayar.category_id, grupId]);
+          if (!rows.length) return { hata: 'Kategori bulunamadı.' };
+        }
+      }
+      if (ayar.visibility === 'moderators') ayar.icon = 'fas fa-lock';
+      else if (ayar.visibility === 'approval_only') ayar.icon = 'fas fa-user-clock';
+      else if (ayar.can_write === 0) ayar.icon = 'fas fa-bullhorn';
+      else if (ayar.visibility !== undefined || ayar.can_write !== undefined) ayar.icon = 'fas fa-hashtag';
+      return { ayar };
     };
 
-    // Gruba kanal listesi getir
-    app.get('/api/group/:slug/channels', optionalAuth, async (req, res) => {
-      try {
-        const { slug } = req.params;
-        if (!req.user) return res.status(401).json({ error: 'Giriş yapmalısınız' });
-        const { rows: groupRows } = await query('SELECT id, owner_id, allow_chat, status, suspended, banned FROM groups WHERE slug=$1', [slug]);
-        if (!groupRows.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-        if (await denyIfGroupUnavailable(req, res, groupRows[0])) return;
-        await query(`INSERT INTO group_channels (group_id, name, icon, is_default, can_write, created_by)
-          SELECT g.id, 'kanal', 'fas fa-hashtag', 1, 1, g.owner_id
-          FROM groups g
-          WHERE g.id=$1 AND COALESCE(g.allow_chat, 0)=1
-            AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=g.id AND gm.user_id=$2)
-            AND NOT EXISTS (SELECT 1 FROM group_channels gc WHERE gc.group_id=g.id AND gc.is_default=1)
-          ON CONFLICT (group_id, name) DO NOTHING`, [groupRows[0].id, req.user.id]);
-        const result = await query(`
-          SELECT gc.id, gc.name, gc.icon, gc.description, gc.is_default,
-                 gc.can_view_history, gc.can_write, gc.visibility, gc.moderators_can_manage, gc.moderators_can_write, gc.created_by,
-                 u.username as created_by_username,
-                 COUNT(gcm.id) as message_count
-          FROM group_channels gc
-          LEFT JOIN users u ON gc.created_by = u.id
-          LEFT JOIN group_channel_messages gcm ON gc.id = gcm.channel_id
-          WHERE gc.group_id = $1
-          GROUP BY gc.id, u.id
-          ORDER BY gc.category_id NULLS FIRST, gc.position ASC, gc.is_default DESC, gc.created_at ASC
-        `, [groupRows[0].id]);
-        const { rows: memberRows } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [groupRows[0].id, req.user.id]);
-        const { rows: approvalRows } = await query('SELECT status FROM group_approval_requests WHERE group_id=$1 AND user_id=$2', [groupRows[0].id, req.user.id]);
-        const isPrivileged = Number(groupRows[0].owner_id) === Number(req.user.id) || memberRows[0]?.role === 'moderator';
-        const isPending = !memberRows.length && approvalRows[0]?.status === 'pending';
-        res.json(result.rows.filter(channel => isPrivileged || (isPending ? channel.visibility === 'approval_only' : channel.visibility !== 'approval_only')));
-      } catch (e) {
-        console.error('Kanal listesi hatası:', e.message);
-        res.status(500).json({ error: 'Kanal listesi alınamadı' });
-      }
-    });
+    app.post('/api/group/:slug/channels', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_channels');
+      if (!e) return;
+      const { hata, ayar } = await kanalAyarlari({ can_write: 1, visibility: 'all', ...req.body, name: req.body?.name || '' }, e.group.id);
+      if (hata) return res.status(400).json({ error: hata });
+      const { rows: durum } = await query('SELECT COUNT(*)::int AS adet, COALESCE(MAX(position),0)+1 AS sira FROM group_channels WHERE group_id=$1', [e.group.id]);
+      if (durum[0].adet >= 100) return res.status(400).json({ error: 'Bir grupta en fazla 100 kanal olabilir.' });
+      const { rows } = await query(
+        `INSERT INTO group_channels (group_id, name, icon, description, can_write, visibility, slow_mode_seconds, category_id, position, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [e.group.id, ayar.name, ayar.icon, ayar.description || '', ayar.can_write, ayar.visibility,
+          ayar.slow_mode_seconds || 0, ayar.category_id || null, durum[0].sira, req.user.id]);
+      await grupDuzeniDegisti(e.group);
+      res.json(rows[0]);
+    }));
 
-    // Kanal oluştur
-    app.post('/api/group/:slug/channels', authMiddleware, async (req, res) => {
-      try {
-        const { slug } = req.params;
-        const { name, icon = 'fas fa-hashtag', description = '' } = req.body;
-        if (!name || !name.trim()) return res.status(400).json({ error: 'Kanal adı gerekli' });
+    app.put('/api/group/:slug/channel/:channelId', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_channels');
+      if (!e) return;
+      const kanal = await grupKanali(e.group, req.params.channelId);
+      if (!kanal) return res.status(404).json({ error: 'Kanal bulunamadı' });
+      const { hata, ayar } = await kanalAyarlari({ can_write: kanal.can_write, visibility: kanal.visibility || 'all', ...req.body }, e.group.id);
+      if (hata) return res.status(400).json({ error: hata });
+      if (Number(kanal.is_default) === 1 && ayar.visibility !== 'all') return res.status(400).json({ error: 'Ana kanal herkese açık kalmalı.' });
+      const alanlar = Object.keys(ayar);
+      const { rows } = await query(
+        `UPDATE group_channels SET ${alanlar.map((alan, i) => `${alan}=$${i + 2}`).join(', ')}, updated_at=NOW() WHERE id=$1 RETURNING *`,
+        [kanal.id, ...alanlar.map(alan => ayar[alan])]);
+      await grupDuzeniDegisti(e.group);
+      res.json(rows[0]);
+    }));
 
-        const groupRes = await query('SELECT id, owner_id FROM groups WHERE slug = $1', [slug]);
-        if (groupRes.rows.length === 0) return res.status(404).json({ error: 'Grup bulunamadı' });
-        const groupId = groupRes.rows[0].id;
-        const ownerId = groupRes.rows[0].owner_id;
+    app.delete('/api/group/:slug/channel/:channelId', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_channels');
+      if (!e) return;
+      const kanal = await grupKanali(e.group, req.params.channelId);
+      if (!kanal) return res.status(404).json({ error: 'Kanal bulunamadı' });
+      if (Number(kanal.is_default) === 1) return res.status(400).json({ error: 'Ana kanal silinemez.' });
+      await query('DELETE FROM group_channel_reads WHERE channel_id=$1', [kanal.id]);
+      await query('DELETE FROM group_channels WHERE id=$1', [kanal.id]);
+      await grupDuzeniDegisti(e.group);
+      res.json({ ok: true });
+    }));
 
-        // Sadece sahibi ve moderatörler kanal oluşturabilir
-        const memberRes = await query(
-          'SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2',
-          [groupId, req.user.id]
-        );
-        if (!memberRes.rows.length || memberRes.rows[0].role !== 'owner') {
-          return res.status(403).json({ error: 'Kanal oluşturmak için yetkiniz yok' });
-        }
+    app.post('/api/group/:slug/channel/:channelId/read', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res);
+      if (!e) return;
+      const kanal = await grupKanali(e.group, req.params.channelId);
+      if (!kanal || !kanalGorunur(e, kanal)) return res.status(404).json({ error: 'Kanal bulunamadı' });
+      await query(
+        `INSERT INTO group_channel_reads (channel_id, user_id, last_read_message_id)
+         SELECT $1, $2, COALESCE(MAX(id),0) FROM group_messages WHERE channel_id=$1
+         ON CONFLICT (channel_id, user_id) DO UPDATE SET
+           last_read_message_id=GREATEST(group_channel_reads.last_read_message_id, EXCLUDED.last_read_message_id), updated_at=NOW()`,
+        [kanal.id, req.user.id]);
+      res.json({ ok: true });
+    }));
 
-        const result = await query(
-          `INSERT INTO group_channels (group_id, name, icon, description, created_by) 
-           VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-          [groupId, name.trim(), icon, description, req.user.id]
-        );
+    // ===== KATEGORİLER =====
+    app.post('/api/group/:slug/categories', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_channels');
+      if (!e) return;
+      const ad = String(req.body?.name || '').trim().slice(0, 40);
+      if (!ad) return res.status(400).json({ error: 'Kategori adı gerekli.' });
+      const { rows } = await query(
+        `INSERT INTO group_channel_categories (group_id, name, position)
+         SELECT $1, $2, COALESCE(MAX(position),0)+1 FROM group_channel_categories WHERE group_id=$1 RETURNING *`, [e.group.id, ad]);
+      await grupDuzeniDegisti(e.group);
+      res.json(rows[0]);
+    }));
 
-        res.json(result.rows[0]);
-      } catch (e) {
-        console.error('Kanal oluşturma hatası:', e.message);
-        res.status(500).json({ error: 'Kanal oluşturulamadı' });
-      }
-    });
+    app.put('/api/group/:slug/categories/:categoryId', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_channels');
+      if (!e) return;
+      const ad = String(req.body?.name || '').trim().slice(0, 40);
+      if (!ad) return res.status(400).json({ error: 'Kategori adı gerekli.' });
+      const { rows } = await query('UPDATE group_channel_categories SET name=$1 WHERE id=$2 AND group_id=$3 RETURNING *', [ad, Number(req.params.categoryId) || 0, e.group.id]);
+      if (!rows.length) return res.status(404).json({ error: 'Kategori bulunamadı.' });
+      await grupDuzeniDegisti(e.group);
+      res.json(rows[0]);
+    }));
 
-    // Kanal güncelle
-    app.put('/api/group/:slug/channel/:channelId', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId } = req.params;
-        const { name, icon, description, can_write, can_view_history, visibility, moderators_can_manage, moderators_can_write } = req.body;
-
-        const channelRes = await query(
-          `SELECT gc.* FROM group_channels gc
-           JOIN groups g ON gc.group_id = g.id
-           WHERE gc.id = $1 AND g.slug = $2`,
-          [channelId, slug]
-        );
-        if (!channelRes.rows.length) return res.status(404).json({ error: 'Kanal bulunamadı' });
-
-        const groupId = channelRes.rows[0].group_id;
-        const memberRes = await query(
-          'SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2',
-          [groupId, req.user.id]
-        );
-        const access = await authorizeChannel(req, res, slug, channelId, 'manage');
-        if (!access) return;
-
-        const updates = [];
-        const values = [];
-        let paramNum = 1;
-        if (name) { updates.push(`name = $${paramNum++}`); values.push(name); }
-        if (icon) { updates.push(`icon = $${paramNum++}`); values.push(icon); }
-        if (description !== undefined) { updates.push(`description = $${paramNum++}`); values.push(description); }
-        if (can_write !== undefined) { updates.push(`can_write = $${paramNum++}`); values.push(can_write); }
-        if (can_view_history !== undefined) { updates.push(`can_view_history = $${paramNum++}`); values.push(can_view_history); }
-        if (visibility) { updates.push(`visibility = $${paramNum++}`); values.push(visibility); }
-        if (moderators_can_manage !== undefined) { updates.push(`moderators_can_manage = $${paramNum++}`); values.push(moderators_can_manage); }
-        if (moderators_can_write !== undefined) { updates.push(`moderators_can_write = $${paramNum++}`); values.push(moderators_can_write); }
-        
-        values.push(channelId);
-        const result = await query(
-          `UPDATE group_channels SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramNum} RETURNING *`,
-          values
-        );
-
-        res.json(result.rows[0]);
-      } catch (e) {
-        console.error('Kanal güncelleme hatası:', e.message);
-        res.status(500).json({ error: 'Kanal güncellenemedi' });
-      }
-    });
-
-    // Kanal sil
-    app.delete('/api/group/:slug/channel/:channelId', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId } = req.params;
-        const channelRes = await query(
-          `SELECT gc.* FROM group_channels gc
-           JOIN groups g ON gc.group_id = g.id
-           WHERE gc.id = $1 AND g.slug = $2`,
-          [channelId, slug]
-        );
-        if (!channelRes.rows.length) return res.status(404).json({ error: 'Kanal bulunamadı' });
-        if (channelRes.rows[0].is_default) return res.status(400).json({ error: 'Varsayılan kanal silinemez' });
-        const access = await authorizeChannel(req, res, slug, channelId, 'manage');
-        if (!access) return;
-
-        const groupId = channelRes.rows[0].group_id;
-        const memberRes = await query(
-          'SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2',
-          [groupId, req.user.id]
-        );
-
-        await query('DELETE FROM group_channels WHERE id = $1', [channelId]);
-        res.json({ success: true });
-      } catch (e) {
-        console.error('Kanal silme hatası:', e.message);
-        res.status(500).json({ error: 'Kanal silinemedi' });
-      }
-    });
-
-    // Kanal mesajları getir
-    app.get('/api/group/:slug/channel/:channelId/messages', optionalAuth, async (req, res) => {
-      try {
-        const { slug, channelId } = req.params;
-        const { limit = 50, offset = 0 } = req.query;
-
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        const channelRes = { rows: [access.channel] };
-        if (!Number(access.channel.can_view_history) && !access.isOwner) return res.json([]);
-
-        const result = await query(
-          `SELECT gcm.id, gcm.channel_id, gcm.user_id, u.username, u.avatar, 
-                  gcm.content, gcm.image_url, gcm.edited_at, gcm.created_at
-           FROM group_channel_messages gcm
-           LEFT JOIN users u ON gcm.user_id = u.id
-           WHERE gcm.channel_id = $1
-           ORDER BY gcm.created_at DESC, gcm.id DESC
-           LIMIT $2 OFFSET $3`,
-          [channelId, limit, offset]
-        );
-
-        res.json(result.rows.reverse());
-      } catch (e) {
-        console.error('Kanal mesajları hatası:', e.message);
-        res.status(500).json({ error: 'Mesajlar alınamadı' });
-      }
-    });
-
-    // Kanal mesajı gönder
-    app.post('/api/group/:slug/channel/:channelId/messages', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId } = req.params;
-        const { content, image_url = '' } = req.body;
-        const gorseller = Array.isArray(req.body.image_urls)
-          ? req.body.image_urls.filter(url => typeof url === 'string' && url).slice(0, 10)
-          : [];
-        const gif = typeof req.body.shared_gif_url === 'string' ? req.body.shared_gif_url.slice(0, 600) : '';
-        const sarkiId = Number(req.body.shared_song_id) || null;
-        const yanitId = Number(req.body.reply_to_id) || null;
-        if (!content && !image_url && !gorseller.length && !gif && !sarkiId) {
-          return res.status(400).json({ error: 'Mesaj içeriği gerekli' });
-        }
-
-        const access = await authorizeChannel(req, res, slug, channelId, 'write');
-        if (!access) return;
-        const groupId = access.channel.group_id;
-
-        // Yanitlanan mesaj gercekten bu kanalda mi?
-        if (yanitId) {
-          const { rows: yanit } = await query(
-            'SELECT id FROM group_channel_messages WHERE id=$1 AND channel_id=$2', [yanitId, channelId]
-          );
-          if (!yanit.length) return res.status(400).json({ error: 'Yanıtlanan mesaj bu kanalda değil.' });
-        }
-
-        // Yavas mod: ayni kullanici icin son mesajdan beri gecen sure.
-        const yavasMod = Number(access.channel.slow_mode_seconds) || 0;
-        if (yavasMod > 0 && !access.isOwner && !access.isMod) {
-          const { rows: son } = await query(
-            'SELECT created_at FROM group_channel_messages WHERE channel_id=$1 AND user_id=$2 ORDER BY id DESC LIMIT 1',
-            [channelId, req.user.id]
-          );
-          if (son.length) {
-            const gecen = (Date.now() - new Date(son[0].created_at).getTime()) / 1000;
-            if (gecen < yavasMod) {
-              return res.status(429).json({
-                error: `Yavaş mod açık. ${Math.ceil(yavasMod - gecen)} saniye sonra tekrar yazabilirsin.`,
-                retry_after: Math.ceil(yavasMod - gecen)
-              });
-            }
-          }
-        }
-
-        const result = await query(
-          `INSERT INTO group_channel_messages (channel_id, user_id, content, image_url, image_urls, shared_gif_url, shared_song_id, reply_to_id)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8) RETURNING *`,
-          [channelId, req.user.id, content || '', image_url, JSON.stringify(gorseller), gif, sarkiId, yanitId]
-        );
-        const { rows: messageRows } = await query(
-          `SELECT gcm.*, u.username, u.avatar
-           FROM group_channel_messages gcm
-           LEFT JOIN users u ON u.id = gcm.user_id
-           WHERE gcm.id = $1`,
-          [result.rows[0].id]
-        );
-        const message = messageRows[0];
-
-        const recipientIds = new Set([String(access.channel.owner_id), String(req.user.id)]);
-        if (access.channel.visibility === 'approval_only') {
-          const { rows: pendingMembers } = await query(
-            `SELECT user_id FROM group_approval_requests WHERE group_id=$1 AND status='pending'`,
-            [groupId]
-          );
-          pendingMembers.forEach(member => recipientIds.add(String(member.user_id)));
-        } else {
-          const { rows: groupMembers } = await query('SELECT user_id FROM group_members WHERE group_id=$1', [groupId]);
-          groupMembers.forEach(member => recipientIds.add(String(member.user_id)));
-        }
-        const memberRooms = [...recipientIds].map(userId => `user:${userId}`);
-        io.to(memberRooms).emit('group-channel:message', {
-          slug,
-          channelId: message.channel_id,
-          messageId: message.id,
-          message
-        });
-        const channelPreview = content.trim() || (image_url ? 'Fotoğraf' : 'Yeni mesaj');
-        void Promise.all([...recipientIds]
-          .filter(userId => userId !== String(req.user.id))
-          .map(userId => sendWebPushToUser(userId, 'communities', {
-            messageId: message.id,
-            thread: `channel-${message.channel_id}`,
-            title: `${req.user.nickname || req.user.username} · CigCig grup kanalı`,
-            body: channelPreview,
-            url: `/grup/${encodeURIComponent(slug)}`
-          })))
-          .catch(error => console.error('[web-push] Group channel delivery failed:', error.message));
-        res.json(message);
-      } catch (e) {
-        console.error('Mesaj gönderme hatası:', e.message);
-        res.status(500).json({ error: 'Mesaj gönderilemedi' });
-      }
-    });
-
-    // ===== GRUP KANALLARI: DM SEVIYESINDE MESAJ OZELLIKLERI =====
-    // Kanal mesaji okuma sorgusu: yanit onizlemesi, tepkiler, kisisel silme.
-    const KANAL_MESAJ_SELECT = `
-      SELECT m.id, m.channel_id, m.user_id, u.username, u.nickname, u.avatar, u.avatar_removed,
-             m.content, m.image_url, m.image_urls, m.shared_gif_url, m.shared_song_id,
-             m.is_pinned, m.pinned_at, m.deleted_for_all, m.edited_at, m.created_at,
-             y.id AS reply_id, y.content AS reply_content, y.user_id AS reply_user_id,
-             yu.username AS reply_username,
-             COALESCE(tepki.liste, '[]'::json) AS reactions
-      FROM group_channel_messages m
-      LEFT JOIN users u ON u.id = m.user_id
-      LEFT JOIN group_channel_messages y ON y.id = m.reply_to_id
-      LEFT JOIN users yu ON yu.id = y.user_id
-      LEFT JOIN LATERAL (
-        SELECT json_agg(json_build_object('emoji', t.emoji, 'count', t.adet, 'mine', t.benim)) AS liste
-        FROM (
-          SELECT r.emoji, COUNT(*)::int AS adet, BOOL_OR(r.user_id = $2) AS benim
-          FROM group_channel_message_reactions r
-          WHERE r.message_id = m.id
-          GROUP BY r.emoji
-          ORDER BY COUNT(*) DESC
-        ) t
-      ) tepki ON TRUE`;
-
-    // DIKKAT: siralamada id de olmali. Ayni saniyede gelen mesajlarda
-    // yalnizca created_at ile siralama kararsiz kaliyor ve mesajlar
-    // karisik gorunuyordu.
-    app.get('/api/group/:slug/channel/:channelId/messages/v2', optionalAuth, async (req, res) => {
-      try {
-        const { slug, channelId } = req.params;
-        const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 200);
-        const offset = Math.min(Math.max(Number.parseInt(req.query.offset, 10) || 0, 0), 100000);
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        if (!Number(access.channel.can_view_history) && !access.isOwner) return res.json([]);
-        const { rows } = await query(
-          `${KANAL_MESAJ_SELECT}
-           WHERE m.channel_id = $1
-             AND NOT EXISTS (SELECT 1 FROM group_channel_message_deletions d
-                             WHERE d.message_id = m.id AND d.user_id = $2)
-           ORDER BY m.created_at DESC, m.id DESC
-           LIMIT $3 OFFSET $4`,
-          [channelId, req.user.id, limit, offset]
-        );
-        res.json(rows.reverse());
-      } catch (e) {
-        console.error('[grup] kanal mesajlari okunamadi:', e.message);
-        res.status(500).json({ error: 'Mesajlar alınamadı' });
-      }
-    });
-
-    // Mesaj duzenleme — yalnizca sahibi.
-    app.put('/api/group/:slug/channel/:channelId/messages/:messageId', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId, messageId } = req.params;
-        const icerik = String(req.body.content || '').trim();
-        if (!icerik) return res.status(400).json({ error: 'Mesaj boş olamaz.' });
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        const { rows } = await query(
-          'SELECT user_id, deleted_for_all FROM group_channel_messages WHERE id=$1 AND channel_id=$2',
-          [messageId, channelId]
-        );
-        if (!rows.length) return res.status(404).json({ error: 'Mesaj bulunamadı.' });
-        if (Number(rows[0].user_id) !== Number(req.user.id)) {
-          return res.status(403).json({ error: 'Sadece kendi mesajını düzenleyebilirsin.' });
-        }
-        if (Number(rows[0].deleted_for_all) === 1) {
-          return res.status(400).json({ error: 'Silinmiş mesaj düzenlenemez.' });
-        }
-        await query('UPDATE group_channel_messages SET content=$1, edited_at=NOW() WHERE id=$2', [icerik, messageId]);
-        io.to(`group-channel:${channelId}`).emit('group-channel:message-edited', {
-          slug, channelId: Number(channelId), messageId: Number(messageId), content: icerik
-        });
-        res.json({ ok: true, content: icerik });
-      } catch (e) {
-        res.status(500).json({ error: 'Mesaj düzenlenemedi: ' + e.message });
-      }
-    });
-
-    // Mesaj silme — "benden sil" veya "herkesten sil" (DM'deki mantigin aynisi).
-    app.delete('/api/group/:slug/channel/:channelId/messages/:messageId', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId, messageId } = req.params;
-        const herkesten = String(req.query.scope || req.body?.scope || 'me') === 'all';
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        const { rows } = await query(
-          'SELECT user_id FROM group_channel_messages WHERE id=$1 AND channel_id=$2',
-          [messageId, channelId]
-        );
-        if (!rows.length) return res.status(404).json({ error: 'Mesaj bulunamadı.' });
-        const sahibi = Number(rows[0].user_id) === Number(req.user.id);
-        if (herkesten) {
-          // Herkesten silme: mesaj sahibi, grup sahibi ya da moderator.
-          if (!sahibi && !access.isOwner && !access.isMod) {
-            return res.status(403).json({ error: 'Bu mesajı herkesten silemezsin.' });
-          }
-          await query(
-            "UPDATE group_channel_messages SET deleted_for_all=1, content='', image_url='', image_urls='[]'::jsonb, shared_gif_url='' WHERE id=$1",
-            [messageId]
-          );
-          io.to(`group-channel:${channelId}`).emit('group-channel:message-deleted', {
-            slug, channelId: Number(channelId), messageId: Number(messageId), scope: 'all'
-          });
-        } else {
-          await query(
-            `INSERT INTO group_channel_message_deletions (message_id, user_id) VALUES ($1,$2)
-             ON CONFLICT (message_id, user_id) DO NOTHING`,
-            [messageId, req.user.id]
-          );
-        }
-        res.json({ ok: true, scope: herkesten ? 'all' : 'me' });
-      } catch (e) {
-        res.status(500).json({ error: 'Mesaj silinemedi: ' + e.message });
-      }
-    });
-
-    // Tepki ekle/kaldir (ayni emojiye tekrar basinca kalkar).
-    app.post('/api/group/:slug/channel/:channelId/messages/:messageId/reaction', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId, messageId } = req.params;
-        const emoji = String(req.body.emoji || '').trim().slice(0, 16);
-        if (!emoji) return res.status(400).json({ error: 'Emoji gerekli.' });
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        const { rows: mevcut } = await query(
-          'SELECT id FROM group_channel_message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3',
-          [messageId, req.user.id, emoji]
-        );
-        if (mevcut.length) {
-          await query('DELETE FROM group_channel_message_reactions WHERE id=$1', [mevcut[0].id]);
-        } else {
-          await query(
-            `INSERT INTO group_channel_message_reactions (message_id, user_id, emoji) VALUES ($1,$2,$3)
-             ON CONFLICT (message_id, user_id, emoji) DO NOTHING`,
-            [messageId, req.user.id, emoji]
-          );
-        }
-        const { rows: ozet } = await query(
-          `SELECT emoji, COUNT(*)::int AS count, BOOL_OR(user_id=$2) AS mine
-           FROM group_channel_message_reactions WHERE message_id=$1
-           GROUP BY emoji ORDER BY COUNT(*) DESC`,
-          [messageId, req.user.id]
-        );
-        io.to(`group-channel:${channelId}`).emit('group-channel:reaction', {
-          slug, channelId: Number(channelId), messageId: Number(messageId)
-        });
-        res.json({ ok: true, added: !mevcut.length, reactions: ozet });
-      } catch (e) {
-        res.status(500).json({ error: 'Tepki kaydedilemedi: ' + e.message });
-      }
-    });
-
-    // Mesaj sabitleme — yonetim yetkisi ister.
-    app.post('/api/group/:slug/channel/:channelId/messages/:messageId/pin', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId, messageId } = req.params;
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        if (!access.isOwner && !access.isMod) {
-          return res.status(403).json({ error: 'Mesaj sabitlemek için yetkin yok.' });
-        }
-        const sabitle = req.body.pinned !== false;
-        await query(
-          'UPDATE group_channel_messages SET is_pinned=$1, pinned_at=CASE WHEN $1=1 THEN NOW() ELSE NULL END WHERE id=$2 AND channel_id=$3',
-          [sabitle ? 1 : 0, messageId, channelId]
-        );
-        res.json({ ok: true, pinned: sabitle });
-      } catch (e) {
-        res.status(500).json({ error: 'Sabitlenemedi: ' + e.message });
-      }
-    });
-
-    app.get('/api/group/:slug/channel/:channelId/pinned', optionalAuth, async (req, res) => {
-      try {
-        const { slug, channelId } = req.params;
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        const { rows } = await query(
-          `${KANAL_MESAJ_SELECT}
-           WHERE m.channel_id = $1 AND m.is_pinned = 1 AND m.deleted_for_all = 0
-           ORDER BY m.pinned_at DESC NULLS LAST, m.id DESC
-           LIMIT 50`,
-          [channelId, req.user.id]
-        );
-        res.json(rows);
-      } catch (e) {
-        res.status(500).json({ error: 'Sabitlenenler alınamadı.' });
-      }
-    });
-
-    // Okundu isareti ve okunmamis sayilari
-    app.post('/api/group/:slug/channel/:channelId/read', authMiddleware, async (req, res) => {
-      try {
-        const { slug, channelId } = req.params;
-        const access = await authorizeChannel(req, res, slug, channelId, 'read');
-        if (!access) return;
-        const { rows } = await query(
-          'SELECT COALESCE(MAX(id),0) AS son FROM group_channel_messages WHERE channel_id=$1',
-          [channelId]
-        );
-        await query(
-          `INSERT INTO group_channel_reads (channel_id, user_id, last_read_message_id)
-           VALUES ($1,$2,$3)
-           ON CONFLICT (channel_id, user_id)
-           DO UPDATE SET last_read_message_id = GREATEST(group_channel_reads.last_read_message_id, EXCLUDED.last_read_message_id), updated_at = NOW()`,
-          [channelId, req.user.id, rows[0].son]
-        );
-        res.json({ ok: true, lastRead: Number(rows[0].son) });
-      } catch (e) {
-        res.status(500).json({ error: 'Okundu bilgisi yazılamadı.' });
-      }
-    });
-
-    app.get('/api/group/:slug/unread', authMiddleware, async (req, res) => {
-      try {
-        const { rows: grup } = await query('SELECT id FROM groups WHERE slug=$1', [req.params.slug]);
-        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-        const { rows } = await query(
-          `SELECT c.id,
-                  (SELECT COUNT(*)::int FROM group_channel_messages m
-                   WHERE m.channel_id = c.id
-                     AND m.id > COALESCE(r.last_read_message_id, 0)
-                     AND m.user_id <> $2
-                     AND m.deleted_for_all = 0
-                     AND NOT EXISTS (SELECT 1 FROM group_channel_message_deletions d
-                                     WHERE d.message_id = m.id AND d.user_id = $2)
-                  ) AS unread
-           FROM group_channels c
-           LEFT JOIN group_channel_reads r ON r.channel_id = c.id AND r.user_id = $2
-           WHERE c.group_id = $1`,
-          [grup[0].id, req.user.id]
-        );
-        res.json(Object.fromEntries(rows.map(row => [row.id, Number(row.unread) || 0])));
-      } catch (e) {
-        res.json({});
-      }
-    });
+    // Kategori silinince kanallar kaybolmaz, kategorisiz kalir.
+    app.delete('/api/group/:slug/categories/:categoryId', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_channels');
+      if (!e) return;
+      const id = Number(req.params.categoryId) || 0;
+      await query('UPDATE group_channels SET category_id=NULL WHERE category_id=$1 AND group_id=$2', [id, e.group.id]);
+      await query('DELETE FROM group_channel_categories WHERE id=$1 AND group_id=$2', [id, e.group.id]);
+      await grupDuzeniDegisti(e.group);
+      res.json({ ok: true });
+    }));
 
     // ===== ROLLER =====
-    const GRUP_YETKILERI = [
-      'manage_channels', 'manage_roles', 'manage_members', 'kick_members',
-      'ban_members', 'delete_messages', 'pin_messages', 'mention_everyone',
-      'attach_files', 'add_reactions'
-    ];
+    // Kimse kendinde olmayan bir yetkiyi dagitamaz ya da o yetkiyi tasiyan role dokunamaz.
+    const rolKapsamDisi = (e, izinler) => !e.isOwner && GRUP_YETKILERI.some(yetki => izinler?.[yetki] === true && !e.izin[yetki]);
+    const rolGovdesi = govde => ({
+      ad: String(govde?.name || '').trim().slice(0, 30),
+      renk: /^#[0-9a-fA-F]{6}$/.test(String(govde?.color || '')) ? govde.color : '#99aab5',
+      ayri: govde?.hoisted === false ? 0 : 1,
+      izinler: Object.fromEntries(GRUP_YETKILERI.map(yetki => [yetki, govde?.permissions?.[yetki] === true]))
+    });
 
-    const grupYoneticisiMi = async (slug, userId) => {
-      const { rows } = await query('SELECT id, owner_id FROM groups WHERE slug=$1', [slug]);
-      if (!rows.length) return null;
-      const grupId = rows[0].id;
-      if (Number(rows[0].owner_id) === Number(userId)) return { grupId, isOwner: true };
-      const { rows: uye } = await query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2', [grupId, userId]);
-      if (uye[0]?.role === 'moderator') return { grupId, isOwner: false };
-      // Rolünden gelen yetki de kabul edilir.
-      const { rows: rolYetki } = await query(
-        `SELECT 1 FROM group_member_roles mr JOIN group_roles r ON r.id=mr.role_id
-         WHERE mr.group_id=$1 AND mr.user_id=$2 AND (r.permissions->>'manage_roles')='true' LIMIT 1`,
-        [grupId, userId]
-      );
-      return rolYetki.length ? { grupId, isOwner: false } : null;
+    app.post('/api/group/:slug/roles', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_roles');
+      if (!e) return;
+      const rol = rolGovdesi(req.body);
+      if (!rol.ad) return res.status(400).json({ error: 'Rol adı gerekli.' });
+      if (rolKapsamDisi(e, rol.izinler)) return res.status(403).json({ error: 'Kendinde olmayan bir yetkiyi veremezsin.' });
+      const { rows } = await query(
+        `INSERT INTO group_roles (group_id, name, color, position, is_hoisted, permissions) VALUES ($1,$2,$3,10,$4,$5::jsonb) RETURNING *`,
+        [e.group.id, rol.ad, rol.renk, rol.ayri, JSON.stringify(rol.izinler)]);
+      await grupDuzeniDegisti(e.group);
+      res.json(rows[0]);
+    }));
+
+    const rolBul = async (e, id, res) => {
+      const { rows } = await query('SELECT * FROM group_roles WHERE id=$1 AND group_id=$2', [Number(id) || 0, e.group.id]);
+      if (!rows.length) { res.status(404).json({ error: 'Rol bulunamadı.' }); return null; }
+      if (rolKapsamDisi(e, rows[0].permissions)) { res.status(403).json({ error: 'Bu rol senin yetkinin üstünde.' }); return null; }
+      return rows[0];
     };
 
-    app.get('/api/group/:slug/roles', authMiddleware, async (req, res) => {
-      try {
-        const { rows: grup } = await query('SELECT id FROM groups WHERE slug=$1', [req.params.slug]);
-        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-        const { rows } = await query(
-          `SELECT r.*, (SELECT COUNT(*)::int FROM group_member_roles mr WHERE mr.role_id=r.id) AS member_count
-           FROM group_roles r WHERE r.group_id=$1 ORDER BY r.position DESC, r.id ASC`,
-          [grup[0].id]
-        );
-        res.json(rows);
-      } catch (e) {
-        res.json([]);
-      }
-    });
+    app.put('/api/group/:slug/roles/:roleId', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_roles');
+      if (!e) return;
+      const eski = await rolBul(e, req.params.roleId, res);
+      if (!eski) return;
+      const rol = rolGovdesi(req.body);
+      if (!rol.ad) return res.status(400).json({ error: 'Rol adı gerekli.' });
+      if (rolKapsamDisi(e, rol.izinler)) return res.status(403).json({ error: 'Kendinde olmayan bir yetkiyi veremezsin.' });
+      const { rows } = await query('UPDATE group_roles SET name=$1, color=$2, is_hoisted=$3, permissions=$4::jsonb WHERE id=$5 RETURNING *',
+        [rol.ad, rol.renk, rol.ayri, JSON.stringify(rol.izinler), eski.id]);
+      await grupDuzeniDegisti(e.group);
+      res.json(rows[0]);
+    }));
 
-    app.post('/api/group/:slug/roles', authMiddleware, async (req, res) => {
-      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
-      if (!yetki) return res.status(403).json({ error: 'Rol oluşturma yetkin yok.' });
-      const ad = String(req.body.name || '').trim().slice(0, 40);
-      if (!ad) return res.status(400).json({ error: 'Rol adı gerekli.' });
-      const renk = /^#[0-9a-fA-F]{6}$/.test(String(req.body.color || '')) ? req.body.color : '#99aab5';
-      const izinler = {};
-      for (const anahtar of GRUP_YETKILERI) izinler[anahtar] = req.body.permissions?.[anahtar] === true;
-      try {
-        const { rows } = await query(
-          `INSERT INTO group_roles (group_id, name, color, position, is_hoisted, permissions)
-           VALUES ($1,$2,$3,$4,$5,$6::jsonb) RETURNING *`,
-          [yetki.grupId, ad, renk, Math.min(Math.max(Number(req.body.position) || 0, 0), 1000),
-           req.body.hoisted ? 1 : 0, JSON.stringify(izinler)]
-        );
-        res.json(rows[0]);
-      } catch (e) {
-        if (e.code === '23505') return res.status(409).json({ error: 'Bu isimde bir rol zaten var.' });
-        res.status(500).json({ error: 'Rol oluşturulamadı: ' + e.message });
-      }
-    });
+    app.delete('/api/group/:slug/roles/:roleId', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_roles');
+      if (!e) return;
+      const rol = await rolBul(e, req.params.roleId, res);
+      if (!rol) return;
+      await query('DELETE FROM group_member_roles WHERE role_id=$1', [rol.id]);
+      await query('DELETE FROM group_roles WHERE id=$1', [rol.id]);
+      await grupDuzeniDegisti(e.group);
+      res.json({ ok: true });
+    }));
 
-    app.put('/api/group/:slug/roles/:roleId', authMiddleware, async (req, res) => {
-      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
-      if (!yetki) return res.status(403).json({ error: 'Rol düzenleme yetkin yok.' });
-      const izinler = {};
-      for (const anahtar of GRUP_YETKILERI) izinler[anahtar] = req.body.permissions?.[anahtar] === true;
-      try {
-        const { rows } = await query(
-          `UPDATE group_roles SET
-             name = COALESCE(NULLIF($3,''), name),
-             color = CASE WHEN $4 ~ '^#[0-9a-fA-F]{6}$' THEN $4 ELSE color END,
-             position = COALESCE($5, position),
-             is_hoisted = $6,
-             permissions = $7::jsonb
-           WHERE id=$1 AND group_id=$2 RETURNING *`,
-          [req.params.roleId, yetki.grupId, String(req.body.name || '').trim().slice(0, 40),
-           String(req.body.color || ''), Number.isFinite(Number(req.body.position)) ? Number(req.body.position) : null,
-           req.body.hoisted ? 1 : 0, JSON.stringify(izinler)]
-        );
-        if (!rows.length) return res.status(404).json({ error: 'Rol bulunamadı.' });
-        res.json(rows[0]);
-      } catch (e) {
-        res.status(500).json({ error: 'Rol kaydedilemedi: ' + e.message });
+    app.post('/api/group/:slug/members/:userId/roles', authMiddleware, guvenli(async (req, res) => {
+      const e = await grupKapisi(req, res, 'manage_roles');
+      if (!e) return;
+      const rol = await rolBul(e, req.body?.roleId, res);
+      if (!rol) return;
+      const uyeId = Number(req.params.userId) || 0;
+      const { rows: uye } = await query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2', [e.group.id, uyeId]);
+      if (!uye.length) return res.status(404).json({ error: 'Üye bulunamadı' });
+      if (req.body.remove === true) {
+        await query('DELETE FROM group_member_roles WHERE group_id=$1 AND user_id=$2 AND role_id=$3', [e.group.id, uyeId, rol.id]);
+      } else {
+        await query(`INSERT INTO group_member_roles (group_id, user_id, role_id) VALUES ($1,$2,$3)
+          ON CONFLICT (group_id, user_id, role_id) DO NOTHING`, [e.group.id, uyeId, rol.id]);
       }
-    });
-
-    app.delete('/api/group/:slug/roles/:roleId', authMiddleware, async (req, res) => {
-      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
-      if (!yetki) return res.status(403).json({ error: 'Rol silme yetkin yok.' });
-      try {
-        await query('DELETE FROM group_roles WHERE id=$1 AND group_id=$2', [req.params.roleId, yetki.grupId]);
-        res.json({ ok: true });
-      } catch (e) {
-        res.status(500).json({ error: 'Rol silinemedi: ' + e.message });
-      }
-    });
-
-    app.post('/api/group/:slug/members/:userId/roles', authMiddleware, async (req, res) => {
-      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
-      if (!yetki) return res.status(403).json({ error: 'Rol atama yetkin yok.' });
-      const rolId = Number(req.body.roleId);
-      if (!Number.isFinite(rolId)) return res.status(400).json({ error: 'Rol geçersiz.' });
-      try {
-        const { rows: rol } = await query('SELECT id FROM group_roles WHERE id=$1 AND group_id=$2', [rolId, yetki.grupId]);
-        if (!rol.length) return res.status(404).json({ error: 'Rol bu gruba ait değil.' });
-        if (req.body.remove === true) {
-          await query('DELETE FROM group_member_roles WHERE group_id=$1 AND user_id=$2 AND role_id=$3',
-            [yetki.grupId, req.params.userId, rolId]);
-        } else {
-          await query(
-            `INSERT INTO group_member_roles (group_id, user_id, role_id) VALUES ($1,$2,$3)
-             ON CONFLICT (group_id, user_id, role_id) DO NOTHING`,
-            [yetki.grupId, req.params.userId, rolId]
-          );
-        }
-        res.json({ ok: true });
-      } catch (e) {
-        res.status(500).json({ error: 'Rol atanamadı: ' + e.message });
-      }
-    });
-
-    // Uye listesi: roller, renkler ve one cikarma sirasina gore
-    app.get('/api/group/:slug/members/detailed', authMiddleware, async (req, res) => {
-      try {
-        const { rows: grup } = await query('SELECT id, owner_id FROM groups WHERE slug=$1', [req.params.slug]);
-        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-        const { rows } = await query(
-          `SELECT gm.user_id, u.username, u.nickname, u.avatar, u.avatar_removed, gm.role AS legacy_role,
-                  COALESCE(ust.name, 'Üye') AS role_name,
-                  COALESCE(ust.color, '#99aab5') AS role_color,
-                  COALESCE(ust.is_hoisted, 0) AS hoisted,
-                  COALESCE(ust.position, -1) AS role_position,
-                  COALESCE(tum.liste, '[]'::json) AS roles
-           FROM group_members gm
-           JOIN users u ON u.id = gm.user_id AND COALESCE(u.is_deleted,0)=0
-           LEFT JOIN LATERAL (
-             SELECT r.name, r.color, r.is_hoisted, r.position
-             FROM group_member_roles mr JOIN group_roles r ON r.id = mr.role_id
-             WHERE mr.group_id = gm.group_id AND mr.user_id = gm.user_id
-             ORDER BY r.position DESC LIMIT 1
-           ) ust ON TRUE
-           LEFT JOIN LATERAL (
-             SELECT json_agg(json_build_object('id', r.id, 'name', r.name, 'color', r.color) ORDER BY r.position DESC) AS liste
-             FROM group_member_roles mr JOIN group_roles r ON r.id = mr.role_id
-             WHERE mr.group_id = gm.group_id AND mr.user_id = gm.user_id
-           ) tum ON TRUE
-           WHERE gm.group_id = $1
-           ORDER BY COALESCE(ust.is_hoisted,0) DESC, COALESCE(ust.position,-1) DESC, LOWER(u.username) ASC`,
-          [grup[0].id]
-        );
-        res.json({ owner_id: grup[0].owner_id, members: rows });
-      } catch (e) {
-        console.error('[grup] uye listesi:', e.message);
-        res.status(500).json({ error: 'Üyeler alınamadı.' });
-      }
-    });
-
-    // ===== KANAL KATEGORILERI =====
-    app.get('/api/group/:slug/categories', authMiddleware, async (req, res) => {
-      try {
-        const { rows: grup } = await query('SELECT id FROM groups WHERE slug=$1', [req.params.slug]);
-        if (!grup.length) return res.status(404).json({ error: 'Grup bulunamadı' });
-        const { rows } = await query(
-          'SELECT * FROM group_channel_categories WHERE group_id=$1 ORDER BY position ASC, id ASC',
-          [grup[0].id]
-        );
-        res.json(rows);
-      } catch (e) {
-        res.json([]);
-      }
-    });
-
-    app.post('/api/group/:slug/categories', authMiddleware, async (req, res) => {
-      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
-      if (!yetki) return res.status(403).json({ error: 'Kategori oluşturma yetkin yok.' });
-      const ad = String(req.body.name || '').trim().slice(0, 50);
-      if (!ad) return res.status(400).json({ error: 'Kategori adı gerekli.' });
-      try {
-        const { rows } = await query(
-          'INSERT INTO group_channel_categories (group_id, name, position) VALUES ($1,$2,$3) RETURNING *',
-          [yetki.grupId, ad, Math.min(Math.max(Number(req.body.position) || 0, 0), 1000)]
-        );
-        res.json(rows[0]);
-      } catch (e) {
-        if (e.code === '23505') return res.status(409).json({ error: 'Bu isimde bir kategori zaten var.' });
-        res.status(500).json({ error: 'Kategori oluşturulamadı: ' + e.message });
-      }
-    });
-
-    app.delete('/api/group/:slug/categories/:categoryId', authMiddleware, async (req, res) => {
-      const yetki = await grupYoneticisiMi(req.params.slug, req.user.id);
-      if (!yetki) return res.status(403).json({ error: 'Kategori silme yetkin yok.' });
-      try {
-        // Kategori silinince kanallar kaybolmaz, kategorisiz kalir.
-        await query('UPDATE group_channels SET category_id=NULL WHERE category_id=$1 AND group_id=$2',
-          [req.params.categoryId, yetki.grupId]);
-        await query('DELETE FROM group_channel_categories WHERE id=$1 AND group_id=$2',
-          [req.params.categoryId, yetki.grupId]);
-        res.json({ ok: true });
-      } catch (e) {
-        res.status(500).json({ error: 'Kategori silinemedi: ' + e.message });
-      }
-    });
+      await grupDuzeniDegisti(e.group);
+      res.json({ ok: true });
+    }));
 
     // Onay sistemi: aktif et/deaktif et
     app.post('/api/group/:slug/approval/toggle', authMiddleware, async (req, res) => {
@@ -22791,7 +22427,7 @@ initDb().then(() => {
              ON CONFLICT (group_id, user_id) DO NOTHING`,
             [groupId, userId]
           );
-          await query('UPDATE groups SET member_count = member_count + 1 WHERE id=$1', [groupId]);
+          await query('UPDATE groups SET member_count = (SELECT COUNT(*) FROM group_members WHERE group_id=$1) WHERE id=$1', [groupId]);
           await query(
             `UPDATE group_approval_requests SET status = 'approved', reviewed_by = $1, reviewed_at = NOW() WHERE id = $2`,
             [req.user.id, requestId]
@@ -22811,6 +22447,16 @@ initDb().then(() => {
     });
 
     // ===== KANAL SİSTEMİ API'LAR SONU =====
+
+    // DIKKAT: Bu yakalayici EN SONDA olmali. Onceden kanal yollarindan once
+    // kayitliydi; Express sirayla baktigi icin butun kanal GET istekleri 404
+    // donuyor, gruplar da sessizce eski gorunumde kaliyordu.
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'Not found' });
+      }
+      sendUncachedAppHtml(res);
+    });
 
     server.listen(PORT, () => {
       console.log(`CigCig çalışıyor: http://localhost:${PORT}`);
