@@ -6815,22 +6815,25 @@ button.igs-user-link { padding: 0; border: 0; background: none; color: inherit; 
 @media (max-width: 768px) {
   #global-music-player:not(.music-ad-player) .gplayer-inner { display: flex !important; flex-wrap: wrap; align-items: center; gap: 0; padding: 7px 8px 3px 10px; }
   #global-music-player:not(.music-ad-player) :is(.gplayer-controls, .gplayer-progress-wrap) { display: contents; }
-  #global-music-player:not(.music-ad-player) .gplayer-info { order: 1; flex: 1 1 calc(100% - 172px); width: 0; min-width: 0; gap: 10px; transition: transform .16s, opacity .16s; touch-action: pan-y; }
+  #global-music-player:not(.music-ad-player) .gplayer-info { order: 1; flex: 1 1 calc(100% - 172px); max-width: 100%; width: 0; min-width: 0; gap: 10px; transition: transform .16s, opacity .16s; touch-action: pan-y; }
   #global-music-player:not(.music-ad-player) .gplayer-info > .gplayer-cover { flex: 0 0 44px !important; width: 44px !important; height: 44px !important; border-radius: 7px; object-fit: cover !important; }
   #global-music-player:not(.music-ad-player) .gplayer-title { font-size: 14px; font-weight: 700; }
   #global-music-player:not(.music-ad-player) .gplayer-artist { font-size: 12.5px; }
   #global-music-player:not(.music-ad-player) .gplayer-controls > :is(#gp-prev, #gp-next, #gp-play), #global-music-player:not(.music-ad-player) #gp-daha { display: inline-flex !important; align-items: center; justify-content: center; order: 2; width: 42px !important; height: 44px !important; flex: 0 0 42px !important; margin: 0; padding: 0; font-size: 17px; }
   #global-music-player:not(.music-ad-player) .gplayer-controls > #gp-play { order: 3; height: 42px !important; font-size: 16px; }
   #global-music-player:not(.music-ad-player) .gplayer-controls > #gp-next { order: 4; }
-  #global-music-player:not(.music-ad-player) #gp-daha { order: 5; color: var(--text-secondary); }
-  #global-music-player:not(.music-ad-player) .gplayer-controls > :is(#gp-auto-shuffle, #gp-repeat) { display: inline-flex !important; align-items: center; justify-content: center; order: 6; width: 36px !important; height: 30px !important; flex: 0 0 36px !important; margin: 0; padding: 0; background: none; border: 0; font-size: 13.5px; }
+  #global-music-player:not(.music-ad-player) #gp-daha { order: 11; width: 36px !important; height: 30px !important; flex: 0 0 36px !important; color: var(--text-secondary); font-size: 14px; }
+  /* Kapatma: sag ust kose. Araya giren gorunmez oge ikinci satiri baslatir. */
+  #global-music-player:not(.music-ad-player) .gplayer-close { display: inline-flex !important; align-items: center; justify-content: center; order: 5; position: static; width: 38px; height: 44px; flex: 0 0 38px; margin: 0; padding: 0; border: 0; background: none; color: var(--text-secondary); font-size: 17px; }
+  #global-music-player:not(.music-ad-player) .gplayer-inner::after { content: ""; order: 6; flex: 0 0 100%; height: 0; }
+  #global-music-player:not(.music-ad-player) .gplayer-controls > :is(#gp-auto-shuffle, #gp-repeat) { display: inline-flex !important; align-items: center; justify-content: center; order: 7; width: 36px !important; height: 30px !important; flex: 0 0 36px !important; margin: 0; padding: 0; background: none; border: 0; font-size: 13.5px; }
   #global-music-player:not(.music-ad-player) .gplayer-controls > #gp-repeat { order: 10; }
   #global-music-player:not(.music-ad-player) .gplayer-controls > :is(#gp-auto-shuffle, #gp-repeat).active { color: var(--calan, #22c55e); }
   #global-music-player:not(.music-ad-player) #gp-cur { order: 7; }
   #global-music-player:not(.music-ad-player) .gplayer-bar-wrap { order: 8; flex: 1 1 100px; min-width: 0; margin: 0 8px; }
   #global-music-player:not(.music-ad-player) #gp-dur { order: 9; }
   #global-music-player:not(.music-ad-player) .gplayer-time { min-width: 32px; font-size: 11px; text-align: center; }
-  #global-music-player:not(.music-ad-player) :is(.gplayer-close, .gplayer-add-playlist, .gplayer-lyrics-toggle, .gplayer-vol-wrap, #gp-cihaz, #gp-listen-together) { display: none !important; }
+  #global-music-player:not(.music-ad-player) :is(.gplayer-add-playlist, .gplayer-lyrics-toggle, .gplayer-vol-wrap, #gp-cihaz, #gp-listen-together) { display: none !important; }
 }
 :where(.btn) { justify-content: center; }
 
@@ -6882,3 +6885,80 @@ button.igs-user-link { padding: 0; border: 0; background: none; color: inherit; 
 .soz-boyut { display: flex; align-items: center; gap: 10px; flex: 1 1 150px; margin: 0; font-size: 13px; }
 .soz-boyut input { flex: 1; min-width: 0; }
 @media (prefers-reduced-motion: reduce) { .ss-satir, .soz-etiket i { animation: none !important; transition: none !important; } }
+
+/* === Sarki sayfasi: "Simdi caliyor" ekraninin tasarimi === her temada koyu */
+.sarki-sayfa { --text-primary: #fff; --text-secondary: rgba(255,255,255,.8); --text-muted: rgba(255,255,255,.64); --bg-card: #1b1d22; --bg-card2: rgba(255,255,255,.1); --border: rgba(255,255,255,.16); --bg-primary: #0e1014;
+  position: relative; isolation: isolate; box-sizing: border-box; max-width: none; min-height: calc(100dvh - 68px); padding: 20px 28px 90px; background: #0e1014; color: #fff; }
+.sarki-zemin { position: absolute; inset: 0; z-index: -1; overflow: hidden; overflow: clip; }
+/* Kucuk cizilip buyutulur: genis bulaniklik telefonda takilma yapmasin. */
+.sarki-zemin > i { position: sticky; top: 0; display: block; height: 100vh; overflow: hidden; }
+.sarki-zemin > i::before { content: ""; position: absolute; left: 50%; top: 50%; width: 26%; height: 26%; background: var(--gpn-cover, linear-gradient(160deg, #2a2f3a, #1a1d24 55%, #101217)) center / cover; filter: blur(10px) saturate(1.3) brightness(.45); transform: translate(-50%, -50%) scale(4.7); }
+.sarki-zemin > i::after { content: ""; position: absolute; inset: 0; opacity: .18; background-image: repeating-linear-gradient(0deg, rgba(255,255,255,.06) 0 1px, transparent 1px 3px); mix-blend-mode: overlay; }
+.sarki-geri { display: grid; place-items: center; width: 44px; height: 44px; margin: 0; border-radius: 50%; background: rgba(255,255,255,.1); color: #fff; }
+.sarki-geri:hover { background: rgba(255,255,255,.18); color: #fff; }
+.sarki-geri i { font-size: 15px; }
+.sarki-sol { width: 100%; max-width: 440px; margin: 0 auto; }
+.sarki-kapak { width: min(330px, 34vh); margin: 0 auto 30px; border-radius: 6px; background: none; }
+.sarki-kapak > img, .sarki-kapaksiz { position: relative; z-index: 2; border: 6px solid #111; border-radius: 6px; box-sizing: border-box; box-shadow: 0 24px 56px rgba(0,0,0,.6); }
+.sarki-kapak > img, .sarki-kapaksiz { transition: transform .6s cubic-bezier(.2,.8,.2,1); }
+.sarki-kapaksiz { display: grid; place-items: center; width: 100%; height: 100%; background: linear-gradient(135deg, #2f3440, #171a20); color: rgba(255,255,255,.7); font-size: 56px; }
+.sarki-kapak > .dinleyen { z-index: 3; }
+.sarki-sayfa.is-playing .gpn-disc { animation: gpnSpin 5.5s linear infinite; }
+.sarki-sayfa.is-playing .sarki-kapak > :is(img, .sarki-kapaksiz) { transform: translateX(-4%); }
+.sarki-kunye { text-align: left; }
+.sarki-sayfa .sarki-kunye h1 { margin: 0 0 5px; font-size: 27px; font-weight: 900; line-height: 1.2; }
+.sarki-sayfa .sarki-kunye h1.is-uzun { font-size: 22px; }
+.sarki-sayfa .sarki-sanatci { margin: 0 0 8px; font-size: 16px; }
+.sarki-sayfa .sarki-bilgi { justify-content: flex-start; font-size: 13px; }
+.sarki-sayfa .sarki-oynatici { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin-top: 18px; }
+.sarki-sayfa .sarki-cubuk { grid-area: auto / 1 / auto / 3; height: 30px; }
+.sarki-sayfa .sarki-cubuk > span, .sarki-sayfa .sarki-cubuk:hover > span { height: 4px; overflow: visible; background: rgba(255,255,255,.24); }
+.sarki-sayfa .sarki-cubuk > span > i { position: relative; background: #fff; }
+.sarki-sayfa .sarki-cubuk > span > i::after { content: ""; position: absolute; right: -7px; top: 50%; width: 14px; min-width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 4px rgba(255,255,255,.14); transform: translateY(-50%); }
+.sarki-sayfa .sarki-sure, .sarki-sayfa .sarki-sure#dp-cur, .sarki-sayfa .sarki-sure#dp-dur { grid-row: auto; grid-column: auto; font-size: 12.5px; text-align: left; }
+.sarki-sayfa .sarki-sure#dp-dur { text-align: right; }
+.sarki-tuslar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+.sarki-tuslar button { display: grid; place-items: center; width: 46px; height: 46px; padding: 0; border: 0; border-radius: 50%; background: none; color: rgba(255,255,255,.78); font-size: 18px; cursor: pointer; }
+.sarki-tuslar > span { width: 46px; }
+.sarki-tuslar button:hover { color: #fff; }
+.sarki-tuslar button:disabled { opacity: .35; cursor: default; }
+.sarki-tuslar .sarki-atla { width: 58px; height: 58px; color: #fff; font-size: 25px; }
+.sarki-tuslar .sarki-atla:active { transform: scale(.94); }
+.sarki-sayfa .sarki-tuslar .sarki-cal { width: 80px; height: 80px; flex: 0 0 80px; margin: 0; background: #fff; color: #111; font-size: 27px; box-shadow: 0 12px 30px rgba(0,0,0,.4); }
+#sarki-begen[aria-pressed="true"] { color: #ff5a7a; }
+#sarki-tekrar[aria-pressed="true"] { color: #1ed760; }
+.sarki-sayfa .sarki-ses { grid-column: 1 / -1; justify-content: center; margin-top: 14px; }
+.sarki-sayfa .sarki-ses input[type="range"] { width: 150px; }
+.sarki-sayfa .sarki-islemler { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; margin: 16px 0 0; }
+.sarki-sayfa .sarki-islemler em { display: none; }
+.sarki-sayfa .sarki-islemler span::first-letter { text-transform: uppercase; }
+.sarki-sayfa .sarki-islemler > button, .sarki-sayfa .sarki-yonet > summary { flex-direction: column; justify-content: center; gap: 7px; width: 100%; min-height: 58px; padding: 6px 0; box-sizing: border-box; font-size: 11.5px; white-space: nowrap; }
+.sarki-sayfa .sarki-islemler > button i, .sarki-sayfa .sarki-yonet > summary i { font-size: 17px; }
+.sarki-sayfa .sarki-yonet { margin-left: 0; }
+.sarki-sayfa .sarki-yukleyen { margin-top: 24px; }
+.sarki-sayfa #song-recommendations-section { max-width: 1080px; margin: 0 auto; }
+.sarki-sayfa button:focus-visible, .sarki-sayfa a:focus-visible, .sarki-sayfa summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.sarki-sayfa .sarki-sozler { max-width: 640px; margin-inline: auto; }
+@media (min-width: 769px) { .sarki-sol { margin-top: -20px; } }
+@media (min-width: 1200px) {
+  .sarki-sayfa.has-soz .sarki-ana { display: grid; grid-template-columns: 440px minmax(0, 600px); justify-content: center; align-items: start; gap: clamp(48px, 6vw, 110px); }
+  .sarki-sayfa.has-soz .sarki-sozler { margin: 0; }
+  .sarki-sayfa.has-soz .sarki-sozler .soz-kap { --soz-boy: 30px; }
+  .sarki-sayfa.has-soz .sarki-sozler .soz-kaydir { max-height: min(640px, 68vh); }
+}
+@media (max-width: 768px) {
+  .sarki-sayfa { min-height: calc(100dvh - 65px); padding: 12px 20px 96px; }
+  .sarki-geri { position: absolute; z-index: 4; left: 14px; top: 14px; width: 40px; height: 40px; min-height: 0; }
+  .sarki-kapak { width: clamp(160px, 30vh, min(300px, calc(100vw - 150px))); margin: 10px auto 24px; }
+  .sarki-sayfa .sarki-kunye h1 { font-size: 23px; } .sarki-sayfa .sarki-kunye h1.is-uzun { font-size: 19px; }
+  .sarki-sayfa .sarki-oynatici { margin-top: 10px; }
+  .sarki-tuslar { margin-top: 6px; }
+  .sarki-sayfa .sarki-tuslar .sarki-cal { width: 74px; height: 74px; flex-basis: 74px; }
+  .sarki-sayfa .sarki-ses { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .sarki-sayfa.is-playing .gpn-disc { animation: none; } }
+
+/* Muzik listesinde sure */
+.music-sure { width: 58px; flex: 0 0 58px; color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.music-table-header .music-sure { color: inherit; font-size: inherit; }
+@media (max-width: 768px) { .music-sure { width: auto; min-width: 34px; flex: 0 0 auto; font-size: 12.5px; } .music-sure:empty { display: none; } }

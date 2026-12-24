@@ -14056,6 +14056,7 @@ async function filterYouTubeMusic(items, source) {
     const id = String(item.youtube_id || '');
     if (entries.allow.has(id)) { kept.push(item); continue; }
     if (entries.block.has(id)) { removed.push({ item, reason: 'Elle engellendi' }); continue; }
+    if (details.get(id)?.seconds) item.duration_seconds = details.get(id).seconds;
     const reason = judgeTrack(item, details.get(id), config);
     if (reason) removed.push({ item, reason });
     else kept.push(item);
@@ -14076,6 +14077,27 @@ async function filterYouTubeMusic(items, source) {
     ).catch(error => console.warn('[akilli-algoritma] kayit yazilamadi:', error.message));
   }
   return kept;
+}
+
+// Suresi henuz bilinmeyen YouTube sonuclarina sureyi ekler.
+async function youtubeSureEkle(liste) {
+  const eksik = liste.filter(x => !x.duration_seconds).map(x => x.youtube_id);
+  if (eksik.length) { const d = await fetchYouTubeDetails(eksik); liste.forEach(x => { x.duration_seconds = x.duration_seconds || d.get(x.youtube_id)?.seconds || 0; }); }
+  return liste;
+}
+// Arsivdeki suresiz YouTube sarkilari: 50'serli sorulur (50 sarki = 1 kota birimi).
+async function eksikSureleriTamamla() {
+  if (!process.env.YOUTUBE_API_KEY) return;
+  let son = 0, yazilan = 0;
+  for (let i = 0; i < 100; i++) {
+    const { rows } = await query("SELECT id, youtube_id FROM songs WHERE status='active' AND COALESCE(youtube_id,'')<>'' AND COALESCE(duration_seconds,0)=0 AND id>$1 ORDER BY id LIMIT 50", [son]);
+    if (!rows.length) break;
+    son = rows[rows.length - 1].id;
+    const d = await fetchYouTubeDetails(rows.map(r => r.youtube_id));
+    if (!d.size) break; // kota ya da baglanti: sonraki acilista surer
+    for (const r of rows) { const sn = d.get(r.youtube_id)?.seconds; if (sn > 0) { await query('UPDATE songs SET duration_seconds=$1 WHERE id=$2', [sn, r.id]); yazilan++; } }
+  }
+  if (yazilan) console.log(`[müzik] ${yazilan} şarkının süresi tamamlandı`);
 }
 
 app.get('/api/youtube/search', authMiddleware, async (req, res) => {
@@ -14099,7 +14121,7 @@ app.get('/api/youtube/search', authMiddleware, async (req, res) => {
       artist_name: decodeYouTubeEntities(item.snippet?.channelTitle).slice(0, 200),
       cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || ''
     }));
-    res.json(await filterYouTubeMusic(items, 'search'));
+    res.json(await youtubeSureEkle(await filterYouTubeMusic(items, 'search')));
   } catch (error) {
     res.status(502).json({ error: 'YouTube bağlantı hatası.' });
   }
@@ -14114,7 +14136,7 @@ app.get('/api/youtube/popular', authMiddleware, async (req, res) => {
     return res.json(youtubePopularCache.items);
   }
   try {
-    const url = 'https://www.googleapis.com/youtube/v3/videos?part=snippet&chart=mostPopular&videoCategoryId=10'
+    const url = 'https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&chart=mostPopular&videoCategoryId=10'
       + '&regionCode=TR&maxResults=40&key=' + encodeURIComponent(key);
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
     const data = await response.json();
@@ -14123,7 +14145,8 @@ app.get('/api/youtube/popular', authMiddleware, async (req, res) => {
       youtube_id: item.id,
       title: decodeYouTubeEntities(item.snippet?.title).slice(0, 200),
       artist_name: decodeYouTubeEntities(item.snippet?.channelTitle).slice(0, 200),
-      cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || ''
+      cover_url: (item.snippet?.thumbnails?.medium || item.snippet?.thumbnails?.default)?.url || '',
+      duration_seconds: parseIsoDuration(item.contentDetails?.duration) || 0
     }));
     const clean = await filterYouTubeMusic(items, 'popular');
     youtubePopularCache = { at: Date.now(), items: clean };
@@ -14225,7 +14248,7 @@ app.get('/api/songs', async (req, res) => {
     : sort === 'popular' ? 's.play_count DESC, s.published_at DESC' : 's.published_at DESC';
   const { rows } = await query(
     `SELECT s.id, s.title, s.artist_name, s.distributor, s.genre, s.cover_url, s.audio_url,
-            s.source, s.youtube_id,
+            s.source, s.youtube_id, s.duration_seconds,
             s.remastered_audio_url, s.play_count, weekly.weekly_play_count, s.slug, s.song_type, s.published_at, s.share_reason,
             u.username as uploader, u.avatar as uploader_avatar
     FROM songs s JOIN users u ON s.uploader_id=u.id AND COALESCE(u.is_deleted,0)=0
@@ -18168,7 +18191,7 @@ app.get('/api/dm-notes', authMiddleware, async (req, res) => {
     SELECT n.user_id,n.content,n.background_color,n.song_id,n.song_start_seconds,n.created_at,n.expires_at,
            u.username,u.nickname,u.avatar,u.avatar_removed,s.title AS song_title,
            s.artist_name AS song_artist,s.audio_url,s.remastered_audio_url,s.cover_url,
-           s.youtube_id,s.source,s.slug AS song_slug,
+           s.youtube_id,s.source,s.duration_seconds,s.slug AS song_slug,
            nv.viewed_at,
            (SELECT COUNT(*)::int FROM dm_note_likes nl WHERE nl.note_user_id=n.user_id) AS like_count,
            CASE WHEN n.user_id=$1 THEN (
@@ -22707,6 +22730,7 @@ initDb().then(() => {
 
     server.listen(PORT, () => {
       console.log(`CigCig çalışıyor: http://localhost:${PORT}`);
+      setTimeout(() => eksikSureleriTamamla().catch(error => console.error('[müzik] süreler:', error.message)), 8000);
       // Siniflandirici guncellendiyse sarki ozelliklerini kendiliginden tazele.
       setTimeout(() => {
         muzikEskimisOzellikleriTazele().catch(e => console.error('[muzik] tazeleme hatasi:', e.message));

@@ -10,6 +10,8 @@ const katla = s => String(s || '').toLocaleLowerCase('tr-TR').replace(/ı/g, 'i'
 const EK = /\b(official|video|videosu|clip|klip|klibi|audio|lyrics?|lirik|sozleri|sozlu|visuali[sz]er|mv|m v|hd|hq|4k|8k|uhd|1080p|720p|remaster(?:ed)?|remastered \d+|subtitles?|subtitulado|altyazili|ceviri|translation|full version|orijinal|original|originale|dir by|prod|teaser|premiere|yeni|new|explicit|clean|teledysk|karaoke|alternatif|album version|radio edit|\d+ version|version \d+)\b/;
 const ESTRUMANTAL = /\b(instrumental|enstrumantal|enstrumental|fon muzigi|beat only|type beat|no vocals?|piano version|8d ambient)\b/;
 const HIZ = /\b(slowed|sped up|speed up|nightcore|yavaslatilmis|hizlandirilmis|reverb)\b/;
+const YAVAS = /\b(slowed|yavaslatilmis)\b/;
+const HIZLI = /\b(sped up|speed up|nightcore|hizlandirilmis)\b/;
 const SURUM = /\b(remix|live|canli|acoustic|akustik|cover|konser|concert|mashup|slowed|sped up|speed up|nightcore|reverb|unplugged|session|yavaslatilmis|hizlandirilmis)\b/g;
 
 function sade(baslik) {
@@ -76,19 +78,41 @@ function puanla(kayit, { baslik, sanatci, sure }) {
   // Remix ile asil surum ayni sozleri tasisa da zamani tutmaz.
   const a = surumler(baslik), b = surumler(`${kayit.trackName} ${kayit.albumName || ''}`);
   const surumFarki = [...a].filter(x => !b.has(x)).length + [...b].filter(x => !a.has(x)).length;
-  const fark = sure && Number(kayit.duration) ? Math.abs(Number(kayit.duration) - sure) : null;
+  let fark = sure && Number(kayit.duration) ? Math.abs(Number(kayit.duration) - sure) : null;
+  // Hizi degistirilmis surumde uzunlugun tesadufen tutmasi bir sey gostermez:
+  // satirlar ancak hiz oraniyla yeniden olceklenirse sarkiya oturur.
+  const hizi = m => (YAVAS.test(m) ? 'yavas' : HIZLI.test(m) ? 'hizli' : '');
+  const sarkiHizi = hizi(katla(baslik)), kayitHizi = hizi(katla(kayit.trackName));
   const zamanli = Boolean(kayit.syncedLyrics);
   let zaman = 'yok', oran = 1;
   if (zamanli) {
-    if (fark === null) zaman = surumFarki ? 'yok' : 'tahmin';
+    if (sarkiHizi !== kayitHizi) {
+      const o = !kayitHizi && sure && Number(kayit.duration) ? sure / Number(kayit.duration) : 0;
+      if (sarkiHizi === 'yavas' ? o >= 1.07 && o <= 1.42 : o >= 0.62 && o <= 0.95) { oran = o; zaman = 'tahmin'; fark = 0; }
+    } else if (fark === null) zaman = surumFarki ? 'yok' : 'tahmin';
     else if (fark <= 3) zaman = 'kesin';
-    else if (HIZ.test(katla(baslik)) && !HIZ.test(katla(kayit.trackName))) {
-      oran = sure / Number(kayit.duration);
-      if (oran > 0.7 && oran < 1.55 && Math.abs(oran - 1) > 0.02) zaman = 'tahmin'; else oran = 1;
-    } else if (fark <= 7 && !surumFarki) zaman = 'tahmin';
+    else if (fark <= 7 && !surumFarki) zaman = 'tahmin';
   }
   const puan = enIyi + { kesin: 1, tahmin: 0.45, yok: 0 }[zaman] - Math.min(0.35, (fark ?? 5) / 60) - surumFarki * 0.05 + (zamanli ? 0.05 : 0);
   return { puan, eslesme: enIyi, zaman, oran, fark };
+}
+
+/* Ayni sarkinin arsivde onlarca kaydi olur ve bir kismi yanlis zamanlidir.
+ * Birbirini dogrulayan kayitlar one gecer, tek basina kalan geriye duser. */
+function uzlas(sirali) {
+  const ilk = sirali[0];
+  if (!ilk || ilk.zaman === 'yok') return sirali;
+  const grup = sirali.filter(x => x.zaman === ilk.zaman && x.eslesme >= ilk.eslesme - 0.1).slice(0, 40);
+  if (grup.length < 3) return sirali;
+  const saatler = grup.map(x => { const m = new Map(); for (const p of lrcOku(x.kayit.syncedLyrics)) { const k = katla(p.text); if (k && !m.has(k)) m.set(k, p.start * x.oran); } return m; });
+  const uyusur = (a, b) => {
+    const d = []; a.forEach((t, k) => { if (b.has(k)) d.push(Math.abs(t - b.get(k))); });
+    return d.length >= 3 && d.sort((x, y) => x - y)[d.length >> 1] <= 0.9;
+  };
+  grup.forEach((x, i) => { x.onay = saatler.filter((s, j) => j !== i && uyusur(saatler[i], s)).length; });
+  const puan = x => x.puan + 0.12 * Math.min(5, x.onay || 0);
+  grup.sort((a, b) => puan(b) - puan(a));
+  return [...grup, ...sirali.filter(x => !grup.includes(x))];
 }
 
 function lrcOku(lrc) {
@@ -110,6 +134,7 @@ function lrcOku(lrc) {
 
 
 /* ======================= Sunucu tarafi ======================= */
+const ALGORITMA = 2;             // eslestirme degisince artar: eski otomatik kayitlar acildikca yenilenir
 const TAZELE_GUN = 14;            // bulunamayan soz bu kadar gun sonra yeniden aranir
 const ARALIK_MS = 900;            // LRCLIB art arda istekte 429 veriyor: istekler siraya girer
 const bekle = ms => new Promise(r => setTimeout(r, ms));
@@ -129,6 +154,7 @@ function registerLyrics(app, { query, optionalAuth, adminMiddleware, hasAdminPer
       hidden SMALLINT NOT NULL DEFAULT 0,
       locked SMALLINT NOT NULL DEFAULT 0,
       checked_at TIMESTAMP NOT NULL DEFAULT NOW())`);
+    await query('ALTER TABLE song_lyrics_auto ADD COLUMN IF NOT EXISTS algoritma SMALLINT NOT NULL DEFAULT 0');
   });
   let tablo = null;
   const tabloHazir = () => (tablo = tablo || hazir().catch(e => { tablo = null; throw e; }));
@@ -179,7 +205,7 @@ function registerLyrics(app, { query, optionalAuth, adminMiddleware, hasAdminPer
     const bilgi = { baslik: sarki.title, sanatci: sarki.artist_name, sure: Number(sarki.sure) || 0 };
     const bulunan = new Map();
     const kat = liste => { for (const k of Array.isArray(liste) ? liste : []) { const p = puanla(k, bilgi); if (p && !bulunan.has(k.id)) bulunan.set(k.id, { kayit: k, ...p }); } };
-    const sirala = () => [...bulunan.values()].sort((a, b) => b.puan - a.puan);
+    const sirala = () => uzlas([...bulunan.values()].sort((a, b) => b.puan - a.puan));
     const ikili = ikililer(sarki.title, sarki.artist_name);
     for (const i of ikili.slice(0, 3)) {
       kat(await iste('/api/search', { track_name: i.sarki, artist_name: i.sanatci }));
@@ -191,11 +217,11 @@ function registerLyrics(app, { query, optionalAuth, adminMiddleware, hasAdminPer
   const olcekle = (parcalar, oran) => (oran === 1 ? parcalar : parcalar.map(p => ({ ...p, start: +(p.start * oran).toFixed(2), end: +(p.end * oran).toFixed(2) })));
 
   async function yaz(id, d) {
-    await query(`INSERT INTO song_lyrics_auto (song_id,status,segments,plain,timing,source,source_id,source_title,source_artist,source_duration,song_duration,locked,offset_ms,checked_at)
-      VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,NOW())
+    await query(`INSERT INTO song_lyrics_auto (song_id,status,segments,plain,timing,source,source_id,source_title,source_artist,source_duration,song_duration,locked,offset_ms,checked_at,algoritma)
+      VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,NOW(),${ALGORITMA})
       ON CONFLICT (song_id) DO UPDATE SET status=EXCLUDED.status, segments=EXCLUDED.segments, plain=EXCLUDED.plain, timing=EXCLUDED.timing,
         source=EXCLUDED.source, source_id=EXCLUDED.source_id, source_title=EXCLUDED.source_title, source_artist=EXCLUDED.source_artist,
-        source_duration=EXCLUDED.source_duration, song_duration=EXCLUDED.song_duration, locked=EXCLUDED.locked, offset_ms=0, checked_at=NOW()`,
+        source_duration=EXCLUDED.source_duration, song_duration=EXCLUDED.song_duration, locked=EXCLUDED.locked, offset_ms=0, checked_at=NOW(), algoritma=EXCLUDED.algoritma`,
     [id, d.status, JSON.stringify(d.segments || []), String(d.plain || '').slice(0, 20000), d.timing || 'yok', d.source || 'lrclib', d.source_id || null,
       String(d.source_title || '').slice(0, 300), String(d.source_artist || '').slice(0, 300), d.source_duration || null, d.song_duration || null, d.locked ? 1 : 0]);
   }
@@ -237,8 +263,9 @@ function registerLyrics(app, { query, optionalAuth, adminMiddleware, hasAdminPer
     if (!ayar.otomatik) return cevap;
     let o = await satirOku(s.id);
     const eski = o && Date.now() - new Date(o.checked_at).getTime() > TAZELE_GUN * 864e5;
+    const eskiYontem = o && o.source === 'lrclib' && Number(o.algoritma) < ALGORITMA;
     // Sure sonradan ogrenildiyse dogru surum bir kez daha secilir.
-    if (!o || (!Number(o.locked) && ((o.status === 'yok' && eski) || (!o.song_duration && s.sure && o.status !== 'yok')))) {
+    if (!o || (!Number(o.locked) && ((o.status === 'yok' && eski) || eskiYontem || (!o.song_duration && s.sure && o.status !== 'yok')))) {
       const is = ara(s);
       const sonuc = await Promise.race([is.then(() => 'tamam', () => 'hata'), bekle(7000).then(() => 'suruyor')]);
       if (sonuc === 'suruyor') { cevap.bekliyor = true; return cevap; }
@@ -366,4 +393,4 @@ function registerLyrics(app, { query, optionalAuth, adminMiddleware, hasAdminPer
   return { ayarOku };
 }
 
-module.exports = { katla, sade, sanatciSade, ikililer, benzer, puanla, lrcOku, registerLyrics };
+module.exports = { katla, sade, sanatciSade, ikililer, benzer, puanla, uzlas, lrcOku, registerLyrics };

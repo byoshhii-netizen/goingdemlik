@@ -1888,7 +1888,7 @@ const SozSahnesi = (() => {
   const sahneler = new Set();
   let saat = null;
   // Zamanli soz yoksa bos liste doner.
-  const yukle = slug => (slug ? SarkiSozleri.al(slug).then(SarkiSozleri.liste) : Promise.resolve([]));
+  const yukle = (slug, sure = 0) => (slug ? SarkiSozleri.al(slug, sure).then(SarkiSozleri.liste) : Promise.resolve([]));
   // Ses calmiyorken (mesaj listesindeki notlar gibi) 30 saniyelik kesit kendi kendine doner.
   const donen = bas => (Number(bas) || 0) + (Date.now() / 1000) % 30;
   const kesitteVar = (liste, bas) => liste.some(p => p.end > bas && p.start < bas + 30);
@@ -5816,6 +5816,7 @@ async function renderHome(app) {
           <div style="width:160px;display:none" class="col-dist">Dağıtıcı</div>
           <div style="width:120px">Eklenme</div>
           <div style="width:80px;text-align:right">Dinlenme</div>
+          <div class="music-sure">Süre</div>
           ${currentUser ? '<div style="width:36px"></div>' : ''}
         </div>
         ${songs.map((s, i) => `
@@ -5834,6 +5835,7 @@ async function renderHome(app) {
             <div class="music-dist col-dist">${escHtml(s.distributor||'-')}</div>
             <div class="music-date">${s._yt ? 'YouTube' : timeAgo(s.published_at)}</div>
             <div class="music-plays" style="text-align:right;font-size:12px;color:var(--text-muted)">${s._myPlays ? `<span class="music-my-plays" title="Senin dinleme sayın">${s._myPlays}×</span> ` : ''}${s.play_count} <i class="fas fa-headphones" style="font-size:10px"></i></div>
+            <div class="music-sure">${formatTrackDuration(s.duration_seconds)}</div>
             ${currentUser ? `<div style="width:36px;text-align:right"><button class="btn-pl-add" data-idx="${i}" data-song-id="${s.id||''}" title="Playliste ekle"><i class="fas fa-plus"></i></button></div>` : ''}
           </div>`).join('')}
       </div>`;
@@ -14905,11 +14907,14 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
   const notSozu = document.getElementById('profile-note-soz');
   if (notSozu) {
     const bas = Number(note.song_start_seconds) || 0;
-    SozSahnesi.yukle(note.song_slug).then(liste => {
-      if (!notSozu.isConnected || !SozSahnesi.kesitteVar(liste, bas)) return;
+    // Dogru surum sarkinin uzunluguyla secilir: sure ogrenilince bir kez daha sorulur.
+    window.__notSozuYukle = sure => SozSahnesi.yukle(note.song_slug, sure).then(liste => {
+      if (!notSozu.isConnected) return;
+      if (!SozSahnesi.kesitteVar(liste, bas)) { SozSahnesi.birak(notSozu); notSozu.hidden = true; return; }
       notSozu.hidden = false;
       SozSahnesi.kur(notSozu, { liste, stil: 'klasik', zaman: () => { const a = window.__profileNoteAudio; return a && a.currentTime > 0 ? a.currentTime : bas; } });
     }).catch(() => {});
+    window.__notSozuYukle(Number(note.duration_seconds) || 0);
   }
   document.getElementById('profile-note-like')?.addEventListener('click', async event => {
     const button = event.currentTarget;
@@ -14999,6 +15004,10 @@ function openProfileNoteViewer(note, profileUser = note, onDelete = null) {
         .catch(() => { status.textContent = 'Müzik otomatik başlatılamadı.'; });
     };
     audio.addEventListener('loadedmetadata', playSegment, { once: true });
+    audio.addEventListener('loadedmetadata', () => {
+      if (notSozu?.isConnected && audio.duration > 0) window.__notSozuYukle(Math.round(audio.duration));
+      reportSongDuration(note.song_slug, note, audio);
+    }, { once: true });
     // Sure etiketi, ekolayzir ve cal/duraklat dugmesi
     const gecen = document.getElementById('profile-note-elapsed');
     const toplam = document.getElementById('profile-note-total');
@@ -25505,7 +25514,7 @@ async function renderMusicList(app) {
               id: undefined, slug: '', _yt: true, source: 'youtube', youtube_id: it.youtube_id,
               title: it.title, artist_name: it.artist_name, cover_url: it.cover_url,
               audio_url: 'https://www.youtube.com/watch?v=' + it.youtube_id,
-              distributor: 'YouTube', published_at: null, play_count: 0
+              distributor: 'YouTube', published_at: null, play_count: 0, duration_seconds: it.duration_seconds
             }));
           songs = songs.concat(recs.slice(0, 30));
         } catch (e) { /* öneri alınamazsa yerel liste yeterli */ }
@@ -25523,7 +25532,7 @@ async function renderMusicList(app) {
               id: undefined, slug: '', _yt: true, source: 'youtube', youtube_id: it.youtube_id,
               title: it.title, artist_name: it.artist_name, cover_url: it.cover_url,
               audio_url: 'https://www.youtube.com/watch?v=' + it.youtube_id,
-              distributor: 'YouTube', published_at: null, play_count: 0
+              distributor: 'YouTube', published_at: null, play_count: 0, duration_seconds: it.duration_seconds
             }));
           songs = songs.concat(extra);
         } catch (ytErr) { /* YouTube kapalı/kota dolu olsa bile yerel sonuçlar görünür */ }
@@ -25545,6 +25554,7 @@ async function renderMusicList(app) {
           <div style="width:160px;display:none" class="col-dist">Dağıtıcı</div>
           <div style="width:120px">Eklenme</div>
           <div style="width:80px;text-align:right">Dinlenme</div>
+          <div class="music-sure">Süre</div>
           ${currentUser ? '<div style="width:36px"></div>' : ''}
         </div>
         ${songs.map((s, i) => `
@@ -25565,9 +25575,22 @@ async function renderMusicList(app) {
             <div class="music-dist col-dist">${escHtml(s.distributor||'-')}</div>
             <div class="music-date">${s._yt ? 'YouTube' : timeAgo(s.published_at)}</div>
             <div class="music-plays" style="text-align:right;font-size:12px;color:var(--text-muted)">${s._myPlays ? `<span class="music-my-plays" title="Senin dinleme sayın">${s._myPlays}×</span> ` : ''}${s.play_count} <i class="fas fa-headphones" style="font-size:10px"></i></div>
+            <div class="music-sure">${formatTrackDuration(s.duration_seconds)}</div>
             ${currentUser ? `<div style="width:36px;text-align:right"><button class="btn-pl-add" data-idx="${i}" data-song-id="${s.id||''}" title="Playliste ekle"><i class="fas fa-plus"></i></button></div>` : ''}
           </div>`).join('')}
       </div>`;
+      // Siteye yuklenmis ama suresi bilinmeyen dosyalar: tarayici ogrenir, bir kez kaydedilir.
+      (async () => {
+        for (const s of songs.filter(x => x.slug && x.audio_url && !x.youtube_id && !Number(x.duration_seconds)).slice(0, 8)) {
+          const sn = await probeSongDuration(s, s.audio_url).catch(() => 0);
+          if (!el.isConnected) return;
+          if (!sn) continue;
+          reportSongDuration(s.slug, s, { duration: sn });
+          s.duration_seconds = sn;
+          const hucre = el.querySelector(`.music-row[data-slug="${CSS.escape(s.slug)}"] .music-sure`);
+          if (hucre) hucre.textContent = formatTrackDuration(sn);
+        }
+      })();
       // YouTube sonucu ilk kez kullanılınca katalogta gerçek şarkıya dönüşür (sonra normal şarkıyla birebir aynı).
       const ensurePersisted = async (song) => {
         if (!song || !song._yt || song.slug) return song;
@@ -28129,7 +28152,7 @@ async function oynaticiMenusu(song, slug) {
     ${slug ? satir('sayfa', 'fas fa-music', 'Şarkı sayfası') + satir('paylas', 'far fa-paper-plane', 'Paylaş') : ''}
     ${var_('gp-cihaz') ? satir('cihaz', 'fas fa-display', 'Cihazlar') : ''}
     ${var_('gp-listen-together') ? satir('ortak', 'fas fa-tower-broadcast', 'Birlikte dinle') : ''}
-    ${var_('gp-close') ? satir('kapat', 'fas fa-xmark', 'Oynatıcıyı kapat') : ''}</section>`;
+    </section>`;
   document.body.append(kap);
   requestAnimationFrame(() => kap.classList.add('is-open'));
   const bitir = () => { document.removeEventListener('keydown', tus); kap.classList.remove('is-open'); setTimeout(() => kap.remove(), 220); };
@@ -28155,7 +28178,6 @@ async function oynaticiMenusu(song, slug) {
     else if (is === 'sayfa') navigate('/muzik/' + encodeURIComponent(slug));
     else if (is === 'cihaz') calmaCihazPaneliAc();
     else if (is === 'ortak') document.getElementById('gp-listen-together')?.click();
-    else if (is === 'kapat') document.getElementById('gp-close')?.click();
     else if (is === 'paylas') {
       const url = `${location.origin}/muzik/${encodeURIComponent(slug)}`;
       try { if (navigator.share) await navigator.share({ title: song?.title || 'CigCig', url }); else { await navigator.clipboard.writeText(url); toast('Bağlantı kopyalandı'); } } catch { /* vazgecildi */ }
@@ -28722,30 +28744,36 @@ async function renderMusicDetail(app, slug) {
   ].filter(Boolean);
 
   app.innerHTML = `
-    <div class="sarki-sayfa">
-      <a href="/muzikler" data-link class="sarki-geri"><i class="fas fa-chevron-left" aria-hidden="true"></i> Müzikler</a>
-      <header class="sarki-ust">
-        <div class="sarki-kapak" data-slug="${escHtml(song.slug || '')}">
-          ${song.cover_url
-            ? `<img class="cg-fixed-img" src="${escHtml(song.cover_url)}" alt="${escHtml(song.title || 'Şarkı')} kapağı" />`
-            : '<i class="fas fa-music" aria-hidden="true"></i>'}
-        </div>
-        <div class="sarki-kunye">
-          <h1${String(song.title || '').length > 34 ? ' class="is-uzun"' : ''}>${escHtml(song.title)}</h1>
-          <p class="sarki-sanatci">${escHtml(song.artist_name)}</p>
-          <p class="sarki-bilgi">${bilgiler.map(b => `<span>${b}</span>`).join('')}</p>
-        </div>
+    <div class="sarki-sayfa${song.cover_url ? '' : ' is-kapaksiz'}">
+      <div class="sarki-zemin" aria-hidden="true"><i></i></div>
+      <a href="/muzikler" data-link class="sarki-geri" aria-label="Müziklere dön"><i class="fas fa-chevron-left" aria-hidden="true"></i></a>
+      <div class="sarki-ana"><div class="sarki-sol">
+      <div class="sarki-kapak" data-slug="${escHtml(song.slug || '')}">
+        <div class="gpn-disc"><span class="gpn-label"></span></div>
+        ${song.cover_url
+          ? `<img class="cg-fixed-img" src="${escHtml(song.cover_url)}" alt="${escHtml(song.title || 'Şarkı')} kapağı" />`
+          : '<span class="sarki-kapaksiz"><i class="fas fa-music" aria-hidden="true"></i></span>'}
+      </div>
+      <header class="sarki-kunye">
+        <h1${String(song.title || '').length > 34 ? ' class="is-uzun"' : ''}>${escHtml(song.title)}</h1>
+        <p class="sarki-sanatci">${escHtml(song.artist_name)}</p>
+        <p class="sarki-bilgi">${bilgiler.map(b => `<span>${b}</span>`).join('')}</p>
       </header>
 
       <div class="sarki-oynatici" id="song-detail-player">
         <audio id="detail-audio" src="${escHtml(song.audio_url)}" preload="metadata"></audio>
-        <button class="sarki-cal" id="detail-play-btn" type="button" aria-label="Çal"><i class="fas fa-play"></i></button>
-        <span class="sarki-sure" id="dp-cur">0:00</span>
         <div class="sarki-cubuk">
           <span><i id="dp-fill"></i></span>
           <input type="range" id="dp-seek" min="0" max="100" value="0" step="0.1" aria-label="Şarkıda ilerle" ${listeningRoom && !listeningRoom.isOwner ? 'disabled' : ''} />
         </div>
-        <span class="sarki-sure" id="dp-dur">0:00</span>
+        <span class="sarki-sure" id="dp-cur">0:00</span><span class="sarki-sure" id="dp-dur">0:00</span>
+        <div class="sarki-tuslar">
+          ${currentUser ? '<button type="button" id="sarki-begen" aria-pressed="false" aria-label="Beğen" title="Beğen"><i class="far fa-heart"></i></button>' : '<span></span>'}
+          <button type="button" class="sarki-atla" id="sarki-onceki" aria-label="Başa dön ya da önceki şarkı"><i class="fas fa-backward-step"></i></button>
+          <button class="sarki-cal" id="detail-play-btn" type="button" aria-label="Çal"><i class="fas fa-play"></i></button>
+          <button type="button" class="sarki-atla" id="sarki-sonraki" aria-label="Sonraki şarkı"><i class="fas fa-forward-step"></i></button>
+          <button type="button" id="sarki-tekrar" aria-pressed="false"><i class="fas fa-repeat"></i></button>
+        </div>
         <div class="sarki-ses">
           <button type="button" id="detail-vol-btn"><i class="fas fa-volume-high"></i></button>
           <input type="range" id="detail-vol" min="0" max="100" step="1" aria-label="Ses seviyesi" />
@@ -28772,16 +28800,19 @@ async function renderMusicDetail(app, slug) {
         ${song.uploader_username ? `<a href="${profileRoute(song.uploader_username)}" data-link>${avatarImg({ avatar: song.uploader_avatar }, 'avatar-sm')}<span><small>${isOwn ? 'Sanatçı' : 'Paylaşan'}</small><b>${escHtml(song.uploader_username)}</b></span></a>` : ''}
         ${!isOwn && song.share_reason ? `<p>${escHtml(song.share_reason)}</p>` : ''}
       </div>` : ''}
+      </div>
 
       <section class="sarki-bolum sarki-sozler" id="song-lyrics-section" hidden>
         <h2>Sözler</h2>
         <div id="detail-lyrics"></div>
         <div id="detail-lyrics-elle" hidden><h3>Elle eklenen sözler</h3><div id="detail-lyrics-elle-ic"></div></div>
-      </section>
+      </section></div>
 
       <div id="song-recommendations-section">${renderRecommendationSection(song.recommendations)}</div>
     </div>
   `;
+  const sayfa = app.querySelector('.sarki-sayfa');
+  if (song.cover_url) sayfa.style.setProperty('--gpn-cover', `url("${song.cover_url.replace(/["\\\n]/g, encodeURIComponent)}")`);
   document.getElementById('sarki-listeye')?.addEventListener('click', () => openAddToPlaylistMenu(song.id));
   document.getElementById('sarki-paylas')?.addEventListener('click', async () => {
     const url = `${location.origin}/muzik/${encodeURIComponent(song.slug)}`;
@@ -28893,6 +28924,7 @@ async function renderMusicDetail(app, slug) {
     if (!playBtn?.isConnected) return;
     playBtn.innerHTML = `<i class="fas fa-${audio.paused ? 'play' : 'pause'}"></i>`;
     playBtn.setAttribute('aria-label', audio.paused ? 'Çal' : 'Duraklat');
+    sayfa.classList.toggle('is-playing', !audio.paused);
   };
   ['play', 'pause', 'ended'].forEach(olay => audio.addEventListener(olay, tusuEsitle));
   tusuEsitle();
@@ -28919,6 +28951,7 @@ async function renderMusicDetail(app, slug) {
           SarkiSozleri.goster(ic, veri);
         }
         bolum.hidden = false;
+        sayfa.classList.add('has-soz');
       } catch { istenen = 0; }
     };
     if (Number(audio.duration) || Number(song.duration_seconds)) getir(); else setTimeout(getir, 1800);
@@ -28978,8 +29011,35 @@ async function renderMusicDetail(app, slug) {
     syncDetailDuration();
   });
   audio.addEventListener('ended', () => {
+    if (playerRepeatOne && !listeningRoom && playBtn.isConnected && currentAudio === audio) { audio.currentTime = 0; audio.play().catch(() => {}); return; }
     playBtn.innerHTML = '<i class="fas fa-play"></i>';
   });
+  // Begen, tekrar, onceki / sonraki
+  const tekrarTusu = document.getElementById('sarki-tekrar'), begenTusu = document.getElementById('sarki-begen');
+  const tekrariYaz = () => { tekrarTusu.setAttribute('aria-pressed', String(playerRepeatOne)); tekrarTusu.title = playerRepeatOne ? 'Şarkı tekrarı açık' : 'Şarkı tekrarı kapalı'; tekrarTusu.setAttribute('aria-label', tekrarTusu.title); };
+  tekrariYaz();
+  tekrarTusu.addEventListener('click', () => { playerRepeatOne = !playerRepeatOne; localStorage.setItem(MUSIC_REPEAT_ONE_KEY, playerRepeatOne ? '1' : '0'); tekrariYaz(); });
+  if (begenTusu) {
+    const yaz = acik => { begenTusu.setAttribute('aria-pressed', String(acik)); begenTusu.querySelector('i').className = `${acik ? 'fas' : 'far'} fa-heart`; begenTusu.title = acik ? 'Beğenildi' : 'Beğen'; begenTusu.setAttribute('aria-label', begenTusu.title); };
+    api('/music/feedback/' + song.id).then(d => yaz(!!d.like)).catch(() => {});
+    begenTusu.addEventListener('click', async () => {
+      const ac = begenTusu.getAttribute('aria-pressed') !== 'true';
+      yaz(ac);
+      try { await muzikSessizPost('/music/feedback', { song_id: song.id, kind: 'like', on: ac }); }
+      catch (error) { yaz(!ac); toast(error.message || 'Kaydedilemedi.', 'error'); }
+    });
+  }
+  const siradaki = yon => {
+    const i = currentQueue.findIndex(x => x?.slug === song.slug);
+    return (i >= 0 && currentQueue[i + yon]?.slug) || (yon > 0 ? decodeURIComponent(app.querySelector('.sarki-oneri')?.getAttribute('href')?.split('/muzik/')[1] || '') : '');
+  };
+  const sarkiyaGec = slugu => { audio.pause(); navigate(`/muzik/${encodeURIComponent(slugu)}?start=0&autoplay=1`); };
+  document.getElementById('sarki-onceki').addEventListener('click', () => {
+    const onceki = siradaki(-1);
+    if (audio.currentTime > 3 || !onceki) audio.currentTime = 0; else sarkiyaGec(onceki);
+  });
+  document.getElementById('sarki-sonraki').addEventListener('click', () => { const s = siradaki(1); if (s) sarkiyaGec(s); else toast('Sırada başka şarkı yok.'); });
+  if (listeningRoom) ['sarki-onceki', 'sarki-sonraki'].forEach(id => { document.getElementById(id).disabled = true; });
 
   let halfCounted = false;
   remasteredToggle?.addEventListener('click', () => {
