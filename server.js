@@ -13343,7 +13343,7 @@ app.post('/api/admin/settings', adminMiddleware, async (req, res) => {
   const { key } = req.body;
   let { value } = req.body;
   if (!key) return res.status(400).json({ error: 'Key zorunlu' });
-  if (['level_system_enabled', 'badge_system_enabled', 'beta_mode_enabled', 'other_songs_enabled', 'reals_maintenance_enabled', 'reals_in_media_enabled', 'mobile_home_auth_required', 'reals_fully_disabled', 'onboarding_interests_enabled', 'light_theme_enabled', 'cigstudio_enabled'].includes(key)) {
+  if (['level_system_enabled', 'badge_system_enabled', 'beta_mode_enabled', 'other_songs_enabled', 'reals_maintenance_enabled', 'reals_in_media_enabled', 'mobile_home_auth_required', 'reals_fully_disabled', 'onboarding_interests_enabled', 'light_theme_enabled', 'cigstudio_enabled', 'hum_search_enabled'].includes(key)) {
     if (!['0', '1', 0, 1, true, false].includes(value)) {
       return res.status(400).json({ error: 'Özellik durumu 0 veya 1 olmalı' });
     }
@@ -14508,6 +14508,8 @@ registerMusicService(app, {
 });
 
 // Otomatik (zamanli) sarki sozleri ve sozlerin yonetimi: music-lyrics.js
+// Mirildanarak sarki bulma: music-hum.js
+require('./music-hum').registerHum(app, { query, authMiddleware, rateLimit, multer });
 const sozServisi = registerLyrics(app, {
   query, optionalAuth, adminMiddleware, hasAdminPermission,
   logAction: (...args) => logAction(...args)
@@ -16200,7 +16202,7 @@ app.get('/api/settings/public', async (req, res) => {
     'photo_song_clip_seconds','music_page_tagline','level_system_enabled','badge_system_enabled','other_songs_enabled','beta_mode_enabled','newspaper_left_quote','newspaper_right_quote','newspaper_author',
     'newspaper_flag_url','newspaper_background_url','loading_screen_title','loading_screen_tagline','loading_screen_status','default_avatar_url','default_avatar_size','cigstudio_logo_url',
     'dm_wallpaper_enabled','dm_wallpaper_url','dm_wallpaper_opacity','dm_wallpaper_size','dm_wallpaper_tint',
-    'nsfw_protection_enabled','nsfw_blur_enabled','onboarding_interests_enabled','call_voice_effects_scope','light_theme_enabled','cigstudio_enabled'
+    'nsfw_protection_enabled','nsfw_blur_enabled','onboarding_interests_enabled','call_voice_effects_scope','light_theme_enabled','cigstudio_enabled','hum_search_enabled'
   ];
   const { rows } = await query('SELECT key, value FROM settings WHERE key = ANY($1)', [keys]);
   const obj = {};

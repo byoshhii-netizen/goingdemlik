@@ -8181,6 +8181,14 @@ async function renderSettings(main) {
           <div id="s-music-msg" class="form-error mt-4"></div>
         </div>
       </div>
+      <div class="card">
+        <div class="card-header"><span><i class="fas fa-microphone" style="color:var(--red2);margin-right:8px"></i>Mırıldanarak Şarkı Bul</span></div>
+        <div class="card-body">
+          <label class="adm-toggle-row" for="s-hum-enabled"><span><i class="fas fa-toggle-on"></i> Özellik açık</span><span class="adm-toggle"><input type="checkbox" id="s-hum-enabled" ${settings['hum_search_enabled'] === '1' ? 'checked' : ''}><span></span></span></label>
+          <p style="font-size:12px;color:var(--text3);margin:8px 0 0">Açıkken Müzikler sayfasındaki arama kutusunda mikrofon düğmesi görünür. Değişiklik hemen kaydedilir.</p>
+          <div id="s-hum-msg" class="form-error mt-4"></div>
+        </div>
+      </div>
       <div class="card settings-wide">
         <div class="card-header"><span><i class="fas fa-clapperboard" style="color:var(--red2);margin-right:8px"></i>CigStudio</span></div>
         <div class="card-body">
@@ -8629,6 +8637,13 @@ async function renderSettings(main) {
     msg.textContent = 'Kaydedildi';
     setTimeout(() => { msg.textContent = ''; }, 2000);
   });
+  });
+  document.getElementById('s-hum-enabled').addEventListener('change', async event => {
+    const kutu = event.target;
+    kutu.disabled = true;
+    const oldu = await saveSetting('hum_search_enabled', kutu.checked ? '1' : '0', document.getElementById('s-hum-msg'));
+    if (oldu === false) kutu.checked = !kutu.checked;
+    kutu.disabled = false;
   });
   document.getElementById('s-music-own-save').addEventListener('click', async () => {
     await saveSetting('music_own_rules', document.getElementById('s-music-own').value.trim(), document.getElementById('s-music-msg'));

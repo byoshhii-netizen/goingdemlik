@@ -25367,11 +25367,247 @@ function musicSourcePrefHTML() {
     </div>`;
 }
 
+/* Mirildanarak sarki bul: dinler, ezginin nota cizgisini cikarir, bulunca calar.
+ * Ses kaydi saklanmaz; "Dogru" denince yalnizca nota cizgisi ogretilir. */
+const MirildanBul = (() => {
+  const HZ = 16000, EN_UZUN = 12, DENEMELER = [6, 12];
+  let k = null; // acik ekranin durumu
+
+  // YIN: 64 ms'lik pencerede temel frekans. Saniyede 20 olcum, yarim ton cinsinden.
+  function notalar(pcm) {
+    const W = 1024, Y = 512, enAz = 17, enCok = 200, cikti = [], fark = new Float32Array(enCok + 1);
+    let tepe = 0; for (let i = 0; i < pcm.length; i += 7) tepe = Math.max(tepe, Math.abs(pcm[i]));
+    for (let o = 0; o + W <= pcm.length; o += HZ / 20) {
+      let guc = 0; for (let i = 0; i < Y; i++) guc += pcm[o + i] ** 2;
+      if (Math.sqrt(guc / Y) < Math.max(0.004, tepe * 0.035)) { cikti.push(0); continue; }
+      let toplam = 0, bulunan = 0;
+      for (let g = 1; g <= enCok; g++) {
+        let d = 0; for (let i = 0; i < Y; i += 2) { const x = pcm[o + i] - pcm[o + i + g]; d += x * x; }
+        toplam += d; fark[g] = toplam ? d * g / toplam : 1;
+      }
+      for (let g = enAz; g < enCok; g++) if (fark[g] < 0.18) { while (g + 1 < enCok && fark[g + 1] < fark[g]) g++; bulunan = g; break; }
+      if (!bulunan) { cikti.push(0); continue; }
+      const a = fark[bulunan - 1], c = fark[bulunan + 1], ince = bulunan + (a - c) / (2 * (a - 2 * fark[bulunan] + c) || 1);
+      cikti.push(+(69 + 12 * Math.log2(HZ / ince / 440)).toFixed(2));
+    }
+    return cikti;
+  }
+  function wav(pcm) {
+    const v = new DataView(new ArrayBuffer(44 + pcm.length * 2)), yaz = (o, m) => [...m].forEach((h, i) => v.setUint8(o + i, h.charCodeAt(0)));
+    yaz(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); yaz(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, HZ, true); v.setUint32(28, HZ * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); yaz(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+    let tepe = 0.02; for (const x of pcm) tepe = Math.max(tepe, Math.abs(x));
+    const kat = Math.min(8, 0.9 / tepe); // kisik mirildanma da duyulsun
+    pcm.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x * kat)) * 32767, true));
+    return new Blob([v.buffer], { type: 'audio/wav' });
+  }
+  function kayit(d) {
+    const n = d.parcalar.reduce((t, p) => t + p.length, 0), hepsi = new Float32Array(n);
+    let o = 0; d.parcalar.forEach(p => { hepsi.set(p, o); o += p.length; });
+    const oran = d.ctx.sampleRate / HZ, c = new Float32Array(Math.floor(n / oran));
+    for (let i = 0; i < c.length; i++) { const a = Math.floor(i * oran), b = Math.max(a + 1, Math.floor((i + 1) * oran)); let t = 0; for (let j = a; j < b; j++) t += hepsi[j]; c[i] = t / (b - a); }
+    return c;
+  }
+
+  function dinlemeyiBirak(d) {
+    if (!d) return;
+    cancelAnimationFrame(d.raf);
+    try { d.isle && (d.isle.onaudioprocess = null); d.kaynak?.disconnect(); d.isle?.disconnect(); } catch { /* yoksay */ }
+    d.akis?.getTracks().forEach(t => t.stop());
+    try { d.tanima?.abort(); } catch { /* yoksay */ }
+    if (d.ctx?.state !== 'closed') d.ctx?.close().catch(() => {});
+    d.bitti = true;
+  }
+  function kapat() {
+    if (!k) return;
+    const e = k; k = null;
+    dinlemeyiBirak(e.d);
+    document.removeEventListener('keydown', e.tus); window.removeEventListener('popstate', kapat);
+    e.el.classList.add('is-kapaniyor'); setTimeout(() => e.el.remove(), 180);
+    e.onceki?.focus?.();
+  }
+
+  function ac() {
+    if (k) return;
+    if (!currentUser) { navigate('/giris'); return; }
+    if (!navigator.mediaDevices?.getUserMedia) { toast('Bu tarayıcı mikrofon kullanamıyor.', 'error'); return; }
+    const el = document.createElement('div');
+    el.className = 'mb'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Mırıldanarak şarkı bul');
+    el.innerHTML = '<button type="button" class="mb-kapat" aria-label="Kapat"><i class="fas fa-xmark"></i></button><div class="mb-ic" aria-live="polite"></div>';
+    k = { el, ic: el.lastElementChild, onceki: document.activeElement, d: null, ezgi: null, liste: [], tus: e => { if (e.key === 'Escape') kapat(); } };
+    document.addEventListener('keydown', k.tus); window.addEventListener('popstate', kapat);
+    el.addEventListener('click', tikla);
+    document.body.append(el);
+    dinle();
+  }
+
+  async function dinle() {
+    const e = k; if (!e) return;
+    dinlemeyiBirak(e.d);
+    try { if (window.currentAudio && !currentAudio.paused) currentAudio.pause(); } catch { /* yoksay */ }
+    const d = e.d = { parcalar: [], sure: 0, soz: '', deneme: 0, bitti: false };
+    e.ezgi = null; e.liste = [];
+    e.ic.innerHTML = `<div class="mb-kure"><svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="94"/><circle class="mb-halka" cx="100" cy="100" r="94" pathLength="100"/></svg><i></i><i></i><span><b class="fas fa-microphone"></b></span></div>
+      <h2>Mikrofon açılıyor…</h2><p class="mb-ipucu"></p>`;
+    const baslik = e.ic.querySelector('h2'), ipucu = e.ic.querySelector('p');
+    try {
+      d.akis = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+      if (k !== e || e.d !== d) { d.akis.getTracks().forEach(t => t.stop()); return; }
+      d.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await d.ctx.resume().catch(() => {});
+    } catch (error) {
+      if (k !== e) return;
+      hataGoster(error.name === 'NotAllowedError' ? 'Mikrofon izni kapalı' : 'Mikrofon bulunamadı', error.name === 'NotAllowedError' ? 'Adres çubuğundaki kilit simgesinden mikrofona izin ver, sonra tekrar dene.' : 'Bir mikrofon bağlı mı, kontrol et.');
+      return;
+    }
+    baslik.textContent = 'Dinliyorum'; ipucu.textContent = 'Mırıldan, ıslıkla çal ya da sözlerini söyle';
+    d.kaynak = d.ctx.createMediaStreamSource(d.akis);
+    d.isle = d.ctx.createScriptProcessor(4096, 1, 1);
+    let seviye = 0;
+    d.isle.onaudioprocess = o => {
+      const v = new Float32Array(o.inputBuffer.getChannelData(0));
+      let g = 0; for (let i = 0; i < v.length; i += 4) g += v[i] * v[i];
+      seviye = Math.sqrt(g / (v.length / 4));
+      d.parcalar.push(v); d.sure += v.length / d.ctx.sampleRate;
+      if (d.sure >= DENEMELER[d.deneme]) { d.deneme++; sor(d, d.deneme === DENEMELER.length); }
+    };
+    d.kaynak.connect(d.isle); d.isle.connect(d.ctx.destination);
+    sozDinle(d, ipucu);
+    const kure = e.ic.querySelector('.mb-kure'), halka = e.ic.querySelector('.mb-halka');
+    let yumusak = 0;
+    const cizim = () => {
+      if (d.bitti || k !== e) return;
+      yumusak += (Math.min(1, seviye * 9) - yumusak) * 0.18;
+      kure.style.setProperty('--ses', yumusak.toFixed(3));
+      halka.style.strokeDashoffset = String(100 - Math.min(1, d.sure / EN_UZUN) * 100);
+      d.raf = requestAnimationFrame(cizim);
+    };
+    cizim();
+  }
+  // Tarayici destekliyorsa soylenen sozler de yaziya dokulur; desteklemezse ezgi yeter.
+  function sozDinle(d, ipucu) {
+    const T = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!T) return;
+    try {
+      const t = d.tanima = new T();
+      t.lang = 'tr-TR'; t.continuous = true; t.interimResults = true;
+      t.onresult = o => { d.soz = [...o.results].map(r => r[0].transcript).join(' ').trim(); if (!d.bitti && d.soz.length > 3 && ipucu.isConnected) ipucu.textContent = `“${d.soz.slice(-70)}”`; };
+      t.onerror = () => {};
+      t.start();
+    } catch { /* yoksay */ }
+  }
+
+  async function sor(d, son) {
+    const e = k; if (!e || e.d !== d) return;
+    const pcm = kayit(d), ezgi = notalar(pcm).slice(0, 300);
+    if (son) {
+      dinlemeyiBirak(d);
+      e.ic.querySelector('.mb-kure')?.classList.add('is-ariyor');
+      e.ic.querySelector('h2').textContent = 'Buluyorum…';
+      try { await d.ilk; } catch { /* yoksay */ }
+      if (k !== e || e.d !== d || d.sonuclandi) return;
+    }
+    const f = new FormData();
+    f.append('ses', wav(pcm), 'ses.wav'); f.append('ezgi', JSON.stringify(ezgi)); f.append('soz', d.soz);
+    const is = apiForm('/music/hum', f).then(async c => {
+      if (k !== e || e.d !== d || d.sonuclandi) return;
+      if (!son && !c.kesin) return; // emin degil: dinlemeye devam
+      e.ezgi = ezgi;
+      if (!c.liste.length && d.soz.split(/\s+/).length >= 4) {
+        // Sozleri bilinen ama arsivde olmayan sarki: YouTube'da ara.
+        const y = await api('/youtube/search?q=' + encodeURIComponent(d.soz.slice(0, 90) + ' şarkı')).catch(() => []);
+        if (k !== e || e.d !== d) return;
+        c.liste = (y || []).slice(0, 5).map(x => ({ ...x, yol: 'soz' }));
+      }
+      d.sonuclandi = true; dinlemeyiBirak(d);
+      e.liste = c.liste;
+      if (c.kesin) cal(0); else if (c.liste.length) secenekler(); else bulunamadi(c);
+    }).catch(error => { if (son && k === e && e.d === d && !d.sonuclandi) hataGoster('Şu an aranamadı', error.message || 'Tekrar dene.'); });
+    if (!son) d.ilk = is;
+  }
+
+  // Sonuc sitede yoksa YouTube'dan bulunup arsive eklenir.
+  async function hazirla(x) {
+    if (x.slug) return x;
+    let y = x;
+    if (!y.youtube_id) {
+      y = (await api('/youtube/search?q=' + encodeURIComponent(`${x.artist_name} ${x.title}`)))?.[0];
+      if (!y) throw new Error('Bu şarkı YouTube’da bulunamadı.');
+    }
+    const kapak = y.cover_url || `https://i.ytimg.com/vi/${y.youtube_id}/hqdefault.jpg`;
+    const c = await api('/songs/youtube', { method: 'POST', body: JSON.stringify({ youtube_id: y.youtube_id, title: y.title, artist_name: y.artist_name || 'YouTube', cover_url: kapak }) });
+    return Object.assign(x, { id: c.id, slug: c.slug, youtube_id: y.youtube_id, audio_url: 'https://www.youtube.com/watch?v=' + y.youtube_id, cover_url: kapak, title: y.title, artist_name: y.artist_name, source: 'youtube' });
+  }
+  const kapakHTML = x => x.cover_url || x.youtube_id ? `<img class="cg-fixed-img" src="${escHtml(x.cover_url || `https://i.ytimg.com/vi/${x.youtube_id}/hqdefault.jpg`)}" alt="" />` : '<i class="fas fa-music"></i>';
+
+  async function cal(i) {
+    const e = k, x = e?.liste[i]; if (!x) return;
+    e.secili = i;
+    e.ic.innerHTML = `<div class="mb-bulundu"><span class="mb-kapak">${kapakHTML(x)}</span><h2>${escHtml(x.title)}</h2><p>${escHtml(x.artist_name || '')}</p><div class="mb-tuslar"></div></div>`;
+    const tuslar = e.ic.querySelector('.mb-tuslar');
+    try { await hazirla(x); } catch (error) { if (k === e) { toast(error.message, 'error'); if (e.liste.length > 1) secenekler(); else bulunamadi({}); } return; }
+    if (k !== e || e.secili !== i) return;
+    openMiniPlayer(x.audio_url, x.slug, x, [x], 0);
+    tuslar.innerHTML = `<button type="button" class="mb-ana" data-mb="dogru"><i class="fas fa-check"></i>Doğru bildi</button><button type="button" data-mb="degil">Bu değil</button><a href="/muzik/${encodeURIComponent(x.slug)}" data-link data-mb="git">Şarkı sayfası</a>`;
+  }
+  const satir = (x, i, is) => `<button type="button" class="mb-satir" data-mb="${is}" data-i="${i}"><span>${kapakHTML(x)}</span><span><b>${escHtml(x.title)}</b><small>${escHtml(x.artist_name || '')}</small></span><i class="fas fa-${is === 'ogret' ? 'plus' : 'play'}"></i></button>`;
+  function secenekler() {
+    const e = k;
+    e.ic.innerHTML = `<div class="mb-liste"><h2>Bunlardan biri mi?</h2><div>${e.liste.map((x, i) => satir(x, i, 'sec')).join('')}</div>
+      <div class="mb-tuslar"><button type="button" class="mb-ana" data-mb="tekrar"><i class="fas fa-microphone"></i>Tekrar dene</button><button type="button" data-mb="hicbiri">Hiçbiri</button></div></div>`;
+  }
+  function bulunamadi(c) {
+    const e = k;
+    e.ic.innerHTML = `<div class="mb-liste"><h2>Bulamadım</h2><p>${c.duyuldu === false ? 'Sesini net duyamadım. Mikrofona biraz yaklaşıp 10 saniye kadar mırıldan.' : c.melodi === false ? 'Şarkının sözlerinden bir iki satır söylersen daha kolay bulurum.' : 'Nakaratı biraz daha uzun mırıldanmayı dene.'}</p>
+      <div class="mb-tuslar"><button type="button" class="mb-ana" data-mb="tekrar"><i class="fas fa-microphone"></i>Tekrar dene</button></div>
+      ${e.ezgi && c.duyuldu !== false ? '<label class="mb-ogret">Şarkının adını biliyorsan bana öğret, bir dahaki sefere tanırım<input type="search" placeholder="Şarkı ya da sanatçı ara" autocomplete="off" /></label><div class="mb-sonuc"></div>' : ''}</div>`;
+    const g = e.ic.querySelector('input'); if (!g) return;
+    let saat, sira = 0;
+    g.addEventListener('input', () => {
+      clearTimeout(saat); const bu = ++sira, q = g.value.trim();
+      if (q.length < 2) { e.ic.querySelector('.mb-sonuc').innerHTML = ''; return; }
+      saat = setTimeout(async () => {
+        const l = await api('/songs?limit=6&q=' + encodeURIComponent(q)).catch(() => []);
+        if (bu !== sira || k !== e || !g.isConnected) return;
+        e.ogret = l; e.ic.querySelector('.mb-sonuc').innerHTML = l.map((x, i) => satir(x, i, 'ogret')).join('') || '<p>Sitede bu adda şarkı yok.</p>';
+      }, 250);
+    });
+  }
+  function hataGoster(b, m) {
+    k.ic.innerHTML = `<div class="mb-liste"><h2>${escHtml(b)}</h2><p>${escHtml(m)}</p><div class="mb-tuslar"><button type="button" class="mb-ana" data-mb="tekrar">Tekrar dene</button></div></div>`;
+  }
+  const ogret = (ezgi, id) => api('/music/hum/ogren', { method: 'POST', body: JSON.stringify({ ezgi, song_id: Number(id) }) });
+
+  async function tikla(event) {
+    if (event.target.closest('.mb-kapat')) return kapat();
+    const t = event.target.closest('[data-mb]'), e = k; if (!t || !e) return;
+    const is = t.dataset.mb, i = Number(t.dataset.i), x = e.liste[e.secili];
+    if (is === 'tekrar') return dinle();
+    if (is === 'sec') return cal(i);
+    if (is === 'git') return kapat();
+    if (is === 'hicbiri') return bulunamadi({});
+    if (is === 'dogru') { kapat(); if (e.ezgi && x?.id) ogret(e.ezgi, x.id).catch(() => {}); return; }
+    if (is === 'degil') {
+      if (x?.iz) api('/music/hum/yanlis', { method: 'POST', body: JSON.stringify({ iz: x.iz }) }).catch(() => {});
+      try { window.currentAudio?.pause(); } catch { /* yoksay */ }
+      e.liste.splice(e.secili, 1);
+      return e.liste.length ? secenekler() : bulunamadi({});
+    }
+    if (is === 'ogret') {
+      t.disabled = true;
+      try { await ogret(e.ezgi, e.ogret[i].id); toast('Öğrendim, bir dahaki sefere tanırım.'); e.liste = [e.ogret[i]]; cal(0); }
+      catch (error) { t.disabled = false; toast(error.message, 'error'); }
+    }
+  }
+  return { ac, kapat, notalar };
+})();
+
 async function renderMusicList(app) {
   document.title = 'Müzikler – ' + siteName;
-  let musicPageTagline = 'Fevkalade gönenç ezgiler.';
+  let musicPageTagline = 'Fevkalade gönenç ezgiler.', mirildanAcik = false;
   try {
     const settings = await api('/settings/public');
+    mirildanAcik = settings.hum_search_enabled === '1';
     if (typeof settings.music_page_tagline === 'string') musicPageTagline = settings.music_page_tagline;
   } catch (error) {
     console.warn('Müzik sayfası alt yazısı yüklenemedi:', error.message);
@@ -25388,12 +25624,14 @@ async function renderMusicList(app) {
       <div class="search-bar" style="margin:0">
         <i class="fas fa-search"></i>
         <input type="text" id="music-search" placeholder="Şarkı adı, sanatçı, tür, dağıtıcı, şarkı sözü ara..." style="width:100%" />
+        ${mirildanAcik ? '<button type="button" class="mb-ac" id="mirildan-ac" aria-label="Mırıldanarak şarkı bul" title="Mırıldanarak şarkı bul"><i class="fas fa-microphone"></i></button>' : ''}
       </div>
     </div>
     ${musicSortTabsHTML()}
     <div id="music-list"></div>
   </div>`;
 
+  document.getElementById('mirildan-ac')?.addEventListener('click', MirildanBul.ac);
   let songs = [];
   let userPlaylists = [];
   let hasAttemptedResumeRestore = false;
